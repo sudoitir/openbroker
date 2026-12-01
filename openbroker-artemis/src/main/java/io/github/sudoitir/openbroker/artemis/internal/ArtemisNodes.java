@@ -129,6 +129,9 @@ public final class ArtemisNodes implements Nodes {
         putIfPresent(attributes, BACKUP, backup);
         putIfPresent(attributes, CLUSTERED, clustered);
         putIfPresent(attributes, REPLICA_SYNC, replicaSync);
+        if (Boolean.TRUE.equals(started)) {
+            NodeLoad.read(client, deadline, attributes);
+        }
         List<Endpoint> endpoints = new ArrayList<>();
         node.jolokia()
                 .ifPresent(uri -> endpoints.add(new Endpoint(Plane.MANAGEMENT, NodeHandle.JOLOKIA, uri.toString())));

@@ -42,8 +42,11 @@ import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.messaging.SenderOptions;
 import io.github.sudoitir.openbroker.messaging.Total;
 import io.github.sudoitir.openbroker.messaging.Transport;
+import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Delivery;
 import io.github.sudoitir.openbroker.model.Kind;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.NodeDescription;
 import io.github.sudoitir.openbroker.model.Ordering;
 import io.github.sudoitir.openbroker.model.ResourceClass;
@@ -51,6 +54,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePage;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Serving;
 import io.github.sudoitir.openbroker.model.Shard;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.model.Verb;
@@ -120,6 +124,60 @@ public abstract class OpenBrokerTck {
         assertThat(nodes.failures()).isEmpty();
         assertThat(nodes.value()).hasSize(env.request().cluster().nodes().size());
         assertThat(nodes.value()).allSatisfy(n -> assertThat(n.nativeId()).isNotBlank());
+    }
+
+    /** Every node measure the SDK defines, which no node may report as a negative number. */
+    private static final List<AttributeKey<MetricValue>> NODE_MEASURES = List.of(
+            MetricKeys.NODE_MEMORY_USED,
+            MetricKeys.NODE_MEMORY_LIMIT,
+            MetricKeys.NODE_DISK_FREE,
+            MetricKeys.NODE_DISK_FREE_LIMIT,
+            MetricKeys.NODE_DISK_USAGE,
+            MetricKeys.NODE_DISK_USAGE_LIMIT,
+            MetricKeys.NODE_FILE_DESCRIPTORS_USED,
+            MetricKeys.NODE_FILE_DESCRIPTORS_LIMIT,
+            MetricKeys.NODE_CONNECTION_COUNT,
+            MetricKeys.NODE_UPTIME);
+
+    @Test
+    void aNodeReportsItsLoadOrLeavesItOutAndNeverReportsANegative() {
+        var nodes = connection.nodes().describe(Scope.whole());
+        assertThat(nodes.failures()).isEmpty();
+        assertThat(nodes.value()).allSatisfy(node -> {
+            for (AttributeKey<MetricValue> key : NODE_MEASURES) {
+                node.attributes()
+                        .get(key)
+                        .ifPresent(v -> assertThat(v.value())
+                                .as("%s of %s", key.name(), node.nativeId())
+                                .isGreaterThanOrEqualTo(0));
+            }
+            // A fraction of the disk is between none and all of it.
+            for (AttributeKey<MetricValue> fraction :
+                    List.of(MetricKeys.NODE_DISK_USAGE, MetricKeys.NODE_DISK_USAGE_LIMIT)) {
+                node.attributes()
+                        .get(fraction)
+                        .ifPresent(v -> assertThat(v.value())
+                                .as("%s of %s", fraction.name(), node.nativeId())
+                                .isLessThanOrEqualTo(1));
+            }
+        });
+    }
+
+    @Test
+    void everyServingNodeReportsTheLoadTheDriverDeclares() {
+        Set<AttributeKey<MetricValue>> declared = env.nodeMeasures();
+        assumeTrue(!declared.isEmpty(), "this driver declares no node load measures");
+        var nodes = connection.nodes().describe(Scope.whole());
+        assertThat(nodes.value())
+                .filteredOn(node -> node.membership().serving() == Serving.ACTIVE)
+                .isNotEmpty()
+                .allSatisfy(node -> {
+                    for (AttributeKey<MetricValue> key : declared) {
+                        assertThat(node.attributes().get(key))
+                                .as("%s of %s", key.name(), node.nativeId())
+                                .isPresent();
+                    }
+                });
     }
 
     @Test

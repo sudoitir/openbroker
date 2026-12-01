@@ -12,6 +12,8 @@ import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.Condition;
 import io.github.sudoitir.openbroker.model.ConditionStatus;
 import io.github.sudoitir.openbroker.model.ConditionTypes;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.NodeDescription;
 import io.github.sudoitir.openbroker.model.PartitionId;
 import io.github.sudoitir.openbroker.model.Scope;
@@ -65,6 +67,36 @@ class RabbitMqNodesTest {
         assertThat(alpha.membership().group()).contains("rabbit@alpha");
         assertThat(alpha.attributes().raw(RabbitMqNodes.PRODUCT_NAME)).contains("RabbitMQ");
         assertThat(alpha.attributes().raw(RabbitMqNodes.PRODUCT_VERSION)).contains("3.13.7");
+    }
+
+    @Test
+    void reportsTheLoadANodeSends() {
+        NodeDescription alpha = byName(nodes.describe(Scope.whole()).value(), "rabbit@alpha");
+        assertThat(alpha.attributes().get(MetricKeys.NODE_MEMORY_USED)).contains(MetricValue.exact(104857600));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_MEMORY_LIMIT)).contains(MetricValue.exact(838860800));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_DISK_FREE)).contains(MetricValue.exact(53687091200.0));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_DISK_FREE_LIMIT)).contains(MetricValue.exact(50000000));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_FILE_DESCRIPTORS_USED))
+                .contains(MetricValue.exact(54));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_FILE_DESCRIPTORS_LIMIT))
+                .contains(MetricValue.exact(1024));
+        assertThat(alpha.attributes().get(MetricKeys.NODE_UPTIME)).contains(MetricValue.exact(86400));
+    }
+
+    @Test
+    void aFieldThatIsNotANonNegativeNumberLeavesItsMeasureAbsent() {
+        NodeDescription beta = byName(nodes.describe(Scope.whole()).value(), "rabbit@beta");
+        assertThat(beta.attributes().get(MetricKeys.NODE_MEMORY_USED)).contains(MetricValue.exact(900000000));
+        assertThat(beta.attributes().get(MetricKeys.NODE_DISK_FREE)).isEmpty();
+        assertThat(beta.attributes().get(MetricKeys.NODE_FILE_DESCRIPTORS_USED)).isEmpty();
+        assertThat(beta.attributes().get(MetricKeys.NODE_UPTIME)).isEmpty();
+    }
+
+    @Test
+    void aNodeThatSendsNoLoadReportsNoMeasureAndNoZero() {
+        NodeDescription gamma = byName(nodes.describe(Scope.whole()).value(), "rabbit@gamma");
+        assertThat(gamma.attributes().get(MetricKeys.NODE_MEMORY_USED)).isEmpty();
+        assertThat(gamma.attributes().get(MetricKeys.NODE_CONNECTION_COUNT)).isEmpty();
     }
 
     @Test
