@@ -27,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -96,6 +97,24 @@ class WireShapesTest {
         assertThat(server.received())
                 .extracting(r -> JSON.readTree(r.body()))
                 .containsExactly(JSON.readTree(SEARCH), JSON.readTree("[" + HA_READ + "," + LOAD_READ + "]"));
+    }
+
+    @Test
+    void aBrokerWhoseMBeanIsGoneIsFoundAgainOnTheNextDescription() {
+        server.json("search-broker.json")
+                .json("ha-and-load-read-instance-not-found.json")
+                .json("search-broker.json")
+                .json("ha-and-load-read-primary.json");
+
+        try (ClusterConnection cluster = connect()) {
+            assertThat(cluster.nodes().describe(Scope.whole()).failures()).isNotEmpty();
+            assertThat(cluster.nodes().describe(Scope.whole()).failures()).isEmpty();
+        }
+
+        JsonNode batch = JSON.readTree("[" + HA_READ + "," + LOAD_READ + "]");
+        assertThat(server.received())
+                .extracting(r -> JSON.readTree(r.body()))
+                .containsExactly(JSON.readTree(SEARCH), batch, JSON.readTree(SEARCH), batch);
     }
 
     @Test
