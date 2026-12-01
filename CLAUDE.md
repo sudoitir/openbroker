@@ -53,8 +53,8 @@ Apache-2.0, public.
 ## Commands
 
 ```bash
-./mvnw verify                          # build, unit tests, TCK against Artemis (needs Docker)
-./mvnw -pl openbroker-api test         # one module
+./mvnw -pl openbroker-api test         # one module; run one test class with -Dtest=<Class>
+./mvnw verify                          # build, unit tests, TCK against real brokers (needs Docker); CI runs it, not a workstation
 ./mvnw process-sources                 # format (Palantir; the BOM has no formatter, so not spotless:apply)
 ./mvnw -DskipTests install             # install a local SNAPSHOT for a consumer under development (skips the ITs too)
 ```
