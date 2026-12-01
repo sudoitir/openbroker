@@ -1,9 +1,5 @@
 package io.github.sudoitir.openbroker.artemis.internal;
 
-import io.github.sudoitir.openbroker.BrokerException;
-import io.github.sudoitir.openbroker.Deadline;
-import io.github.sudoitir.openbroker.Status;
-import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.MetricKeys;
@@ -14,12 +10,9 @@ import tools.jackson.databind.JsonNode;
  * The load a started broker reports, as the SDK's node measures: the memory its addresses hold against the
  * global limit, the disk store in use against its limit, connections and uptime.
  *
- * <p>These attributes are read apart from the HA attributes, and only from a started broker. Several of them
- * are refused by a broker that is not started, and the HA read must still describe such a node. A refusal or
- * a failure here leaves the measures absent, so the node is described without them. A call that was cancelled,
- * or whose deadline passed, is not such a failure and is rethrown.
- *
- * <p>The attributes are read in one request, so a broker that refuses one of them reports none of them.
+ * <p>These attributes travel in the same request as the HA attributes but are answered on their own: several of
+ * them are refused by a broker that is not started, and the HA read must still describe such a node. A refusal
+ * leaves the measures absent. They are read together, so a broker that refuses one reports none of them.
  */
 final class NodeLoad {
 
@@ -32,22 +25,6 @@ final class NodeLoad {
     private static final double PERCENT = 100.0;
 
     private NodeLoad() {}
-
-    static void read(JolokiaClient client, Deadline deadline, Attributes.Builder attributes) {
-        JolokiaResponse response;
-        try {
-            response = client.readBrokerAttributes(deadline, ATTRIBUTES);
-        } catch (BrokerException e) {
-            if (e.status() == Status.CANCELLED || e.status() == Status.DEADLINE_EXCEEDED) {
-                throw e;
-            }
-            // The HA read of this node just succeeded; load is optional, so its failure is not the node's.
-            return;
-        }
-        if (response.ok()) {
-            put(attributes, response.value());
-        }
-    }
 
     static void put(Attributes.Builder attributes, JsonNode load) {
         put(attributes, MetricKeys.NODE_MEMORY_USED, load, "AddressMemoryUsage", 1, false);

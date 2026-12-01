@@ -106,7 +106,11 @@ public final class ArtemisNodes implements Nodes {
 
     private NodeDescription describe(NodeHandle node, Deadline deadline) {
         JolokiaClient client = cluster.jolokia(node);
-        JolokiaResponse response = client.readBrokerAttributes(deadline, Ha.ATTRIBUTES);
+        // One request per node: the HA state, and the load, which a broker that is not started refuses and
+        // whose answer then fails alone.
+        List<JolokiaResponse> answers = client.readBrokerAttributeSets(deadline, Ha.ATTRIBUTES, NodeLoad.ATTRIBUTES);
+        JolokiaResponse response = answers.get(0);
+        JolokiaResponse load = answers.get(1);
         if (!response.ok()) {
             // The broker answered, with an error: a failed observation, not an unreachable node.
             throw Errors.of(
@@ -129,8 +133,8 @@ public final class ArtemisNodes implements Nodes {
         putIfPresent(attributes, BACKUP, backup);
         putIfPresent(attributes, CLUSTERED, clustered);
         putIfPresent(attributes, REPLICA_SYNC, replicaSync);
-        if (Boolean.TRUE.equals(started)) {
-            NodeLoad.read(client, deadline, attributes);
+        if (Boolean.TRUE.equals(started) && load.ok()) {
+            NodeLoad.put(attributes, load.value());
         }
         List<Endpoint> endpoints = new ArrayList<>();
         node.jolokia()

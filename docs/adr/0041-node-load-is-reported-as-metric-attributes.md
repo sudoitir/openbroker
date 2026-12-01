@@ -17,7 +17,7 @@ Adding a field to NodeDescription for each figure would give a record that is mo
 - A measure the system does not report is **absent**, never zero. A limit of "none" (−1 in Artemis) is absent, not a number.
 - A measure may sit past its limit: memory in alarm is above its limit, and free disk in alarm is below its limit. The TCK therefore checks only that a measure is not negative and that a fraction is at most 1, never that used stays under the limit.
 - The RabbitMQ driver fills the keys from the node list it already reads. Connections are not in that list, so RabbitMQ reports no connection count.
-- The Artemis driver reads its keys in a second, best-effort read, and only from a node that is started. Several of the attributes are refused by a broker that is not started, and the HA read must still describe a standby node. A refusal or a failure leaves the measures absent. The cost is one small request per started node.
+- The Artemis driver reads its keys in the same request as the node's HA state, as one batch of two reads, and the load answer stands alone. Several of the attributes are refused by a broker that is not started, and the HA state must still describe a standby node: a refused load answer leaves the measures absent and fails nothing. A node still costs one request and one permit. Load is reported only for a node that is started.
 - Each driver's contract test declares the measures it must report (`TckEnvironment.nodeMeasures()`, empty by default). A measure a node does report is always checked.
 - Kafka reports none: its administration API has no node resource figures.
 
@@ -31,5 +31,6 @@ Adding a field to NodeDescription for each figure would give a record that is mo
 
 - **Typed fields on NodeDescription.** Rejected: mostly empty per system, and every new figure changes a public record.
 - **Native attributes only (`rabbitmq.mem_used`, `artemis.address_memory`).** Rejected: every consumer would need a table per system to draw one bar.
-- **Fold the Artemis attributes into the HA read.** Rejected: a broker that is not started refuses some of them, which would make a standby node fail to describe.
+- **Fold the Artemis attributes into the HA read itself.** Rejected: a broker that is not started refuses some of them, which would fail the whole read and make a standby node fail to describe.
+- **A second request per node for the load.** Rejected: it doubles the requests a node costs, which the driver keeps to one, and its refusal needs its own error handling. A batch keeps one request with independent answers.
 - **Report zero for an unreported figure.** Rejected: an absent number read as zero is the most dangerous misreading, and honest results are a non-negotiable.
