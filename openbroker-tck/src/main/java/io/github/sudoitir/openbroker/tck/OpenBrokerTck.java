@@ -164,20 +164,38 @@ public abstract class OpenBrokerTck {
     }
 
     @Test
-    void everyServingNodeReportsTheLoadTheDriverDeclares() {
+    void everyServingNodeReportsTheLoadTheDriverDeclares() throws InterruptedException {
         Set<AttributeKey<MetricValue>> declared = env.nodeMeasures();
         assumeTrue(!declared.isEmpty(), "this driver declares no node load measures");
-        var nodes = connection.nodes().describe(Scope.whole());
-        assertThat(nodes.value())
-                .filteredOn(node -> node.membership().serving() == Serving.ACTIVE)
-                .isNotEmpty()
-                .allSatisfy(node -> {
-                    for (AttributeKey<MetricValue> key : declared) {
-                        assertThat(node.attributes().get(key))
-                                .as("%s of %s", key.name(), node.nativeId())
-                                .isPresent();
-                    }
-                });
+        // A system that samples node statistics on a timer reports no load for a node until its first sample,
+        // so a cluster that has just started is given time to report before the case judges it.
+        long giveUpAt = System.nanoTime() + Duration.ofSeconds(40).toNanos();
+        List<NodeDescription> serving;
+        while (true) {
+            var nodes = connection.nodes().describe(Scope.whole());
+            assertThat(nodes.failures()).isEmpty();
+            serving = nodes.value().stream()
+                    .filter(node -> node.membership().serving() == Serving.ACTIVE)
+                    .toList();
+            if (reportsAll(serving, declared) || System.nanoTime() > giveUpAt) {
+                break;
+            }
+            Thread.sleep(1000);
+        }
+        assertThat(serving).isNotEmpty().allSatisfy(node -> {
+            for (AttributeKey<MetricValue> key : declared) {
+                assertThat(node.attributes().get(key))
+                        .as("%s of %s", key.name(), node.nativeId())
+                        .isPresent();
+            }
+        });
+    }
+
+    private static boolean reportsAll(List<NodeDescription> nodes, Set<AttributeKey<MetricValue>> declared) {
+        return !nodes.isEmpty()
+                && nodes.stream()
+                        .allMatch(node -> declared.stream()
+                                .allMatch(key -> node.attributes().get(key).isPresent()));
     }
 
     @Test
