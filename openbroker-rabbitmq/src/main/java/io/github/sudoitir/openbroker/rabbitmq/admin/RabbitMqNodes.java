@@ -190,6 +190,7 @@ final class RabbitMqNodes implements Nodes {
         Attributes.Builder attributes = Attributes.builder();
         text(overview, "product_name").ifPresent(v -> attributes.putRaw(PRODUCT_NAME, v));
         text(overview, "product_version").ifPresent(v -> attributes.putRaw(PRODUCT_VERSION, v));
+        NodeLoad.put(attributes, node);
         Optional<String> clusterName = text(overview, "cluster_name");
         return new NodeDescription(
                 NodeId.of(name),

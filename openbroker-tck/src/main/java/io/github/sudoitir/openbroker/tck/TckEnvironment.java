@@ -2,8 +2,10 @@ package io.github.sudoitir.openbroker.tck;
 
 import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
+import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
@@ -29,6 +31,14 @@ public interface TckEnvironment {
 
     /** The id a new subscription named {@code name} gets. */
     ResourceId subscriptionId(String name);
+
+    /**
+     * The node load measures every serving node of the test cluster must report. A measure a node reports
+     * is always checked, whatever this lists; the default is none, for a system that reports no node load.
+     */
+    default Set<AttributeKey<MetricValue>> nodeMeasures() {
+        return Set.of();
+    }
 
     /** The attributes that create a durable standalone subscription named {@code name}. */
     Attributes subscriptionAttributes(String name);

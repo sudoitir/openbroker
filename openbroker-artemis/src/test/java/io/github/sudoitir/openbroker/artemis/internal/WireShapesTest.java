@@ -14,6 +14,9 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
+import io.github.sudoitir.openbroker.model.NodeDescription;
 import io.github.sudoitir.openbroker.model.ResourceClass;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
@@ -24,6 +27,7 @@ import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -43,6 +47,10 @@ class WireShapesTest {
     private static final String HA_READ = "{\"attribute\":[\"Active\",\"Started\",\"Backup\",\"ReplicaSync\","
             + "\"NodeID\",\"Clustered\",\"Version\"],\"mbean\":\"org.apache.activemq.artemis:broker=\\\"primary\\\"\","
             + "\"type\":\"read\"}";
+
+    private static final String LOAD_READ = "{\"attribute\":[\"AddressMemoryUsage\",\"GlobalMaxSize\","
+            + "\"DiskStoreUsage\",\"MaxDiskUsage\",\"ConnectionCount\",\"UptimeMillis\"],"
+            + "\"mbean\":\"org.apache.activemq.artemis:broker=\\\"primary\\\"\",\"type\":\"read\"}";
 
     /** The recording kept no key order, so the bodies are compared as JSON. */
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -73,9 +81,14 @@ class WireShapesTest {
                 .containsExactly(JSON.readTree(SEARCH), JSON.readTree(FIRST_QUEUE_PAGE));
     }
 
+    /**
+     * A node costs one request: the high-availability state and the load travel as one batch, so the
+     * broker is asked once and a rate limit counts one permit. This replaces the single read of seven
+     * attributes the node description was once recorded as.
+     */
     @Test
-    void readingANodesHighAvailabilityStateIsOneReadOfSevenAttributes() {
-        server.json("search-broker.json").json("ha-read-primary.json");
+    void readingANodesStateIsOneRequestOfTwoReads() {
+        server.json("search-broker.json").json("ha-and-load-read-primary.json");
 
         try (ClusterConnection cluster = connect()) {
             cluster.nodes().describe(Scope.whole()).orThrow();
@@ -83,7 +96,53 @@ class WireShapesTest {
 
         assertThat(server.received())
                 .extracting(r -> JSON.readTree(r.body()))
-                .containsExactly(JSON.readTree(SEARCH), JSON.readTree(HA_READ));
+                .containsExactly(JSON.readTree(SEARCH), JSON.readTree("[" + HA_READ + "," + LOAD_READ + "]"));
+    }
+
+    @Test
+    void aBrokerWhoseMBeanIsGoneIsFoundAgainOnTheNextDescription() {
+        server.json("search-broker.json")
+                .json("ha-and-load-read-instance-not-found.json")
+                .json("search-broker.json")
+                .json("ha-and-load-read-primary.json");
+
+        try (ClusterConnection cluster = connect()) {
+            assertThat(cluster.nodes().describe(Scope.whole()).failures()).isNotEmpty();
+            assertThat(cluster.nodes().describe(Scope.whole()).failures()).isEmpty();
+        }
+
+        JsonNode batch = JSON.readTree("[" + HA_READ + "," + LOAD_READ + "]");
+        assertThat(server.received())
+                .extracting(r -> JSON.readTree(r.body()))
+                .containsExactly(JSON.readTree(SEARCH), batch, JSON.readTree(SEARCH), batch);
+    }
+
+    @Test
+    void aStartedNodeReportsItsLoad() {
+        server.json("search-broker.json").json("ha-and-load-read-primary.json");
+
+        NodeDescription node;
+        try (ClusterConnection cluster = connect()) {
+            node = cluster.nodes().describe(Scope.whole()).orThrow().getFirst();
+        }
+
+        assertThat(node.attributes().get(MetricKeys.NODE_MEMORY_USED)).contains(MetricValue.exact(1048576));
+        assertThat(node.attributes().get(MetricKeys.NODE_CONNECTION_COUNT)).contains(MetricValue.exact(3));
+        assertThat(node.attributes().get(MetricKeys.NODE_UPTIME)).contains(MetricValue.exact(120));
+    }
+
+    @Test
+    void aBrokerThatRefusesTheLoadIsStillDescribed() {
+        server.json("search-broker.json").json("ha-and-load-read-load-refused.json");
+
+        NodeDescription node;
+        try (ClusterConnection cluster = connect()) {
+            node = cluster.nodes().describe(Scope.whole()).orThrow().getFirst();
+        }
+
+        assertThat(node.nativeId()).isNotBlank();
+        assertThat(node.attributes().get(MetricKeys.NODE_MEMORY_USED)).isEmpty();
+        assertThat(node.attributes().get(MetricKeys.NODE_UPTIME)).isEmpty();
     }
 
     @Test

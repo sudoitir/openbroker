@@ -8,8 +8,11 @@ import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
+import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.PartitionId;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
@@ -20,6 +23,7 @@ import io.github.sudoitir.openbroker.tck.TckEnvironment;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * What the TCKs ask of the RabbitMQ driver: a subscription is a durable queue (of one kind) in the default virtual
@@ -40,6 +44,18 @@ public final class RabbitMqTckEnvironment implements TckEnvironment {
     @Override
     public BrokerDriver driver() {
         return new RabbitMqDriver();
+    }
+
+    @Override
+    public Set<AttributeKey<MetricValue>> nodeMeasures() {
+        return Set.of(
+                MetricKeys.NODE_MEMORY_USED,
+                MetricKeys.NODE_MEMORY_LIMIT,
+                MetricKeys.NODE_DISK_FREE,
+                MetricKeys.NODE_DISK_FREE_LIMIT,
+                MetricKeys.NODE_FILE_DESCRIPTORS_USED,
+                MetricKeys.NODE_FILE_DESCRIPTORS_LIMIT,
+                MetricKeys.NODE_UPTIME);
     }
 
     @Override

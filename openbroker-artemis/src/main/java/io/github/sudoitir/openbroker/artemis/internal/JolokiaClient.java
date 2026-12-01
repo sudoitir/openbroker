@@ -170,6 +170,30 @@ public final class JolokiaClient {
         return response;
     }
 
+    /**
+     * Several attribute reads of the broker MBean in one request, so a node costs one request and one permit
+     * however many it reads. Each answer stands alone: one that fails does not fail the others. The answers
+     * are aligned with {@code attributeSets}. A broker that says the MBean is gone is resolved again next time.
+     */
+    public List<JolokiaResponse> readBrokerAttributeSets(Deadline deadline, String[]... attributeSets) {
+        String broker = brokerName(deadline);
+        List<JolokiaRequest> requests = new ArrayList<>();
+        for (String[] attributes : attributeSets) {
+            requests.add(JolokiaRequest.read(broker, attributes));
+        }
+        List<JolokiaResponse> entries = batch(requests, deadline, Optional.empty());
+        if (entries.size() != requests.size()) {
+            throw Errors.badResponse(node, Errors.BAD_RESPONSE_MESSAGE, null);
+        }
+        for (JolokiaResponse entry : entries) {
+            if (!entry.ok() && entry.errorType() != null && entry.errorType().contains(Errors.MBEAN_ABSENT)) {
+                brokerNames.forget(endpoint);
+                break;
+            }
+        }
+        return entries;
+    }
+
     public JolokiaResponse readBrokerAttributes(Deadline deadline, String... attributes) {
         return onBroker(JolokiaRequest.read(brokerName(deadline), attributes), deadline, Optional.empty());
     }

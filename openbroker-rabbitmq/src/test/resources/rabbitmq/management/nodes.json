@@ -1,11 +1,14 @@
 [
   {
     "name": "rabbit@alpha", "running": true, "mem_alarm": false, "disk_free_alarm": false, "partitions": [],
+    "mem_used": 104857600, "mem_limit": 838860800, "disk_free": 53687091200, "disk_free_limit": 50000000,
+    "fd_used": 54, "fd_total": 1024, "uptime": 86400000,
     "enabled_plugins": ["rabbitmq_management", "rabbitmq_event_exchange", "rabbitmq_shovel", "rabbitmq_shovel_management", "rabbitmq_stream"],
     "applications": [{"name": "rabbit", "description": "RabbitMQ", "version": "3.13.7"}, {"name": "ra", "version": "2.9.1"}]
   },
   {
     "name": "rabbit@beta", "running": true, "mem_alarm": true, "disk_free_alarm": false, "partitions": ["rabbit@gamma"],
+    "mem_used": 900000000, "mem_limit": 838860800, "disk_free": "NaN", "fd_used": -1,
     "enabled_plugins": ["rabbitmq_management", "rabbitmq_event_exchange", "rabbitmq_shovel"],
     "applications": [{"name": "rabbit", "version": "3.13.6"}]
   },

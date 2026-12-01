@@ -22,8 +22,11 @@ import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.MessageHeaders;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
+import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
@@ -41,6 +44,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
@@ -72,6 +76,12 @@ class ArtemisTckIT extends OpenBrokerTck {
             @Override
             public BrokerDriver driver() {
                 return new ArtemisDriver();
+            }
+
+            @Override
+            public Set<AttributeKey<MetricValue>> nodeMeasures() {
+                // A started broker always reports these; the disk figures depend on the disk monitor.
+                return Set.of(MetricKeys.NODE_MEMORY_USED, MetricKeys.NODE_CONNECTION_COUNT, MetricKeys.NODE_UPTIME);
             }
 
             @Override
