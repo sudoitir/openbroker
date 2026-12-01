@@ -6,13 +6,13 @@
 
 ## Context
 
-A tool that shows a cluster wants to say how loaded each node is: how much memory it holds against the point where it slows publishers, how much disk it has, how many file descriptors and connections it uses, and how long it has been up. A NodeDescription carries a node's version, endpoints, conditions and native attributes, and no load. Every system reports some of it, in its own words and units: RabbitMQ in bytes and milliseconds from its management API, Artemis as broker attributes with limits of −1 for none, Kafka not at all.
+A tool that shows a cluster wants to say how loaded each node is: how much memory it holds against the point where it slows, pages or blocks publishers, how much disk it has, how many file descriptors and connections it uses, and how long it has been up. A NodeDescription carries a node's version, endpoints, conditions and native attributes, and no load. Every system reports some of it, in its own words and units: RabbitMQ in bytes and milliseconds from its management API, Artemis as broker attributes with limits of −1 for none, Kafka not at all.
 
 Adding a field to NodeDescription for each figure would give a record that is mostly empty for any one system and changes whenever a driver learns a new figure.
 
 ## Decision
 
-- Load is reported as metric attributes on `NodeDescription.attributes()`, under the keys in `MetricKeys`: `openbroker.node.memory.used|limit`, `.disk.free|free.limit`, `.disk.usage|usage.limit`, `.file_descriptors.used|limit`, `.connection.count` and `.uptime`. Units are UCUM: bytes, a fraction from 0 to 1, a count, seconds. No new type.
+- Load is reported as metric attributes on `NodeDescription.attributes()`, under the keys in `MetricKeys`: `openbroker.node.memory.used|limit`, `.disk.free|free_limit`, `.disk.usage|usage_limit`, `.file_descriptors.used|limit`, `.connection.count` and `.uptime`. Units are UCUM: bytes, a fraction from 0 to 1, a count, seconds. No new type.
 - "Memory" is the figure the system compares against its own flow-control limit, not the process size. That reads right for RabbitMQ's memory watermark and Artemis's global maximum size, and for any system that slows producers on memory.
 - A measure the system does not report is **absent**, never zero. A limit of "none" (−1 in Artemis) is absent, not a number.
 - A measure may sit past its limit: memory in alarm is above its limit, and free disk in alarm is below its limit. The TCK therefore checks only that a measure is not negative and that a fraction is at most 1, never that used stays under the limit.

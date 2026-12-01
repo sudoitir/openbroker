@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.artemis.internal;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
@@ -15,7 +16,10 @@ import tools.jackson.databind.JsonNode;
  *
  * <p>These attributes are read apart from the HA attributes, and only from a started broker. Several of them
  * are refused by a broker that is not started, and the HA read must still describe such a node. A refusal or
- * a failure here leaves the measures absent, so the node is described without them.
+ * a failure here leaves the measures absent, so the node is described without them. A call that was cancelled,
+ * or whose deadline passed, is not such a failure and is rethrown.
+ *
+ * <p>The attributes are read in one request, so a broker that refuses one of them reports none of them.
  */
 final class NodeLoad {
 
@@ -33,7 +37,10 @@ final class NodeLoad {
         JolokiaResponse response;
         try {
             response = client.readBrokerAttributes(deadline, ATTRIBUTES);
-        } catch (BrokerException _) {
+        } catch (BrokerException e) {
+            if (e.status() == Status.CANCELLED || e.status() == Status.DEADLINE_EXCEEDED) {
+                throw e;
+            }
             // The HA read of this node just succeeded; load is optional, so its failure is not the node's.
             return;
         }
