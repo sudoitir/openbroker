@@ -41,6 +41,11 @@ can point at a defect.**
 - A style regression no longer shows up. The formatter, the compiler's lint and review catch most of what the
   scoped rules did; a rule can be switched back on by deleting its `smell<number>` entry.
 - Existing open issues of the scoped rules are closed in SonarQube Cloud; `main`'s next analysis drops them.
+- SonarQube Cloud's Automatic Analysis is on for this project, and it does not read `pom.xml`. CI's `sonar` job
+  fails against it ("You are running CI analysis while Automatic Analysis is enabled"), so the scoping above takes
+  effect only once Automatic Analysis is turned off (Administration, Analysis Method). CI's analysis, which also
+  carries the coverage reports, is then the one that counts. Until then the issues already closed stay closed,
+  and new smells keep appearing in the list.
 
 ## Alternatives considered
 
