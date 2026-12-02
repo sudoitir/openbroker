@@ -119,7 +119,7 @@
             The TCK is a library of assertions that ships in src/main for drivers' tests to extend, so
             assertions in its main sources are its purpose, not a leak of test code into production (S5960).
         -->
-        <sonar.issue.ignore.multicriteria>tck,smell3776,smell107,smell135,smell1141,smell108,smell1186,smell112,smell1130,smell3398,smell1192,smell1845,smell1481,smell7467,smell1700,smell1488,smell1940,smell3626,smell1905,smell3358,smell6878,smell6206,smell6885,smell4349,smell6539,smell5778,smell5838,smell2925,smell6068,smell1871</sonar.issue.ignore.multicriteria>
+        <sonar.issue.ignore.multicriteria>tck,smell3776,smell107,smell135,smell1141,smell1186,smell112,smell1130,smell3398,smell1192,smell1845,smell1481,smell7467,smell1700,smell1488,smell1940,smell3626,smell1905,smell3358,smell6878,smell6206,smell6885,smell4349,smell6539,smell5778,smell5838,smell2925,smell6068</sonar.issue.ignore.multicriteria>
         <sonar.issue.ignore.multicriteria.tck.ruleKey>java:S5960</sonar.issue.ignore.multicriteria.tck.ruleKey>
         <sonar.issue.ignore.multicriteria.tck.resourceKey>openbroker-tck/src/main/java/**/*</sonar.issue.ignore.multicriteria.tck.resourceKey>
 
@@ -139,8 +139,6 @@
         <sonar.issue.ignore.multicriteria.smell135.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell135.resourceKey>
         <sonar.issue.ignore.multicriteria.smell1141.ruleKey>java:S1141</sonar.issue.ignore.multicriteria.smell1141.ruleKey>
         <sonar.issue.ignore.multicriteria.smell1141.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell1141.resourceKey>
-        <sonar.issue.ignore.multicriteria.smell108.ruleKey>java:S108</sonar.issue.ignore.multicriteria.smell108.ruleKey>
-        <sonar.issue.ignore.multicriteria.smell108.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell108.resourceKey>
         <sonar.issue.ignore.multicriteria.smell1186.ruleKey>java:S1186</sonar.issue.ignore.multicriteria.smell1186.ruleKey>
         <sonar.issue.ignore.multicriteria.smell1186.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell1186.resourceKey>
         <sonar.issue.ignore.multicriteria.smell112.ruleKey>java:S112</sonar.issue.ignore.multicriteria.smell112.ruleKey>
@@ -187,8 +185,6 @@
         <sonar.issue.ignore.multicriteria.smell2925.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell2925.resourceKey>
         <sonar.issue.ignore.multicriteria.smell6068.ruleKey>java:S6068</sonar.issue.ignore.multicriteria.smell6068.ruleKey>
         <sonar.issue.ignore.multicriteria.smell6068.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell6068.resourceKey>
-        <sonar.issue.ignore.multicriteria.smell1871.ruleKey>java:S1871</sonar.issue.ignore.multicriteria.smell1871.ruleKey>
-        <sonar.issue.ignore.multicriteria.smell1871.resourceKey>**/*</sonar.issue.ignore.multicriteria.smell1871.resourceKey>
     </properties>
 
     <dependencyManagement>

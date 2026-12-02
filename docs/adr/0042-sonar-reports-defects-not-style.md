@@ -24,12 +24,11 @@ duplication above 3% and a debt rating worse than A. Sonar stays advisory in CI 
 can point at a defect.**
 
 - `pom.xml` ignores, for the whole repository (`sonar.issue.ignore.multicriteria`, one entry per rule, each
-  named `smell<number>`), these Java rules: S3776, S107, S135, S1141, S108, S1186, S112, S1130, S3398 (size and
+  named `smell<number>`), these Java rules: S3776, S107, S135, S1141, S1186, S112, S1130, S3398 (size and
   shape); S1192, S1845, S1481, S7467, S1700, S1488, S1940, S3626, S1905, S3358 (style and naming this project's
-  conventions contradict); S6878, S6206, S6885, S4349, S6539 (modern-Java suggestions); S5778, S5838, S2925,
-  S6068, S1871 (test style, and switches whose arms are deliberately identical).
+  conventions contradict); S6878, S6206, S6885, S4349, S6539 (modern-Java suggestions); S5778, S5838, S2925, S6068 (test style).
 - Everything else stays on: all bug and vulnerability rules, hotspots, and the smells that can hide a defect
-  (S1854 dead stores, S1172 unused parameters, S4144 identical methods, S1948 serialisation, S2386 mutable
+  (S1854 dead stores, S108 empty blocks, S1871 identical branches, S1172 unused parameters, S4144 identical methods, S1948 serialisation, S2386 mutable
   statics, S106 standard output, S1181, S2699).
 - A pull request is done when its quality gate is green and it adds no issue Sonar types as a bug or a
   vulnerability. A smell that points at a real defect is fixed like any bug; the rest are not chased. A false
