@@ -475,7 +475,7 @@ Where the registry distinguishes a recoverable delete from a permanent one, the 
 
 ### Requirement: Keys and values decode to the record
 
-The driver SHALL decode a key or value that carries a schema id into the record, for Avro, Protobuf and JSON Schema. It SHALL encode a record with the same serde when a caller produces one, so that reading it back shows the record. A custom serde SHALL be a named binding on a topic's key or value and SHALL NOT replace those three types. A key or value with no schema, an id the registry does not have, or a serde the installation cannot run SHALL be returned undecoded with the reason, and the driver SHALL NOT invent fields.
+The driver SHALL decode a key or value that carries a schema id into the record, for Avro, Protobuf and JSON Schema, and SHALL encode a record with the same serde as set out in "Encoding writes against a registered schema". A custom serde SHALL be a named binding on a topic's key or value and SHALL NOT replace those three types. A key or value with no schema, an id the registry does not have, or a serde the installation cannot run SHALL be returned undecoded with the reason, and the driver SHALL NOT invent fields.
 
 #### Scenario: A record with a schema id
 
@@ -588,3 +588,42 @@ Where the broker rejects reassignment as unsupported, the driver SHALL report th
 
 - **WHEN** a caller applies a reassignment for a partition that already has one in progress
 - **THEN** the apply is refused as stale and the in-progress reassignment is left as it was
+
+### Requirement: Encoding writes against a registered schema
+
+The driver SHALL encode a record against a schema already registered under the subject, its latest version or a version the caller names, so that decoding the bytes returns the record. It SHALL refuse a record that does not fit that schema, naming the field, and SHALL NOT register a schema, change a compatibility level, or otherwise write to the registry while encoding.
+
+#### Scenario: Encode against the latest version
+
+- **WHEN** a caller encodes a record for a subject that holds several versions, naming no version
+- **THEN** the record is written with the latest version's schema, and the result names that version and its schema id
+
+#### Scenario: Encode against a named version
+
+- **WHEN** a caller encodes a record and names version 1 of a subject whose latest version is 2
+- **THEN** the record is written with version 1's schema, and the result names version 1
+
+#### Scenario: A record that does not fit is refused
+
+- **WHEN** a caller encodes a record with a field the schema does not have, a missing required field, or a value of the wrong type
+- **THEN** the call is refused as INVALID_ARGUMENT naming the field, and nothing is sent
+
+#### Scenario: Encoding registers nothing
+
+- **WHEN** a caller encodes a record, whether it succeeds or is refused
+- **THEN** the subject's version list, its compatibility level and the registry's subjects are unchanged, and the driver has made no write request
+
+#### Scenario: An unknown subject or version
+
+- **WHEN** a caller encodes a record for a subject the registry does not have, or names a version the subject does not have
+- **THEN** the call is refused as NOT_FOUND, and no schema is registered
+
+#### Scenario: A Protobuf schema with several messages
+
+- **WHEN** a caller encodes a record for a Protobuf schema that declares several messages, naming one
+- **THEN** that message is written with its message-index framing, and naming none writes the first message
+
+#### Scenario: A JSON Schema record is validated
+
+- **WHEN** a caller encodes a record that violates the registered JSON schema
+- **THEN** the call is refused as INVALID_ARGUMENT naming the field
