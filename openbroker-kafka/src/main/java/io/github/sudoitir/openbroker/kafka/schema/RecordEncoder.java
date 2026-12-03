@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.apache.avro.LogicalTypes;
 import org.apache.avro.Schema.Field;
 import org.apache.avro.Schema.Type;
@@ -48,6 +49,7 @@ final class RecordEncoder {
     private static final SchemaRegistry JSON_SCHEMAS =
             SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12);
     private static final int MAX_REPORTED = 5;
+    private static final Pattern IDENTIFIER = Pattern.compile("[A-Za-z_][A-Za-z0-9_]{0,63}");
     private static final ObjectMapper JSON_READER = JsonMapper.builder().build();
 
     private RecordEncoder() {}
@@ -199,7 +201,7 @@ final class RecordEncoder {
 
     private static boolean sameType(Type type, Object value) {
         return switch (type) {
-            case STRING -> value instanceof String;
+            case STRING -> value instanceof CharSequence;
             case BOOLEAN -> value instanceof Boolean;
             case INT -> value instanceof Integer;
             case LONG -> value instanceof Long;
@@ -215,7 +217,7 @@ final class RecordEncoder {
     private static GenericRecord avroRecord(org.apache.avro.Schema schema, Map<?, ?> record, String path) {
         for (Object key : record.keySet()) {
             if (schema.getField(String.valueOf(key)) == null) {
-                throw misfit(join(path, String.valueOf(key)), "is not in the schema");
+                throw misfit(join(path, shown(String.valueOf(key))), "is not in the schema");
             }
         }
         GenericRecord written = new GenericData.Record(schema);
@@ -300,7 +302,7 @@ final class RecordEncoder {
             String at = join(path, name);
             Descriptors.FieldDescriptor field = descriptor.findFieldByName(name);
             if (field == null) {
-                throw misfit(at, "is not in the schema");
+                throw misfit(join(path, shown(name)), "is not in the schema");
             }
             Object value = entry.getValue();
             if (value == null) {
@@ -446,7 +448,8 @@ final class RecordEncoder {
         }
         String property = error.getProperty();
         if (property != null) {
-            boolean named = declared.contains(property) || path.isEmpty();
+            boolean named =
+                    declared.contains(property) || IDENTIFIER.matcher(property).matches();
             path.append(path.isEmpty() ? "" : ".").append(named ? property : "[]");
         }
         String keyword = String.valueOf(error.getKeyword());
@@ -592,6 +595,11 @@ final class RecordEncoder {
             }
         }
         throw misfit(path, "must be a number the type holds exactly");
+    }
+
+    /** A name the record chose is echoed only when it reads as a field name, so a stray value never lands in a message. */
+    private static String shown(String name) {
+        return IDENTIFIER.matcher(name).matches() ? name : "[]";
     }
 
     private static String join(String path, String name) {

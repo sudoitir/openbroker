@@ -351,4 +351,27 @@ class RegisteredEncodeTest {
                 .isNotEmpty()
                 .allSatisfy(request -> assertThat(request).startsWith("GET "));
     }
+
+    @Test
+    void anUndeclaredFieldIsNamedOnlyWhenItLooksLikeAFieldName() {
+        EncodeOptions latest = EncodeOptions.latest();
+        EncodeOptions a = latest.withMessage("shop.A");
+        String[] stray = {"4111-1111-1111-1111", "a@b.com"};
+        for (String key : stray) {
+            assertThatThrownBy(() -> catalog.encode("avro", "avro-value", latest, Map.of("city", "x", key, 1)))
+                    .hasMessageContaining("not in the schema")
+                    .hasMessageNotContaining(key);
+            assertThatThrownBy(() -> catalog.encode("protobuf", "rich-proto-value", a, Map.of(key, 1)))
+                    .hasMessageContaining("not in the schema")
+                    .hasMessageNotContaining(key);
+            assertThatThrownBy(() -> catalog.encode("json", "json-value", latest, Map.of("city", "x", key, 1)))
+                    .hasMessageNotContaining(key);
+        }
+        assertThatThrownBy(() -> catalog.encode("avro", "avro-value", latest, Map.of("city", "x", "amout", 1)))
+                .hasMessageContaining("amout");
+        assertThatThrownBy(() -> catalog.encode("protobuf", "rich-proto-value", a, Map.of("amout", 1)))
+                .hasMessageContaining("amout");
+        assertThatThrownBy(() -> catalog.encode("json", "json-value", latest, Map.of("city", "x", "amout", 1)))
+                .hasMessageContaining("amout");
+    }
 }
