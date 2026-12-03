@@ -280,7 +280,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     @Override
-    public byte[] encode(String serdeName, String subject, Map<String, ?> record) {
+    public Encoded encode(String serdeName, String subject, EncodeOptions options, Map<String, ?> record) {
         if (serdeName == null || !SerdeRegistry.known(serdeName)) {
             throw refused(
                     Status.INVALID_ARGUMENT,
@@ -288,19 +288,56 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
                     Dispatch.NOT_SENT,
                     "No serde named " + serdeName + " is registered.");
         }
+        Objects.requireNonNull(options, "options");
         Objects.requireNonNull(record, "record");
-        String schema;
+        String name = required(subject);
+        SubjectVersion registered = registered(name, options);
+        if (registered.type() != SerdeRegistry.typeOf(serdeName)) {
+            throw refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    Dispatch.NOT_SENT,
+                    "The subject " + name + " holds a " + registered.type() + " schema, which the serde " + serdeName
+                            + " does not write.");
+        }
         try {
-            schema = SerdeRegistry.schemaOf(serdeName, record);
+            RecordEncoder.Framed framed = RecordEncoder.frame(
+                    registered.type(), registered.id(), registered.schema(), record, options.messageName());
+            return new Encoded(
+                    framed.bytes(),
+                    registered.id(),
+                    name,
+                    registered.version(),
+                    registered.type(),
+                    framed.messageName(),
+                    framed.validated());
         } catch (IllegalArgumentException e) {
             throw refused(Status.INVALID_ARGUMENT, ErrorReasons.INVALID_ARGUMENT, Dispatch.NOT_SENT, e.getMessage());
         }
-        SubjectVersion version = register(subject, SerdeRegistry.typeOf(serdeName), schema, Precondition.none());
-        try {
-            return SerdeRegistry.frame(serdeName, version.id(), schema, record);
-        } catch (RuntimeException e) {
-            throw refused(Status.INVALID_ARGUMENT, ErrorReasons.INVALID_ARGUMENT, Dispatch.NOT_SENT, e.getMessage());
+    }
+
+    /** One read of a subject's version, the latest or the named one. Nothing is written. */
+    private SubjectVersion registered(String name, EncodeOptions options) {
+        String which =
+                options.version().isPresent() ? String.valueOf(options.version().getAsInt()) : "latest";
+        RegistryHttp.Reply reply = get(SUBJECTS + enc(name) + "/versions/" + which);
+        if (reply.status() == 404) {
+            throw refused(
+                    Status.NOT_FOUND,
+                    ErrorReasons.RESOURCE_GONE,
+                    Dispatch.NOT_SENT,
+                    options.version().isPresent()
+                            ? "The subject " + name + " has no version " + which + "."
+                            : "The subject " + name + " has no schema. Register one before encoding.");
         }
+        require2xx(reply, "read " + name + " version " + which);
+        JsonNode node = json(reply);
+        return new SubjectVersion(
+                node.path("id").asInt(),
+                node.path("version").asInt(options.version().orElse(0)),
+                schemaType(node.path(SCHEMA_TYPE).asString()),
+                node.path(SCHEMA).asString(),
+                false);
     }
 
     @Override

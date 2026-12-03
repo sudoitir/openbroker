@@ -4,25 +4,22 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.squareup.wire.schema.internal.parser.ProtoFileElement;
+import com.squareup.wire.schema.internal.parser.ProtoParser;
 import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.TreeMap;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumReader;
-import org.apache.avro.generic.GenericDatumWriter;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.avro.io.DecoderFactory;
-import org.apache.avro.io.EncoderFactory;
 import org.apache.avro.util.Utf8;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
@@ -39,7 +36,6 @@ final class SerdeRegistry {
     static final String AVRO = "avro";
     static final String PROTOBUF = "protobuf";
     static final String JSON = "json";
-    private static final String OPTIONAL = "optional ";
 
     private static final ObjectMapper JSON_MAPPER = JsonMapper.builder().build();
     private static final System.Logger LOG = System.getLogger(SerdeRegistry.class.getName());
@@ -57,33 +53,6 @@ final class SerdeRegistry {
             case JSON -> SchemaType.JSON;
             default -> throw new IllegalArgumentException("No serde named " + name + " is registered.");
         };
-    }
-
-    /** The schema text a record of this shape registers under, stable for the same fields. */
-    static String schemaOf(String name, Map<String, ?> record) {
-        Map<String, ?> fields = present(record);
-        return switch (name) {
-            case AVRO -> avroSchema(fields);
-            case PROTOBUF -> protoSchema(fields);
-            case JSON -> jsonSchema(fields);
-            default -> throw new IllegalArgumentException("No serde named " + name + " is registered.");
-        };
-    }
-
-    /** Magic byte, schema id, and the payload a {@link #decode} of this serde reads back. */
-    static byte[] frame(String name, int schemaId, String schema, Map<String, ?> record) {
-        byte[] payload =
-                switch (name) {
-                    case AVRO -> avroWrite(schema, record);
-                    case PROTOBUF -> protobufWrite(schema, record);
-                    case JSON -> jsonWrite(record);
-                    default -> throw new IllegalArgumentException("No serde named " + name + " is registered.");
-                };
-        ByteBuffer framed = ByteBuffer.allocate(5 + payload.length);
-        framed.put((byte) 0);
-        framed.putInt(schemaId);
-        framed.put(payload);
-        return framed.array();
     }
 
     static DecodedRecord decode(
@@ -116,107 +85,6 @@ final class SerdeRegistry {
             case AVRO -> AVRO;
             case PROTOBUF -> PROTOBUF;
             case JSON -> JSON;
-        };
-    }
-
-    private static Map<String, ?> present(Map<String, ?> record) {
-        Map<String, Object> out = new TreeMap<>();
-        record.forEach((key, value) -> {
-            if (value != null) {
-                out.put(key, value);
-            }
-        });
-        return out;
-    }
-
-    private static void checkName(String name) {
-        if (name.isEmpty() || !Character.isLetter(name.charAt(0)) && name.charAt(0) != '_') {
-            throw new IllegalArgumentException("A field name must start with a letter: " + name);
-        }
-        for (int i = 1; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (!Character.isLetterOrDigit(c) && c != '_') {
-                throw new IllegalArgumentException("A field name must be a schema name: " + name);
-            }
-        }
-    }
-
-    private static String avroSchema(Map<String, ?> record) {
-        StringBuilder fields = new StringBuilder();
-        for (Map.Entry<String, ?> field : record.entrySet()) {
-            checkName(field.getKey());
-            if (!fields.isEmpty()) {
-                fields.append(',');
-            }
-            fields.append("{\"name\":")
-                    .append(quote(field.getKey()))
-                    .append(",\"type\":")
-                    .append(avroType(field.getKey(), field.getValue()))
-                    .append('}');
-        }
-        return "{\"type\":\"record\",\"name\":\"Record\",\"fields\":[" + fields + "]}";
-    }
-
-    private static String avroType(String name, Object value) {
-        if (value instanceof String) {
-            return "\"string\"";
-        }
-        if (value instanceof Boolean) {
-            return "\"boolean\"";
-        }
-        if (value instanceof byte[]) {
-            return "\"bytes\"";
-        }
-        if (value instanceof Number number) {
-            return integral(number) ? "\"long\"" : "\"double\"";
-        }
-        if (value instanceof List<?> list) {
-            return "{\"type\":\"array\",\"items\":" + avroType(name, element(list)) + "}";
-        }
-        if (value instanceof Map<?, ?> map) {
-            return avroSchema(present(cast(map))).replace("\"name\":\"Record\"", "\"name\":" + quote(nested(name)));
-        }
-        throw new IllegalArgumentException("A field has no schema type: " + name);
-    }
-
-    private static byte[] avroWrite(String schemaText, Map<String, ?> record) {
-        Schema schema = new Schema.Parser().parse(schemaText);
-        GenericRecord written = avroRecord(schema, record);
-        try {
-            ByteArrayOutputStream out = new ByteArrayOutputStream();
-            var encoder = EncoderFactory.get().binaryEncoder(out, null);
-            new GenericDatumWriter<GenericRecord>(schema).write(written, encoder);
-            encoder.flush();
-            return out.toByteArray();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
-        }
-    }
-
-    private static GenericRecord avroRecord(Schema schema, Map<String, ?> record) {
-        GenericRecord written = new GenericData.Record(schema);
-        for (Schema.Field field : schema.getFields()) {
-            Object value = record.get(field.name());
-            if (value != null) {
-                written.put(field.name(), avroValue(field.schema(), value));
-            }
-        }
-        return written;
-    }
-
-    private static Object avroValue(Schema schema, Object value) {
-        return switch (schema.getType()) {
-            case LONG -> ((Number) value).longValue();
-            case DOUBLE -> ((Number) value).doubleValue();
-            case BYTES -> ByteBuffer.wrap((byte[]) value);
-            case FIXED -> new GenericData.Fixed(schema, (byte[]) value);
-            case ARRAY ->
-                ((List<?>) value)
-                        .stream()
-                                .map(item -> avroValue(schema.getElementType(), item))
-                                .toList();
-            case RECORD -> avroRecord(schema, cast(value));
-            default -> value;
         };
     }
 
@@ -265,91 +133,6 @@ final class SerdeRegistry {
         return value;
     }
 
-    private static String protoSchema(Map<String, ?> record) {
-        StringBuilder nested = new StringBuilder();
-        StringBuilder fields = new StringBuilder();
-        int number = 1;
-        for (Map.Entry<String, ?> field : record.entrySet()) {
-            checkName(field.getKey());
-            fields.append("  ")
-                    .append(protoField(field.getKey(), field.getValue(), nested))
-                    .append(' ')
-                    .append(field.getKey())
-                    .append(" = ")
-                    .append(number++)
-                    .append(";\n");
-        }
-        return "syntax = \"proto3\";\nmessage Record {\n" + nested + fields + "}\n";
-    }
-
-    private static String protoField(String name, Object value, StringBuilder nested) {
-        if (value instanceof String) {
-            return "optional string";
-        }
-        if (value instanceof Boolean) {
-            return "optional bool";
-        }
-        if (value instanceof Number number) {
-            return integral(number) ? "optional int64" : "optional double";
-        }
-        if (value instanceof List<?> list) {
-            return "repeated " + protoScalar(name, element(list), nested);
-        }
-        if (value instanceof Map<?, ?> map) {
-            String type = nested(name);
-            nested.append("  message ")
-                    .append(type)
-                    .append(" {\n")
-                    .append(protoBody(cast(map)))
-                    .append("  }\n");
-            return OPTIONAL + type;
-        }
-        throw new IllegalArgumentException("A field has no schema type: " + name);
-    }
-
-    private static String protoScalar(String name, Object value, StringBuilder nested) {
-        if (value instanceof Map<?, ?>) {
-            return protoField(name, value, nested).replace(OPTIONAL, "");
-        }
-        String field = protoField(name, value, nested);
-        return field.startsWith(OPTIONAL) ? field.substring(OPTIONAL.length()) : field;
-    }
-
-    private static String protoBody(Map<String, ?> record) {
-        StringBuilder fields = new StringBuilder();
-        int fieldNumber = 1;
-        for (Map.Entry<String, ?> field : record.entrySet()) {
-            checkName(field.getKey());
-            String type =
-                    switch (field.getValue()) {
-                        case String _ -> "optional string";
-                        case Boolean _ -> "optional bool";
-                        case Number value -> integral(value) ? "optional int64" : "optional double";
-                        default ->
-                            throw new IllegalArgumentException("A nested field must be a scalar: " + field.getKey());
-                    };
-            fields.append("    ")
-                    .append(type)
-                    .append(' ')
-                    .append(field.getKey())
-                    .append(" = ")
-                    .append(fieldNumber++)
-                    .append(";\n");
-        }
-        return fields.toString();
-    }
-
-    private static byte[] protobufWrite(String schema, Map<String, ?> record) {
-        Descriptors.Descriptor descriptor = descriptor(schema, List.of(0));
-        DynamicMessage message = protoMessage(descriptor, record);
-        byte[] indexes = indexes(List.of(0));
-        byte[] body = message.toByteArray();
-        byte[] out = new byte[indexes.length + body.length];
-        System.arraycopy(indexes, 0, out, 0, indexes.length);
-        System.arraycopy(body, 0, out, indexes.length, body.length);
-        return out;
-    }
-
     private static Object protobufRead(String schema, byte[] payload) {
         IndexList indexes = readIndexes(payload);
         Descriptors.Descriptor descriptor = descriptor(schema, indexes.values());
@@ -360,38 +143,6 @@ final class SerdeRegistry {
         } catch (InvalidProtocolBufferException e) {
             throw new IllegalArgumentException("Protobuf refused the payload", e);
         }
-    }
-
-    private static DynamicMessage protoMessage(Descriptors.Descriptor descriptor, Map<String, ?> record) {
-        DynamicMessage.Builder builder = DynamicMessage.newBuilder(descriptor);
-        for (Descriptors.FieldDescriptor field : descriptor.getFields()) {
-            Object value = record.get(field.getName());
-            if (value == null) {
-                continue;
-            }
-            if (field.isRepeated()) {
-                for (Object item : (List<?>) value) {
-                    builder.addRepeatedField(field, protoValue(field, item));
-                }
-            } else {
-                builder.setField(field, protoValue(field, value));
-            }
-        }
-        return builder.build();
-    }
-
-    private static Object protoValue(Descriptors.FieldDescriptor field, Object value) {
-        return switch (field.getJavaType()) {
-            case LONG -> ((Number) value).longValue();
-            case INT -> ((Number) value).intValue();
-            case DOUBLE -> ((Number) value).doubleValue();
-            case FLOAT -> ((Number) value).floatValue();
-            case BOOLEAN -> value;
-            case STRING -> String.valueOf(value);
-            case BYTE_STRING -> ByteString.copyFrom((byte[]) value);
-            case ENUM -> field.getEnumType().findValueByName(String.valueOf(value));
-            case MESSAGE -> protoMessage(field.getMessageType(), cast(value));
-        };
     }
 
     private static Object fromProto(Object value) {
@@ -433,13 +184,27 @@ final class SerdeRegistry {
         return items;
     }
 
-    private static Descriptors.Descriptor descriptor(String schema, List<Integer> indexes) {
-        Descriptors.FileDescriptor file;
+    /**
+     * The file a registered Protobuf schema describes. The text is parsed by the schema library's own parser, so
+     * comments and a package declaration are read as the language defines them and qualified type names resolve.
+     * Imports are not resolved.
+     */
+    static Descriptors.FileDescriptor protoFile(String schema) {
         try {
-            file = FileDescriptorUtils.protoFileToFileDescriptor(schema, "record.proto", Optional.empty());
+            ProtoFileElement element = ProtoParser.Companion.parse(FileDescriptorUtils.DEFAULT_LOCATION, schema);
+            return FileDescriptorUtils.protoFileToFileDescriptor(element);
         } catch (Descriptors.DescriptorValidationException e) {
             throw new IllegalArgumentException("The protobuf schema was refused", e);
         }
+    }
+
+    /** A record as the JSON payload a JSON Schema subject carries. */
+    static byte[] jsonBytes(Map<String, ?> record) {
+        return JSON_MAPPER.writeValueAsBytes(normalize(record));
+    }
+
+    private static Descriptors.Descriptor descriptor(String schema, List<Integer> indexes) {
+        Descriptors.FileDescriptor file = protoFile(schema);
         if (indexes.isEmpty()
                 || indexes.get(0) < 0
                 || indexes.get(0) >= file.getMessageTypes().size()) {
@@ -500,40 +265,6 @@ final class SerdeRegistry {
         out.write(zig);
     }
 
-    private static String jsonSchema(Map<String, ?> record) {
-        StringBuilder properties = new StringBuilder();
-        for (Map.Entry<String, ?> field : record.entrySet()) {
-            if (!properties.isEmpty()) {
-                properties.append(',');
-            }
-            properties.append(quote(field.getKey())).append(':').append(jsonType(field.getValue()));
-        }
-        return "{\"type\":\"object\",\"properties\":{" + properties + "}}";
-    }
-
-    private static String jsonType(Object value) {
-        if (value instanceof String) {
-            return "{\"type\":\"string\"}";
-        }
-        if (value instanceof Boolean) {
-            return "{\"type\":\"boolean\"}";
-        }
-        if (value instanceof Number number) {
-            return integral(number) ? "{\"type\":\"integer\"}" : "{\"type\":\"number\"}";
-        }
-        if (value instanceof List<?> list) {
-            return "{\"type\":\"array\",\"items\":" + jsonType(element(list)) + "}";
-        }
-        if (value instanceof Map<?, ?> map) {
-            return jsonSchema(present(cast(map)));
-        }
-        throw new IllegalArgumentException("A field has no schema type.");
-    }
-
-    private static byte[] jsonWrite(Map<String, ?> record) {
-        return JSON_MAPPER.writeValueAsBytes(normalize(record));
-    }
-
     private static Object jsonRead(byte[] payload) {
         try {
             return normalize(JSON_MAPPER.readValue(payload, Object.class));
@@ -562,23 +293,6 @@ final class SerdeRegistry {
 
     private static boolean integral(Number number) {
         return number instanceof Byte || number instanceof Short || number instanceof Integer || number instanceof Long;
-    }
-
-    private static Object element(List<?> list) {
-        for (Object item : list) {
-            if (item != null) {
-                return item;
-            }
-        }
-        throw new IllegalArgumentException("An empty list has no element type.");
-    }
-
-    private static String nested(String name) {
-        return "Nested_" + name;
-    }
-
-    private static String quote(String text) {
-        return "\"" + text.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
     }
 
     @SuppressWarnings("unchecked")

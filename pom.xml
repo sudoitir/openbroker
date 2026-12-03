@@ -67,6 +67,8 @@
         <avro.version>1.11.5</avro.version>
         <protobuf.version>3.25.8</protobuf.version>
         <apicurio-protobuf.version>3.0.8</apicurio-protobuf.version>
+        <!-- Checking a record against a registered JSON Schema before it is framed. 3.x is the line built on Jackson 3. -->
+        <json-schema-validator.version>3.0.9</json-schema-validator.version>
         <kotlin.version>2.0.20</kotlin.version>
         <okio.version>3.10.2</okio.version>
         <!-- Avro 1.11.5 and Testcontainers disagree on these two; the newer of each still serves Avro. -->
@@ -294,6 +296,19 @@
                 <groupId>io.apicurio</groupId>
                 <artifactId>apicurio-registry-protobuf-schema-utilities</artifactId>
                 <version>${apicurio-protobuf.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.networknt</groupId>
+                <artifactId>json-schema-validator</artifactId>
+                <version>${json-schema-validator.version}</version>
+                <exclusions>
+                    <!-- Registered schemas are JSON; YAML support would only add snakeyaml-engine, which
+                         diverges from the version other drivers bring. -->
+                    <exclusion>
+                        <groupId>tools.jackson.dataformat</groupId>
+                        <artifactId>jackson-dataformat-yaml</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
             <dependency>
                 <groupId>com.rabbitmq</groupId>

@@ -95,11 +95,15 @@ public interface SchemaCatalog extends AutoCloseable {
     DecodedRecord decode(String serdeName, MessageBody body);
 
     /**
-     * Encode a record with a registered serde so that decoding it returns the same record.
+     * Encode a record against a schema the subject already holds, so that decoding it returns the same record.
+     * Nothing is written to the registry: no schema is registered and no setting changes. A subject with no schema
+     * is {@code NOT_FOUND}, and a caller that has none registers one first.
      *
-     * @param serdeName a name the installation registers
-     * @param subject the subject to register the schema under
-     * @param record the record as maps, lists and scalars
+     * @param serdeName a name the installation registers; it must match the type of the schema the subject holds
+     * @param subject the subject whose schema the record is written with
+     * @param options the version to use and, for Protobuf, the message
+     * @param record the record as maps, lists and scalars; a record that does not fit the schema is refused as
+     *     {@code INVALID_ARGUMENT} naming the field, and nothing is sent
      */
-    byte[] encode(String serdeName, String subject, Map<String, ?> record);
+    Encoded encode(String serdeName, String subject, EncodeOptions options, Map<String, ?> record);
 }
