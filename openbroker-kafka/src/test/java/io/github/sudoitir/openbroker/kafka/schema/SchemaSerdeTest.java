@@ -7,6 +7,7 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumWriter;
@@ -17,20 +18,25 @@ import org.junit.jupiter.api.Test;
 /** The three serdes round-trip a record without a registry. Framing is what a decode reads back. */
 class SchemaSerdeTest {
 
+    private static final String AVRO_SCHEMA =
+            "{\"type\":\"record\",\"name\":\"R\",\"fields\":[{\"name\":\"city\",\"type\":\"string\"},{\"name\":\"count\",\"type\":\"long\"},{\"name\":\"open\",\"type\":\"boolean\"}]}";
+    private static final String PROTO_SCHEMA = "syntax = \"proto3\";\nmessage Record {\n  optional string city = 1;\n"
+            + "  optional int64 count = 2;\n  optional bool open = 3;\n}\n";
+    private static final String JSON_SCHEMA =
+            "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"count\":{\"type\":\"integer\"},\"open\":{\"type\":\"boolean\"}}}";
+
     @Test
     void avroProtobufAndJsonRoundTrip() {
         Map<String, Object> record = Map.of("city", "Shiraz", "count", 3L, "open", true);
-        for (String name : new String[] {SerdeRegistry.AVRO, SerdeRegistry.PROTOBUF, SerdeRegistry.JSON}) {
-            String schema = SerdeRegistry.schemaOf(name, record);
-            byte[] framed = SerdeRegistry.frame(name, 7, schema, record);
+        Map<SchemaType, String> schemas =
+                Map.of(SchemaType.AVRO, AVRO_SCHEMA, SchemaType.PROTOBUF, PROTO_SCHEMA, SchemaType.JSON, JSON_SCHEMA);
+        for (SchemaType type : SchemaType.values()) {
+            String schema = schemas.get(type);
+            byte[] framed = RecordEncoder.frame(type, 7, schema, record, Optional.empty())
+                    .bytes();
             assertThat(framed[0]).isZero();
             DecodedRecord decoded = SerdeRegistry.decode(
-                    name,
-                    SerdeRegistry.typeOf(name),
-                    7,
-                    "orders-value",
-                    schema,
-                    Arrays.copyOfRange(framed, 5, framed.length));
+                    null, type, 7, "orders-value", schema, Arrays.copyOfRange(framed, 5, framed.length));
             assertThat(decoded).isInstanceOf(DecodedRecord.Decoded.class);
             assertThat(((DecodedRecord.Decoded) decoded).record()).isEqualTo(record);
         }
@@ -44,8 +50,9 @@ class SchemaSerdeTest {
     @Test
     void avroBytesAndFixedBecomeByteArrays() throws Exception {
         Map<String, Object> record = Map.of("blob", new byte[] {1, 2, 3});
-        String schema = SerdeRegistry.schemaOf(SerdeRegistry.AVRO, record);
-        byte[] framed = SerdeRegistry.frame(SerdeRegistry.AVRO, 1, schema, record);
+        String schema = "{\"type\":\"record\",\"name\":\"R\",\"fields\":[{\"name\":\"blob\",\"type\":\"bytes\"}]}";
+        byte[] framed = RecordEncoder.frame(SchemaType.AVRO, 1, schema, record, Optional.empty())
+                .bytes();
         DecodedRecord decoded = SerdeRegistry.decode(
                 SerdeRegistry.AVRO, SchemaType.AVRO, 1, "s", schema, Arrays.copyOfRange(framed, 5, framed.length));
         assertThat((byte[]) ((Map<?, ?>) ((DecodedRecord.Decoded) decoded).record()).get("blob"))

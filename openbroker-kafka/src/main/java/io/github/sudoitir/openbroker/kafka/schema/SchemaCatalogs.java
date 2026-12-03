@@ -114,8 +114,8 @@ public final class SchemaCatalogs {
         }
 
         @Override
-        public byte[] encode(String serdeName, String subject, Map<String, ?> record) {
-            return current().encode(serdeName, subject, record);
+        public Encoded encode(String serdeName, String subject, EncodeOptions options, Map<String, ?> record) {
+            return current().encode(serdeName, subject, options, record);
         }
 
         @Override
@@ -195,7 +195,7 @@ public final class SchemaCatalogs {
         }
 
         @Override
-        public byte[] encode(String serdeName, String subject, Map<String, ?> record) {
+        public Encoded encode(String serdeName, String subject, EncodeOptions options, Map<String, ?> record) {
             throw unavailable();
         }
 
@@ -294,7 +294,7 @@ public final class SchemaCatalogs {
         }
 
         @Override
-        public byte[] encode(String serdeName, String subject, Map<String, ?> record) {
+        public Encoded encode(String serdeName, String subject, EncodeOptions options, Map<String, ?> record) {
             throw refused();
         }
 
