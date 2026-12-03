@@ -19,7 +19,7 @@ Confluent's serializers separate the two: with `auto.register.schemas=false` and
 - A caller that has no schema registers one first with `register`. A subject or version the registry does not have is `NOT_FOUND`.
 - A record that does not fit is `INVALID_ARGUMENT` naming the field's path, and nothing is sent. A serde whose type differs from the schema's is refused the same way.
 - **Protobuf**: the message is chosen by full name, searching nested types too, and is the first message when none is named. The payload starts with the Confluent message-index list, with the single byte 0 for the first message. A package declaration is removed before the converter reads the schema, because the converter cannot place a package's directory; the package is kept for full names.
-- **JSON Schema**: the record is validated against the registered schema with `com.networknt:json-schema-validator` 3.x (Apache-2.0, on Maven Central, built on Jackson 3 as the other drivers are). It fetches no remote schema in its default configuration, and `validated` is true. The library adds `jackson-dataformat-yaml` to the module, and a `pattern` in a registered schema is a regular expression the library does not bound.
+- **JSON Schema**: the record is validated against the registered schema with `com.networknt:json-schema-validator` 3.x (Apache-2.0, on Maven Central, built on Jackson 3 as the other drivers are). It fetches no remote schema in its default configuration, and `validated` is true. Its YAML reader (`jackson-dataformat-yaml`) is excluded, because registered schemas are JSON. A `pattern` in a registered schema is a regular expression the library does not bound.
 - **Avro**: the record is built from the registered schema and written with `GenericDatumWriter`. Numbers widen only where no value is lost, and a missing field takes the schema's default.
 
 ## Consequences
@@ -27,7 +27,7 @@ Confluent's serializers separate the two: with `auto.register.schemas=false` and
 - Encoding is free of side effects, so a preview of a produce can encode and change nothing.
 - A caller who relied on the first encode creating the subject must register a schema, which is one extra call and an explicit one.
 - A schema is now the single judge of a record, so a typo in a field name is an error and not a new schema version.
-- The module has one more dependency, with its transitive YAML reader.
+- The module has one more dependency; its YAML reader is excluded.
 - The value-derived schema code is gone.
 
 ## Alternatives considered

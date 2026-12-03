@@ -301,6 +301,14 @@
                 <groupId>com.networknt</groupId>
                 <artifactId>json-schema-validator</artifactId>
                 <version>${json-schema-validator.version}</version>
+                <exclusions>
+                    <!-- Registered schemas are JSON; YAML support would only add snakeyaml-engine, which
+                         diverges from the version other drivers bring. -->
+                    <exclusion>
+                        <groupId>tools.jackson.dataformat</groupId>
+                        <artifactId>jackson-dataformat-yaml</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
             <dependency>
                 <groupId>com.rabbitmq</groupId>
