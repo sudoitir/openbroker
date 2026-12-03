@@ -35,6 +35,18 @@ class RegisteredEncodeTest {
             "{\"type\":\"object\",\"required\":[\"city\"],\"properties\":{\"city\":{\"type\":\"string\"},"
                     + "\"count\":{\"type\":\"integer\"}},\"additionalProperties\":false}";
 
+    private static final String RICH_AVRO = "{\"type\":\"record\",\"name\":\"R\",\"fields\":["
+            + "{\"name\":\"tags\",\"type\":{\"type\":\"map\",\"values\":\"string\"},\"default\":{}},"
+            + "{\"name\":\"note\",\"type\":[\"string\",\"null\"],\"default\":\"fallback\"},"
+            + "{\"name\":\"n\",\"type\":[\"long\",\"int\"]},"
+            + "{\"name\":\"amount\",\"type\":{\"type\":\"bytes\",\"logicalType\":\"decimal\",\"precision\":5,\"scale\":2}}]}";
+    private static final String RICH_PROTO = "/* package nope; */\nsyntax = \"proto3\";\npackage shop;\n"
+            + "message B {\n  optional string v = 1;\n}\n"
+            + "message A {\n  optional shop.B b = 1;\n  optional .shop.B c = 2;\n  oneof pick {\n    string x = 3;\n    int64 y = 4;\n  }\n"
+            + "  optional uint32 u = 5;\n  optional uint64 w = 6;\n  optional fixed32 f = 7;\n  map<string, string> labels = 8;\n}\n";
+    private static final String JSON_META =
+            "{\"type\":\"object\",\"properties\":{\"count\":{\"type\":\"integer\"},\"meta\":{\"type\":\"object\",\"additionalProperties\":{\"type\":\"integer\"}}}}";
+
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private HttpServer server;
     private KafkaConnection connection;
@@ -58,6 +70,11 @@ class RegisteredEncodeTest {
                         case "/schemas/ids/11" -> "{\"schemaType\":\"AVRO\",\"schema\":" + quote(AVRO_V1) + "}";
                         case "/schemas/ids/21" -> "{\"schemaType\":\"PROTOBUF\",\"schema\":" + quote(PROTO) + "}";
                         case "/schemas/ids/31" -> "{\"schemaType\":\"JSON\",\"schema\":" + quote(JSON_SCHEMA) + "}";
+                        case "/subjects/rich-avro-value/versions/latest" -> version(41, 1, "AVRO", RICH_AVRO);
+                        case "/subjects/rich-proto-value/versions/latest" -> version(51, 1, "PROTOBUF", RICH_PROTO);
+                        case "/subjects/json-meta-value/versions/latest" -> version(61, 1, "JSON", JSON_META);
+                        case "/schemas/ids/41" -> "{\"schemaType\":\"AVRO\",\"schema\":" + quote(RICH_AVRO) + "}";
+                        case "/schemas/ids/51" -> "{\"schemaType\":\"PROTOBUF\",\"schema\":" + quote(RICH_PROTO) + "}";
                         default -> {
                             status = 404;
                             yield "{\"error_code\":40401,\"message\":\"not found\"}";
@@ -87,6 +104,11 @@ class RegisteredEncodeTest {
 
     private static String quote(String text) {
         return JsonMapper.builder().build().writeValueAsString(text);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> asMap(Object record) {
+        return (Map<String, Object>) record;
     }
 
     private static Object decoded(Encoded encoded, SchemaCatalog catalog, String serde) {
@@ -212,5 +234,121 @@ class RegisteredEncodeTest {
         assertThat(options.version()).hasValue(3);
         assertThat(options.messageName()).isEqualTo(Optional.of("a.B"));
         assertThatThrownBy(() -> EncodeOptions.latest().withVersion(0)).isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void refusalsNameNoMapKeyAndNoValue() {
+        EncodeOptions latest = EncodeOptions.latest();
+        Map<String, Object> base = Map.of("n", 1, "amount", new java.math.BigDecimal("1.00"));
+        Map<String, Object> avro = new java.util.HashMap<>(base);
+        avro.put("tags", Map.of("secretkey", 987654));
+        assertThatThrownBy(() -> catalog.encode("avro", "rich-avro-value", latest, avro))
+                .isInstanceOf(BrokerException.class)
+                .hasMessageContaining("tags")
+                .hasMessageNotContaining("secretkey")
+                .hasMessageNotContaining("987654");
+
+        EncodeOptions a = EncodeOptions.latest().withMessage("shop.A");
+        assertThatThrownBy(() -> catalog.encode(
+                        "protobuf", "rich-proto-value", a, Map.of("labels", Map.of("secretkey", 987654))))
+                .hasMessageContaining("labels")
+                .hasMessageNotContaining("secretkey")
+                .hasMessageNotContaining("987654");
+
+        assertThatThrownBy(
+                        () -> catalog.encode("json", "json-value", latest, Map.of("city", "x", "count", "SECRETVALUE")))
+                .hasMessageContaining("count")
+                .hasMessageNotContaining("SECRETVALUE");
+        assertThatThrownBy(() ->
+                        catalog.encode("json", "json-meta-value", latest, Map.of("meta", Map.of("keyleak", "VAL"))))
+                .hasMessageContaining("meta")
+                .hasMessageNotContaining("keyleak")
+                .hasMessageNotContaining("VAL");
+    }
+
+    @Test
+    void anAvroDefaultFillsAnAbsentFieldButNotAnExplicitNull() {
+        EncodeOptions latest = EncodeOptions.latest();
+        java.math.BigDecimal money = new java.math.BigDecimal("12.3");
+        Encoded absent = catalog.encode("avro", "rich-avro-value", latest, Map.of("n", 5, "amount", money));
+        Map<String, Object> read = asMap(decoded(absent, catalog, "avro"));
+        assertThat(read.get("note")).isEqualTo("fallback");
+        // The branch of the value's own type wins: an Integer takes int, not long.
+        assertThat(read.get("n")).isEqualTo(5);
+        assertThat((byte[]) read.get("amount")).isEqualTo(new java.math.BigInteger("1230").toByteArray());
+
+        Map<String, Object> explicit = new java.util.HashMap<>(Map.of("n", 5L, "amount", money));
+        explicit.put("note", null);
+        Map<String, Object> nulled =
+                asMap(decoded(catalog.encode("avro", "rich-avro-value", latest, explicit), catalog, "avro"));
+        assertThat(nulled).doesNotContainKey("note");
+        assertThat(nulled.get("n")).isEqualTo(5L);
+    }
+
+    @Test
+    void anAvroDecimalThatWouldLoseDigitsIsRefused() {
+        EncodeOptions latest = EncodeOptions.latest();
+        assertThatThrownBy(() -> catalog.encode(
+                        "avro", "rich-avro-value", latest, Map.of("n", 1, "amount", new java.math.BigDecimal("1.234"))))
+                .hasMessageContaining("amount");
+        assertThatThrownBy(() -> catalog.encode(
+                        "avro",
+                        "rich-avro-value",
+                        latest,
+                        Map.of("n", 1, "amount", new java.math.BigDecimal("12345.6"))))
+                .hasMessageContaining("amount");
+    }
+
+    @Test
+    void aProtobufPackageKeepsQualifiedReferencesAndUnsignedFieldsTakeTheirFullRange() {
+        EncodeOptions a = EncodeOptions.latest().withMessage("shop.A");
+        Map<String, Object> record = new java.util.LinkedHashMap<>();
+        record.put("b", Map.of("v", "1"));
+        record.put("c", Map.of("v", "2"));
+        record.put("x", "s");
+        record.put("u", 4_294_967_295L);
+        record.put("w", new java.math.BigInteger("18446744073709551615"));
+        record.put("f", 7);
+        Encoded encoded = catalog.encode("protobuf", "rich-proto-value", a, record);
+        assertThat(encoded.messageName()).contains("shop.A");
+        Map<String, Object> read = asMap(decoded(encoded, catalog, "protobuf"));
+        assertThat(read.get("b")).isEqualTo(Map.of("v", "1"));
+        assertThat(read.get("c")).isEqualTo(Map.of("v", "2"));
+        assertThat(read.get("u")).isEqualTo(-1);
+        assertThat(read.get("w")).isEqualTo(-1L);
+
+        assertThatThrownBy(() -> catalog.encode("protobuf", "rich-proto-value", a, Map.of("u", 4_294_967_296L)))
+                .hasMessageContaining("u");
+        assertThatThrownBy(() -> catalog.encode("protobuf", "rich-proto-value", a, Map.of("u", -1)))
+                .hasMessageContaining("u");
+        assertThatThrownBy(() -> catalog.encode(
+                        "protobuf",
+                        "rich-proto-value",
+                        a,
+                        Map.of("w", new java.math.BigInteger("18446744073709551616"))))
+                .hasMessageContaining("w");
+    }
+
+    @Test
+    void twoFieldsOfOneOneofAreRefusedNamingBoth() {
+        EncodeOptions a = EncodeOptions.latest().withMessage("shop.A");
+        assertThatThrownBy(() -> catalog.encode("protobuf", "rich-proto-value", a, Map.of("x", "s", "y", 4L)))
+                .isInstanceOf(BrokerException.class)
+                .hasMessageContaining("x")
+                .hasMessageContaining("y")
+                .hasMessageContaining("oneof");
+    }
+
+    @Test
+    void aNamedVersionAndAMissingSubjectAlsoWriteNothing() {
+        EncodeOptions latest = EncodeOptions.latest();
+        catalog.encode("avro", "avro-value", latest.withVersion(1), Map.of("city", "x"));
+        assertThatThrownBy(() -> catalog.encode("avro", "nothing-value", latest, Map.of()))
+                .isInstanceOf(BrokerException.class);
+        assertThatThrownBy(() -> catalog.encode("avro", "avro-value", latest.withVersion(9), Map.of("city", "x")))
+                .isInstanceOf(BrokerException.class);
+        assertThat(requests)
+                .isNotEmpty()
+                .allSatisfy(request -> assertThat(request).startsWith("GET "));
     }
 }

@@ -4,6 +4,8 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.Descriptors;
 import com.google.protobuf.DynamicMessage;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.squareup.wire.schema.internal.parser.ProtoFileElement;
+import com.squareup.wire.schema.internal.parser.ProtoParser;
 import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -13,9 +15,6 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import org.apache.avro.Schema;
 import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumReader;
@@ -38,7 +37,6 @@ final class SerdeRegistry {
     static final String PROTOBUF = "protobuf";
     static final String JSON = "json";
 
-    private static final Pattern PACKAGE = Pattern.compile("^\\s*package\\s+([\\w.]+)\\s*;", Pattern.MULTILINE);
     private static final ObjectMapper JSON_MAPPER = JsonMapper.builder().build();
     private static final System.Logger LOG = System.getLogger(SerdeRegistry.class.getName());
 
@@ -186,28 +184,18 @@ final class SerdeRegistry {
         return items;
     }
 
-    /** The file a registered Protobuf schema describes. Imports are not resolved. */
+    /**
+     * The file a registered Protobuf schema describes. The text is parsed by the schema library's own parser, so
+     * comments and a package declaration are read as the language defines them and qualified type names resolve.
+     * Imports are not resolved.
+     */
     static Descriptors.FileDescriptor protoFile(String schema) {
         try {
-            return FileDescriptorUtils.protoFileToFileDescriptor(
-                    withoutPackage(schema), "record.proto", Optional.empty());
+            ProtoFileElement element = ProtoParser.Companion.parse(FileDescriptorUtils.DEFAULT_LOCATION, schema);
+            return FileDescriptorUtils.protoFileToFileDescriptor(element);
         } catch (Descriptors.DescriptorValidationException e) {
             throw new IllegalArgumentException("The protobuf schema was refused", e);
         }
-    }
-
-    /**
-     * The converter reads one file and cannot place a package's directory, so a package declaration is removed
-     * before it reads. {@link #protoPackage} keeps the name for full names.
-     */
-    private static String withoutPackage(String schema) {
-        return PACKAGE.matcher(schema).replaceFirst("");
-    }
-
-    /** The package a Protobuf schema declares, or an empty string. */
-    static String protoPackage(String schema) {
-        Matcher declared = PACKAGE.matcher(schema);
-        return declared.find() ? declared.group(1) : "";
     }
 
     /** A record as the JSON payload a JSON Schema subject carries. */
