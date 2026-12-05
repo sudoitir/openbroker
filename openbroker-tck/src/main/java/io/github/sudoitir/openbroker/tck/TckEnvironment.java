@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.tck;
 
 import io.github.sudoitir.openbroker.ConnectRequest;
+import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
@@ -92,6 +93,27 @@ public interface TckEnvironment {
     }
 
     MessageFilter nativeEquals(String name, String value);
+
+    /**
+     * Whether a message copied through another connection of the same system is the one that was read: the
+     * body, the key and the properties by default. A driver that keeps native data on a message (headers it
+     * can repeat, bytes that are not text) overrides it to compare that too.
+     */
+    default boolean nativeEquals(Message read, Message copied) {
+        return read.body().isTombstone() == copied.body().isTombstone()
+                && read.body().bytes().equals(copied.body().bytes())
+                && read.headers().key().equals(copied.headers().key())
+                && read.properties().equals(copied.properties());
+    }
+
+    /**
+     * Writes messages into {@code subscription} with the system's own client, shaped as nothing a neutral send
+     * writes (a header repeated, a value that is not text, a value that is null, a record with no body), and
+     * returns how many. The default writes none: the TCK then sends an ordinary message.
+     */
+    default int seedNativeMessages(ResourceId subscription) {
+        return 0;
+    }
 
     /** The driver's own dialect, to test that an escape from a composed filter is refused. */
     String nativeDialect();

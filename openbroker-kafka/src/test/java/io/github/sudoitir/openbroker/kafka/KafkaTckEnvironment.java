@@ -8,6 +8,8 @@ import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaKinds;
+import io.github.sudoitir.openbroker.kafka.codec.RecordCodec;
+import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
@@ -17,10 +19,17 @@ import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.Shard;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
 import io.github.sudoitir.openbroker.tck.TckEnvironment;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import org.apache.kafka.clients.producer.KafkaProducer;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.header.internals.RecordHeader;
+import org.apache.kafka.common.serialization.ByteArraySerializer;
 
 /**
  * What the TCKs ask of the Kafka driver: a subscription is a consumer group on a topic; making one
@@ -89,6 +98,43 @@ final class KafkaTckEnvironment implements TckEnvironment {
     @Override
     public MessageFilter nativeEquals(String name, String value) {
         return new MessageFilter(nativeDialect(), name + "=" + value);
+    }
+
+    @Override
+    public boolean nativeEquals(Message read, Message copied) {
+        return TckEnvironment.super.nativeEquals(read, copied)
+                && read.extensions()
+                        .get(RecordCodec.EXTENSION)
+                        .raw(RecordCodec.HEADERS)
+                        .equals(copied.extensions().get(RecordCodec.EXTENSION).raw(RecordCodec.HEADERS));
+    }
+
+    /** A record with a repeated header, a header that is not text, a header with no value, and a record with no value. */
+    @Override
+    public int seedNativeMessages(ResourceId subscription) {
+        ClusterSpec cluster = request().cluster();
+        String bootstrap =
+                cluster.clusterEndpoints().stream().map(Endpoint::address).collect(Collectors.joining(","));
+        Map<String, Object> config = Map.of("bootstrap.servers", bootstrap, "acks", "all", "enable.idempotence", true);
+        try (KafkaProducer<byte[], byte[]> producer =
+                new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
+            ProducerRecord<byte[], byte[]> headed = new ProducerRecord<>(
+                    subscription.name(),
+                    null,
+                    "k".getBytes(StandardCharsets.UTF_8),
+                    "v".getBytes(StandardCharsets.UTF_8));
+            headed.headers().add(new RecordHeader("trace", "a".getBytes(StandardCharsets.UTF_8)));
+            headed.headers().add(new RecordHeader("trace", "b".getBytes(StandardCharsets.UTF_8)));
+            headed.headers().add(new RecordHeader("binary", new byte[] {(byte) 0xFF, (byte) 0xFE}));
+            headed.headers().add(new RecordHeader("empty", null));
+            ProducerRecord<byte[], byte[]> tombstone =
+                    new ProducerRecord<>(subscription.name(), null, "gone".getBytes(StandardCharsets.UTF_8), null);
+            producer.send(headed).get();
+            producer.send(tombstone).get();
+        } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException("The native records were not written", e);
+        }
+        return 2;
     }
 
     @Override

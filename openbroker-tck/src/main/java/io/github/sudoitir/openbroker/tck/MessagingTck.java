@@ -22,6 +22,7 @@ import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.Backoff;
+import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Disposition;
@@ -37,6 +38,7 @@ import io.github.sudoitir.openbroker.messaging.OperationInfo;
 import io.github.sudoitir.openbroker.messaging.OperationType;
 import io.github.sudoitir.openbroker.messaging.OrderingScope;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.Position;
 import io.github.sudoitir.openbroker.messaging.Processor;
 import io.github.sudoitir.openbroker.messaging.ProcessorOptions;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
@@ -1042,6 +1044,36 @@ public abstract class MessagingTck {
     }
 
     /** What the transport declares on the environment's own subscription kind. */
+    // Copies.
+
+    @Test
+    void aMessageCopiedAcrossTwoConnectionsIsReproducedExactly() {
+        ResourceId from = newSubscription("copy-from");
+        ResourceId to = newSubscription("copy-to");
+        int seeded = env.seedNativeMessages(from);
+        if (seeded == 0) {
+            sendDirect(from, 1);
+            seeded = 1;
+        }
+        BrowseRequest all = new BrowseRequest(Position.earliest(), 10, Optional.empty(), 1024 * 1024);
+        List<Message> read =
+                connection.messages().browse(from, Scope.whole(), all).messages();
+        assertThat(read).hasSize(seeded);
+        ClusterConnection other = own(drivers.connect(env.request()));
+        for (Message message : read) {
+            other.messages().send(SendTarget.subscription(to), OutboundMessage.copyOf(message));
+        }
+
+        List<Message> copied = other.messages().browse(to, Scope.whole(), all).messages();
+
+        assertThat(copied).hasSize(read.size());
+        for (int i = 0; i < read.size(); i++) {
+            assertThat(env.nativeEquals(read.get(i), copied.get(i)))
+                    .as("the copy of message %d equals what was read", i)
+                    .isTrue();
+        }
+    }
+
     private SubscriptionCapabilities subscription() {
         return caps.subscription(env.subscriptionKind());
     }
