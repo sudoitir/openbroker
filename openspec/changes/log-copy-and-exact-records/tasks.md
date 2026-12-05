@@ -1,7 +1,7 @@
 ## 1. Exact records
 
-- [ ] 1.1 `KafkaHeader` and `headers` in the `kafka` extension on every read. Check: `RecordCodecTest`.
-- [ ] 1.2 Send writes the read headers verbatim when the copy is unchanged, and encodes afresh otherwise. Check: `RecordCodecTest` (`anUnchangedCopyWritesTheHeadersItWasReadWith`, `aChangedCopyIsEncodedAfresh`).
+- [x] 1.1 `KafkaHeader` and `headers` in the `kafka` extension on every read. Check: `RecordCodecTest`.
+- [x] 1.2 Send writes the read headers verbatim when the copy is unchanged, and encodes afresh otherwise. Check: `RecordCodecTest` (`anUnchangedCopyWritesTheHeadersItWasReadWith`, `aChangedCopyIsEncodedAfresh`).
 - [x] 1.3 `OutboundMessage.copyOf` refuses a cut message. Check: `OutboundMessageTest`.
 
 ## 2. Copy on a log
