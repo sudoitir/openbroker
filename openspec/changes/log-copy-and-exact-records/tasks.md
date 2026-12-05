@@ -15,8 +15,8 @@
 
 ## 4. TCK
 
-- [ ] 4.1 `aCopyLeavesTheSourceAndReproducesTheMessage` and `aMessageCopiedAcrossTwoConnectionsIsReproducedExactly`, `TckEnvironment.nativeEquals`, and the Kafka override. Check: compiles; CI runs it on Kafka and Artemis.
+- [x] 4.1 `aCopyLeavesTheSourceAndReproducesTheMessage` and `aMessageCopiedAcrossTwoConnectionsIsReproducedExactly`, `TckEnvironment.nativeEquals`, and the Kafka override. Check: compiles; CI runs it on Kafka and Artemis.
 
 ## 5. Documents
 
-- [ ] 5.1 ADR-0044 and the deltas in `broker-sdk` and `broker-sdk-kafka`.
+- [x] 5.1 ADR-0044 and the deltas in `broker-sdk` and `broker-sdk-kafka`.

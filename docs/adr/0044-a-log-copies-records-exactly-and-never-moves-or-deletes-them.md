@@ -26,7 +26,8 @@ Separately, share groups can name a dead-letter topic that the broker writes to,
 - **An unchanged copy is written as read.** Send writes those headers verbatim when the copy's neutral headers and properties still match what they decode to. Otherwise the copy was changed, and it is encoded through the neutral model.
 - **`copyOf` is a contract for every driver.** A copy sent unchanged through a sender of the same system is written as it was read. `copyOf` refuses a message whose body was cut.
 - **Copies across connections use browse and send.** That path is proved by a TCK case with a native-data hook.
-- **A share group reports its dead-letter topic.** It is reported as `StandardAttributes.DEAD_LETTER`, read in the listing's batched configuration read.
+- **A share group reports its dead-letter topic.** It is reported as `StandardAttributes.DEAD_LETTER`, read in the listing's batched configuration read. The setting is the group's dynamic configuration `errors.deadletterqueue.topic.name` (default empty), from KIP-1191: share group dead-letter queues arrive in Kafka 4.4 and work once the `share.version` feature is at level 2 (checked with the Kafka documentation through ctx7). A cluster that does not know the setting, or an account that may not describe group configurations, leaves the attribute out and the listing does not fail.
+- **The TCK reaches native data through two hooks.** `TckEnvironment.nativeEquals(read, copied)` compares body, key and properties by default and is overridden to compare native data. `TckEnvironment.seedNativeMessages` lets a driver write records a neutral send cannot, such as a repeated header.
 
 ## Consequences
 
