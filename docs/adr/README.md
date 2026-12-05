@@ -1,0 +1,48 @@
+# Architecture decision records
+
+Every decision of the project, in order. An accepted record is superseded, never edited; the [template](000-template.md) is the form a new one takes.
+
+- [0001](0001-one-sdk-and-one-vocabulary-for-every-broker.md) One SDK and one vocabulary for every broker and queue service
+- [0002](0002-resources-have-a-class-and-a-system-kind.md) Resources have a class and a system's kind
+- [0003](0003-brokerdrivers-is-the-entry-point-and-drivers-are-found-by-serviceloader.md) `BrokerDrivers` is the entry point, and drivers are found by `ServiceLoader`
+- [0004](0004-errors-carry-a-status-a-reason-and-whether-the-request-was-sent.md) Errors carry a status, a reason, and whether the request was sent
+- [0005](0005-operations-are-previewed-and-run-against-an-etag.md) Operations are previewed, and run against an etag
+- [0006](0006-one-message-model-for-every-system.md) One message model for every system
+- [0007](0007-standard-metric-keys.md) Standard metric keys
+- [0008](0008-semver-0x-with-japicmp-and-incubating-types.md) SemVer `0.x`, checked by japicmp, with incubating types
+- [0009](0009-a-maintainer-runs-each-release.md) A maintainer runs each release
+- [0010](0010-the-transport-leaves-incubation-with-declared-guarantees.md) The transport leaves incubation with declared guarantees
+- [0011](0011-drivers-own-recovery-and-failover.md) Drivers own recovery and failover
+- [0012](0012-sending-is-bounded-and-backpressure-is-a-value.md) Sending is bounded and backpressure is a value
+- [0013](0013-push-processing-runs-in-lanes-on-virtual-threads.md) Push processing runs in lanes on virtual threads
+- [0014](0014-retries-default-to-the-systems-policy-managed-retries-run-in-the-client.md) Retries default to the system's policy; managed retries run in the client
+- [0015](0015-telemetry-goes-through-a-hook-with-opentelemetry-in-an-optional-module.md) Telemetry goes through a hook, with OpenTelemetry in an optional module
+- [0016](0016-performance-budgets-are-enforced-in-ci.md) Performance budgets are enforced in CI
+- [0017](0017-chaos-is-part-of-the-tck.md) Chaos is part of the TCK
+- [0018](0018-the-kafka-mapping-and-its-honest-destructive-operations.md) The Kafka mapping and its honest destructive operations
+- [0019](0019-kafka-settles-by-offset-and-runs-keys-in-lanes.md) Kafka settles by offset and runs keys in lanes
+- [0020](0020-deduplication-is-declared-as-a-scope.md) Deduplication is declared as a scope
+- [0021](0021-the-retry-default-follows-what-the-system-enforces.md) The retry default follows what the system enforces, per subscription kind
+- [0022](0022-share-groups-are-a-subscription-kind.md) Share groups are a subscription kind
+- [0023](0023-credentials-are-a-sealed-set-of-forms.md) Credentials are a sealed set of forms
+- [0024](0024-kinds-carry-a-label.md) Kinds carry a label
+- [0025](0025-the-chaos-fixture-names-the-serving-node-and-its-successor.md) The chaos fixture names the serving node and its successor
+- [0026](0026-the-spring-boot-starter-binds-the-sdks-records-and-takes-functions-from-beans.md) The Spring Boot starter binds the SDK's records and takes functions from beans
+- [0027](0027-spring-lives-only-in-the-spring-modules.md) Spring lives only in the Spring modules
+- [0028](0028-connect-validates-options-against-the-drivers-schema.md) Connect validates options against the driver's schema
+- [0029](0029-micrometer-owns-metrics-opentelemetry-owns-traces.md) Micrometer owns metrics, OpenTelemetry owns traces
+- [0030](0030-connections-are-derived-from-spring-boots-connection-details.md) Connections are derived from Spring Boot's connection details
+- [0031](0031-kafka-3-0-and-later-declared-per-feature.md) Kafka 3.0 and later, declared per feature (superseded in part by 0032)
+- [0032](0032-kafka-2-8-is-supported-and-named-from-apiversions.md) Kafka 2.8 is supported, and a cluster without `metadata.version` is named from `ApiVersions`
+- [0033](0033-the-rabbitmq-mapping-browse-only-on-streams.md) The RabbitMQ mapping: management over HTTP, messages over AMQP 0-9-1, browse only on streams
+- [0034](0034-an-etag-states-whether-it-names-an-incarnation.md) An etag states whether it names an incarnation
+- [0035](0035-a-send-routed-nowhere-fails-not-routed.md) A send the system routed nowhere fails `NOT_ROUTED`
+- [0036](0036-kafka-topic-and-group-lifecycle-previews.md) Kafka topic and group lifecycle is previewed before it is applied
+- [0037](0037-kafka-replica-moves-are-previewed-and-preferred-only.md) A Kafka replica move is previewed, and only a preferred election is sent
+- [0038](0038-schema-catalog-is-a-kafka-facet.md) The schema catalog is a Kafka facet
+- [0039](0039-a-serde-is-a-registered-name.md) A serde is a registered name
+- [0040](0040-glue-shares-the-catalog.md) Glue shares the catalog
+- [0041](0041-node-load-is-reported-as-metric-attributes.md) Node load is reported as metric attributes
+- [0042](0042-sonar-reports-defects-not-style.md) Sonar reports defects, not style
+- [0043](0043-encode-writes-against-a-registered-schema-and-never-registers.md) Encode writes against a registered schema and never registers
+- [0044](0044-a-log-copies-records-exactly-and-never-moves-or-deletes-them.md) A log copies records exactly and never moves or deletes them
