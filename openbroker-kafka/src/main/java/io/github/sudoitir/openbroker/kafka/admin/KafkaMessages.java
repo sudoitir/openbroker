@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Denominator;
+import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageField;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
@@ -161,7 +162,8 @@ public final class KafkaMessages implements Messages, AutoCloseable {
         Selection.ById byId = RecordCopier.byId(selection);
         Place source = log(subscription);
         Place target = log(copy.target());
-        Map<Integer, TreeSet<Long>> wanted = RecordCopier.group(byId.refs(), source.partition());
+        Map<Integer, TreeSet<Long>> wanted =
+                RecordCopier.group(byId.refs(), subscription, source.topic(), source.partition());
         Deadline deadline = Deadlines.current(cluster.options());
         return Outcomes.of(
                 new BulkOutcome(0, List.of(), ""),
@@ -170,7 +172,7 @@ public final class KafkaMessages implements Messages, AutoCloseable {
                         Plane.DATA,
                         Optional.of(subscription),
                         deadline,
-                        context -> copy(context, subscription, source, target, wanted, deadline)));
+                        context -> copy(context, subscription, source, target, byId.refs(), wanted, deadline)));
     }
 
     /** A copy's source or target is a topic or a partition: where a log keeps its records. */
@@ -187,49 +189,74 @@ public final class KafkaMessages implements Messages, AutoCloseable {
             ResourceId subscription,
             Place source,
             Place target,
+            Set<MessageRef> requested,
             Map<Integer, TreeSet<Long>> wanted,
             Deadline deadline) {
         // A copy must not make the target: the broker would, with its defaults, for a name misspelled.
-        Offsets.partitions(context, target.topic());
+        RecordCopier.requirePartition(target.topic(), target.partition(), Offsets.partitions(context, target.topic()));
         record Sent(MessageRef ref, Future<RecordMetadata> acknowledgement) {}
         List<Sent> sent = new ArrayList<>();
-        List<MessageRef> gone = RecordCopier.copy(
-                context,
-                subscription,
-                source.topic(),
-                wanted,
-                deadline,
-                message -> sent.add(new Sent(
-                        message.ref(),
-                        producer()
-                                .send(RecordCodec.record(
-                                        target.topic(),
-                                        target.partition(),
-                                        Optional.empty(),
-                                        OutboundMessage.copyOf(message))))));
-        long done = 0;
+        List<MessageRef> gone = List.of();
+        String stopped = "";
+        try {
+            gone = RecordCopier.copy(
+                    context,
+                    subscription,
+                    source.topic(),
+                    wanted,
+                    deadline,
+                    message -> sent.add(new Sent(message.ref(), write(target, message))));
+        } catch (BrokerException e) {
+            // Records already handed to the producer may be written: report how far the copy got.
+            stopped = "The copy stopped: " + e.getMessage();
+        }
+        List<MessageRef> acknowledged = new ArrayList<>();
         List<MessageRef> notDone = new ArrayList<>(gone);
         String failure = "";
+        boolean inDoubt = false;
         for (Sent one : sent) {
             try {
                 await(one.acknowledgement(), deadline);
-                done++;
+                acknowledged.add(one.ref());
             } catch (BrokerException e) {
-                if (e.dispatch() == Dispatch.IN_DOUBT) {
-                    throw e;
-                }
                 notDone.add(one.ref());
-                failure = e.getMessage();
+                if (e.dispatch() == Dispatch.IN_DOUBT) {
+                    inDoubt = true;
+                } else {
+                    failure = e.getMessage();
+                }
             }
         }
+        if (!stopped.isEmpty()) {
+            notDone = new ArrayList<>(RecordCopier.notAcknowledged(requested, acknowledged));
+        }
         List<String> reasons = new ArrayList<>();
+        if (!stopped.isEmpty()) {
+            reasons.add(stopped);
+        }
         if (!gone.isEmpty()) {
             reasons.add("The offset holds no record: retention, compaction or a transaction marker removed it.");
         }
         if (!failure.isEmpty()) {
             reasons.add("The broker refused the write: " + failure);
         }
-        return new BulkOutcome(done, notDone, String.join(" ", reasons));
+        if (inDoubt) {
+            reasons.add("The broker did not answer in time for some writes: they may have been written, so check"
+                    + " the target before copying them again.");
+        }
+        return new BulkOutcome(acknowledged.size(), notDone, String.join(" ", reasons));
+    }
+
+    private Future<RecordMetadata> write(Place target, Message message) {
+        try {
+            return producer()
+                    .send(RecordCodec.record(
+                            target.topic(), target.partition(), Optional.empty(), OutboundMessage.copyOf(message)));
+        } catch (BrokerException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw KafkaErrors.of(e, KafkaCluster.CLUSTER);
+        }
     }
 
     // Send.

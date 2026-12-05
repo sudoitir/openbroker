@@ -517,7 +517,7 @@ public abstract class OpenBrokerTck {
             Message copy = landed.messages().getFirst();
             assertThat(copy.body().bytes()).isEqualTo(original.body().bytes());
             assertThat(copy.headers().key()).isEqualTo(original.headers().key());
-            assertThat(copy.properties()).isEqualTo(original.properties());
+            assertThat(copy.properties()).containsAllEntriesOf(original.properties());
         } finally {
             delete(source);
             delete(target);

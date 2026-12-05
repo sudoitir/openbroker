@@ -55,6 +55,7 @@ import io.github.sudoitir.openbroker.messaging.TransportCapabilities;
 import io.github.sudoitir.openbroker.model.KindId;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Verb;
 import io.github.sudoitir.openbroker.operation.Operation;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -1043,11 +1044,16 @@ public abstract class MessagingTck {
                 "The transport declares no WINDOW deduplication");
     }
 
-    /** What the transport declares on the environment's own subscription kind. */
     // Copies.
 
     @Test
     void aMessageCopiedAcrossTwoConnectionsIsReproducedExactly() {
+        assumeTrue(
+                connection.resources().kinds().stream()
+                        .filter(k ->
+                                k.id().value().equals(env.subscriptionKind().value()))
+                        .anyMatch(k -> k.supports(Verb.BROWSE)),
+                "The driver does not declare " + Verb.BROWSE);
         ResourceId from = newSubscription("copy-from");
         ResourceId to = newSubscription("copy-to");
         int seeded = env.seedNativeMessages(from);
@@ -1074,6 +1080,7 @@ public abstract class MessagingTck {
         }
     }
 
+    /** What the transport declares on the environment's own subscription kind. */
     private SubscriptionCapabilities subscription() {
         return caps.subscription(env.subscriptionKind());
     }

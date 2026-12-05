@@ -14,6 +14,8 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,10 +55,19 @@ final class RecordCopier {
         return byId;
     }
 
-    /** The wanted offsets of each partition, in order. A partition pins every reference to it. */
-    static Map<Integer, TreeSet<Long>> group(Set<MessageRef> refs, Optional<Integer> pinned) {
+    /**
+     * The wanted offsets of each partition, in order. Every reference names the source; when the source is a
+     * partition (`pinned`), a reference may also name its topic, with that partition.
+     */
+    static Map<Integer, TreeSet<Long>> group(
+            Set<MessageRef> refs, ResourceId source, String topic, Optional<Integer> pinned) {
+        ResourceId parent = ResourceId.of("kafka.topic", topic);
         Map<Integer, TreeSet<Long>> out = new TreeMap<>();
         for (MessageRef ref : refs) {
+            if (!ref.source().equals(source)
+                    && !(pinned.isPresent() && ref.source().equals(parent))) {
+                throw Attrs.invalid("A reference names " + ref.source() + ", and the source is " + source + ".");
+            }
             if (!(ref.shard() instanceof Shard.Partition shard)) {
                 throw Attrs.invalid("A Kafka record is named by partition and offset, not by " + ref.shard() + ".");
             }
@@ -74,6 +85,25 @@ final class RecordCopier {
             out.computeIfAbsent(partition, p -> new TreeSet<>()).add(offset);
         }
         return out;
+    }
+
+    /** The target partition, when one is named, must exist in the target topic's partitions. */
+    static void requirePartition(String topic, Optional<Integer> partition, List<TopicPartition> partitions) {
+        if (partition.isPresent() && partitions.stream().noneMatch(tp -> tp.partition() == partition.get())) {
+            throw Attrs.invalid("The target topic " + topic + " has " + partitions.size()
+                    + " partitions, and partition " + partition.get() + " is not one of them.");
+        }
+    }
+
+    /** The requested references that no acknowledged record accounts for, by partition and offset. */
+    static List<MessageRef> notAcknowledged(Set<MessageRef> requested, Collection<MessageRef> acknowledged) {
+        Set<List<Object>> done = new HashSet<>();
+        for (MessageRef ref : acknowledged) {
+            done.add(List.of(ref.shard(), ref.position()));
+        }
+        return requested.stream()
+                .filter(ref -> !done.contains(List.of(ref.shard(), ref.position())))
+                .toList();
     }
 
     /**
