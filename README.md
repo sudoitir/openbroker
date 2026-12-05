@@ -15,7 +15,7 @@ JDBC-style drivers for message brokers: one Java API, and one vocabulary, to ins
 
 | System | Driver artifact | Supported versions | Tested by the TCK in CI |
 | --- | --- | --- | --- |
-| Apache Kafka | `openbroker-kafka` | 2.8 and later | the oldest and newest of 3.0, 3.9, 4.0 and 4.4 |
+| Apache Kafka | `openbroker-kafka` | 2.8 and later | 3.0, 3.9, 4.0 and 4.4 (2.8 is not run in CI) |
 | RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13 and 4.4 |
 | Apache ActiveMQ Artemis | `openbroker-artemis` | 2.33 and later | 2.33 and 2.57 |
 
@@ -23,7 +23,7 @@ Status: pre-1.0 (`0.x`). The API may change between minor versions until 1.0.
 
 ## Quick start
 
-Use the version the Maven Central badge shows; `0.16.0` below is the current release.
+Use the version the Maven Central badge shows; `0.16.0` below was the latest at the time of writing.
 
 ```xml
 <dependencyManagement>
