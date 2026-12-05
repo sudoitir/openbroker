@@ -75,7 +75,7 @@ broker, and an anonymous `TckEnvironment` over `new ArtemisDriver()`. `KafkaTckE
 
 ## Running the TCK
 
-The TCK needs Docker, and CI runs all of it on the oldest and newest supported release of each system (see `.github/workflows/ci.yml`). To
+The TCK needs Docker, and CI runs `OpenBrokerTck` and `MessagingTck` on at least the oldest and newest release of each system it tests, and `ChaosTck` on the newest (both Artemis releases); see `.github/workflows/ci.yml`. To
 run one class against one image, name it with Failsafe's `it.test`:
 
 ```bash
@@ -84,4 +84,4 @@ run one class against one image, name it with Failsafe's `it.test`:
 
 `*ChaosIT` classes are excluded from that run; the `chaos` profile runs them (`-Pchaos`).
 
-A new driver lands with a passing TCK for every capability it declares, and a CI entry for the oldest and newest release it supports.
+A new driver lands with a passing TCK for every capability it declares, and CI entries for the releases it supports, oldest and newest where possible.

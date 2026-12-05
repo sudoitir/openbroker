@@ -9,17 +9,17 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0005](0005-operations-are-previewed-and-run-against-an-etag.md) Operations are previewed, and run against an etag
 - [0006](0006-one-message-model-for-every-system.md) One message model for every system
 - [0007](0007-standard-metric-keys.md) Standard metric keys
-- [0008](0008-semver-0x-with-japicmp-and-incubating-types.md) SemVer `0.x`, checked by japicmp, with incubating types
+- [0008](0008-semver-0x-with-japicmp-and-incubating-types.md) SemVer `0.x`, checked by japicmp, with incubating types (amended by 0009)
 - [0009](0009-a-maintainer-runs-each-release.md) A maintainer runs each release
 - [0010](0010-the-transport-leaves-incubation-with-declared-guarantees.md) The transport leaves incubation with declared guarantees
 - [0011](0011-drivers-own-recovery-and-failover.md) Drivers own recovery and failover
 - [0012](0012-sending-is-bounded-and-backpressure-is-a-value.md) Sending is bounded and backpressure is a value
 - [0013](0013-push-processing-runs-in-lanes-on-virtual-threads.md) Push processing runs in lanes on virtual threads
-- [0014](0014-retries-default-to-the-systems-policy-managed-retries-run-in-the-client.md) Retries default to the system's policy; managed retries run in the client
+- [0014](0014-retries-default-to-the-systems-policy-managed-retries-run-in-the-client.md) Retries default to the system's policy; managed retries run in the client (superseded in part by 0021)
 - [0015](0015-telemetry-goes-through-a-hook-with-opentelemetry-in-an-optional-module.md) Telemetry goes through a hook, with OpenTelemetry in an optional module
 - [0016](0016-performance-budgets-are-enforced-in-ci.md) Performance budgets are enforced in CI
 - [0017](0017-chaos-is-part-of-the-tck.md) Chaos is part of the TCK
-- [0018](0018-the-kafka-mapping-and-its-honest-destructive-operations.md) The Kafka mapping and its honest destructive operations
+- [0018](0018-the-kafka-mapping-and-its-honest-destructive-operations.md) The Kafka mapping and its honest destructive operations (superseded in part by 0031)
 - [0019](0019-kafka-settles-by-offset-and-runs-keys-in-lanes.md) Kafka settles by offset and runs keys in lanes
 - [0020](0020-deduplication-is-declared-as-a-scope.md) Deduplication is declared as a scope
 - [0021](0021-the-retry-default-follows-what-the-system-enforces.md) The retry default follows what the system enforces, per subscription kind
