@@ -50,13 +50,6 @@ A subscription's backlog SHALL be reported as an estimate with a per-partition b
 - **WHEN** a group has never committed on one partition of a topic it reads
 - **THEN** that partition's lag is reported as unavailable with the reason, and the total is still marked as an estimate
 
-### Requirement: Per-message operations are declared unavailable
-The driver SHALL declare per-message move, copy and delete unavailable on every kind, each with the reason that Kafka's log does not delete single records. It SHALL never emulate them by copying records and resetting offsets.
-
-#### Scenario: Moving a message is not offered
-- **WHEN** a consumer checks whether a Kafka message can be moved or deleted
-- **THEN** both are unavailable, with the reason
-
 ### Requirement: Purge and seek reach one empty group
 Purging a consumer, classic or share group's subscription SHALL move its committed offsets to the end of each partition; seeking SHALL move them to the earliest, the latest, a time or a given offset. Either SHALL affect only that group and run only while it has no active members and is not rebalancing. A preview SHALL name the members; a run against a group with members or in a rebalance SHALL fail with `FAILED_PRECONDITION`, changing no offset. Both SHALL run against their preview's etag.
 
@@ -627,3 +620,36 @@ The driver SHALL encode a record against a schema already registered under the s
 
 - **WHEN** a caller encodes a record that violates the registered JSON schema
 - **THEN** the call is refused as INVALID_ARGUMENT naming the field
+
+### Requirement: A log copies records and never moves or deletes them
+The driver SHALL declare `COPY_MESSAGES` on topics and partitions and SHALL copy records named by partition and offset, at most 1,000 per call, to a topic or a partition. A reference whose offset holds no record SHALL be reported as not done, with the reason. Move and delete SHALL be declared unavailable on every kind, with the reason that a log cannot remove a record, and SHALL never be emulated.
+
+#### Scenario: Copying records leaves the source
+- **WHEN** three records of `orders` are copied by offset to `orders.replay`
+- **THEN** `orders` still holds them, and `orders.replay` holds a copy of each
+
+#### Scenario: A record removed by retention
+- **WHEN** one of the referenced offsets was removed by retention before the copy
+- **THEN** the other records are copied and that reference is not done, with the reason
+
+#### Scenario: Moving or deleting is not offered
+- **WHEN** a consumer checks whether a Kafka record can be moved or deleted
+- **THEN** both are unavailable, with the reason that a log cannot remove a record, and copy is not refused
+
+### Requirement: Record headers are kept exactly
+A record read through the driver SHALL carry its headers in the `kafka` extension as read: every header, in order, with duplicate names, any bytes and null values. A copy of it sent unchanged SHALL be written with those headers verbatim. A copy whose neutral headers or properties were changed SHALL be encoded afresh.
+
+#### Scenario: Duplicate and binary headers survive a copy
+- **WHEN** a record with two `trace` headers, a non-UTF-8 header value and a null header value is read and sent as `copyOf` to another topic
+- **THEN** the copy has the same headers, in the same order, with the same bytes
+
+#### Scenario: A changed copy is encoded afresh
+- **WHEN** a copy has a property added before it is sent
+- **THEN** it is written through the neutral mapping, with the added property, and not with the headers it was read with
+
+### Requirement: A share group reports its dead-letter topic
+A share group that names a dead-letter topic SHALL report it as `StandardAttributes.DEAD_LETTER`, read in the listing's batched configuration read. A group configuration that cannot be read SHALL leave the attribute out without failing the listing.
+
+#### Scenario: A share group with a dead-letter topic
+- **WHEN** a share group sets `errors.deadletterqueue.topic.name` to `payments.dlq`
+- **THEN** the group's attributes name `payments.dlq` as its dead-letter destination
