@@ -1,32 +1,29 @@
 # OpenBroker
 
-One Java SDK, and one vocabulary, for every message broker and queue service.
+JDBC-style drivers for message brokers: one Java API, and one vocabulary, to inspect, operate and move messages on Apache Kafka, RabbitMQ and Apache ActiveMQ Artemis.
 
-OpenBroker lets a backend inspect, operate and move messages on Apache ActiveMQ Artemis, Apache Kafka and
-RabbitMQ today, and on ActiveMQ Classic and others as their drivers arrive, through one small,
-framework-free API. Drivers plug in like JDBC drivers, and a conformance kit (the TCK) proves each
-one against a real broker.
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.sudoitir/openbroker-api)](https://central.sonatype.com/artifact/io.github.sudoitir/openbroker-api)
+[![CI](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml/badge.svg)](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Javadoc](https://javadoc.io/badge2/io.github.sudoitir/openbroker-api/javadoc.svg)](https://javadoc.io/doc/io.github.sudoitir/openbroker-api)
 
-Status: pre-release (`0.x`). The API may change between minor versions until 1.0.
+- **One API, drivers found by `ServiceLoader`.** You program against `openbroker-api`, which depends on JSpecify only; a driver on the class path plugs in like a JDBC driver, and a conformance kit (the TCK) proves each one against a real broker.
+- **Operations are previewed first.** A preview states the change, an estimate and an etag; `execute(…, Precondition.ifMatch(etag))` refuses if the resource changed in between.
+- **Results are honest.** A cluster-wide call returns a `Partial` naming each node's outcome. An error is a `BrokerException` with a status, a reason, and whether the request was sent.
 
-## Modules
+## Supported systems
 
-| Artifact | What it is |
-| --- | --- |
-| `openbroker-api` | The API you program against, and the driver SPI. Depends on JSpecify only. |
-| `openbroker-support` | Shared helpers for drivers and consumers: the portable filter dialect, polling notifications, counter rates. |
-| `openbroker-tck` | Abstract JUnit contract tests a driver extends. |
-| `openbroker-artemis` | The Apache ActiveMQ Artemis driver: management over Jolokia, messages and notifications over Core. |
-| `openbroker-kafka` | The Apache Kafka driver (2.8 and later): management over Admin, messages over the producer, consumer and share consumer. |
-| `openbroker-rabbitmq` | The RabbitMQ driver (3.13 and later): management over the management HTTP API, messages over AMQP 0-9-1. |
-| `openbroker-opentelemetry` | Optional: maps the messaging observer to OpenTelemetry spans, metrics and W3C trace context. |
-| `openbroker-spring-boot-starter` | Optional: everything a Spring Boot 4 application needs; add the drivers it uses. |
-| `openbroker-spring-boot-autoconfigure` | Optional: the auto-configuration behind the starter. |
-| `openbroker-bom` | Aligns the versions above. |
+| System | Driver artifact | Supported versions | Tested by the TCK in CI |
+| --- | --- | --- | --- |
+| Apache Kafka | `openbroker-kafka` | 2.8 and later | the oldest and newest of 3.0, 3.9, 4.0 and 4.4 |
+| RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13 and 4.4 |
+| Apache ActiveMQ Artemis | `openbroker-artemis` | 2.33 and later | 2.33 and 2.57 |
 
-Java 25. The modules ship `module-info` descriptors (the driver an `Automatic-Module-Name`).
+Status: pre-1.0 (`0.x`). The API may change between minor versions until 1.0.
 
 ## Quick start
+
+Use the version the Maven Central badge shows; `0.16.0` below is the current release.
 
 ```xml
 <dependencyManagement>
@@ -34,7 +31,7 @@ Java 25. The modules ship `module-info` descriptors (the driver an `Automatic-Mo
     <dependency>
       <groupId>io.github.sudoitir</groupId>
       <artifactId>openbroker-bom</artifactId>
-      <version>0.4.0</version>
+      <version>0.16.0</version>
       <type>pom</type>
       <scope>import</scope>
     </dependency>
@@ -68,7 +65,10 @@ try (BrokerDrivers drivers = BrokerDrivers.load();
     // Every subscription (an Artemis queue) with its backlog, on every node.
     Partial<ResourcePage> page = cluster.resources().read(ResourceQuery.of(ResourceClass.SUBSCRIPTION));
     for (Resource r : page.orThrow().items()) {
-        long backlog = r.attributes().get(MetricKeys.BACKLOG).map(MetricValue::asLong).orElse(0L);
+        // A backlog is exact, an estimate, or not reported; a missing value is never shown as zero.
+        String backlog = r.attributes().get(MetricKeys.BACKLOG)
+                .map(v -> (v.precision() == Precision.EXACT ? "exact " : "estimate ") + v.asLong())
+                .orElse("unavailable");
         System.out.println(r.id() + " " + backlog);
     }
 
@@ -80,6 +80,38 @@ try (BrokerDrivers drivers = BrokerDrivers.load();
 }
 ```
 
+The other drivers connect the same way, and only the endpoints differ (the kinds a system offers are read
+from `cluster.resources().kinds()`). A Kafka cluster is reached on its data plane:
+
+```java
+ConnectRequest kafka = new ConnectRequest(
+        "kafka",
+        ClusterSpec.ofNodes(List.of(new NodeSpec(
+                NodeId.of("1"),
+                List.of(Endpoint.of(Plane.DATA, "kafka", "broker-1:9092"))))),
+        CredentialSource.none(),
+        ConnectOptions.defaults());
+```
+
+A RabbitMQ node is reached on its management plane (HTTP API) and its data plane (AMQP 0-9-1), and its id is
+the Erlang node name:
+
+```java
+ConnectRequest rabbitmq = new ConnectRequest(
+        "rabbitmq",
+        ClusterSpec.ofNodes(List.of(new NodeSpec(
+                NodeId.of("rabbit@rabbit1"),
+                List.of(
+                        Endpoint.of(Plane.MANAGEMENT, "http", "http://rabbit1:15672"),
+                        Endpoint.of(Plane.DATA, "amqp", "rabbit1:5672"))))),
+        CredentialSource.of(Credentials.usernamePassword("admin", System.getenv("BROKER_PASSWORD"))),
+        ConnectOptions.defaults());
+```
+
+These are the requests the driver tests build against real clusters
+([`KafkaTestCluster`](openbroker-kafka/src/test/java/io/github/sudoitir/openbroker/kafka/KafkaTestCluster.java),
+[`RabbitMqTestCluster`](openbroker-rabbitmq/src/test/java/io/github/sudoitir/openbroker/rabbitmq/RabbitMqTestCluster.java)).
+
 - **Resources** are read by class (`DESTINATION`, `SUBSCRIPTION`, `CONSUMER`, …) or by a system's
   kind (`artemis.queue`), with standard attributes and metric keys (`openbroker.backlog`, …).
 - **Operations** are previewed before they run: a preview states the change, an estimate and an
@@ -89,6 +121,23 @@ try (BrokerDrivers drivers = BrokerDrivers.load();
 - **What only one system has** is reached through `cluster.unwrap(…)`: for Artemis
   `ArtemisManagement`, for Kafka its `Admin` client. The connection owns the `Admin`; closing the view
   it hands out does nothing, and its calls bypass the `CallInterceptor`.
+
+## Modules
+
+| Artifact | What it is |
+| --- | --- |
+| `openbroker-api` | The API you program against, and the driver SPI. Depends on JSpecify only. |
+| `openbroker-support` | Shared helpers for drivers and consumers: the portable filter dialect, polling notifications, counter rates. |
+| `openbroker-tck` | Abstract JUnit contract tests a driver extends. |
+| `openbroker-artemis` | The Apache ActiveMQ Artemis driver: management over Jolokia, messages and notifications over Core. |
+| `openbroker-kafka` | The Apache Kafka driver (2.8 and later): management over Admin, messages over the producer, consumer and share consumer. |
+| `openbroker-rabbitmq` | The RabbitMQ driver (3.13 and later): management over the management HTTP API, messages over AMQP 0-9-1. |
+| `openbroker-opentelemetry` | Optional: maps the messaging observer to OpenTelemetry spans, metrics and W3C trace context. |
+| `openbroker-spring-boot-starter` | Optional: everything a Spring Boot 4 application needs; add the drivers it uses. |
+| `openbroker-spring-boot-autoconfigure` | Optional: the auto-configuration behind the starter. |
+| `openbroker-bom` | Aligns the versions above. |
+
+Java 25. The modules ship `module-info` descriptors (the driver an `Automatic-Module-Name`).
 
 ## Messaging
 
@@ -332,49 +381,14 @@ openbroker:
 
 ## Writing a driver
 
-Implement `io.github.sudoitir.openbroker.spi.BrokerDriver`, register it in
-`META-INF/services/io.github.sudoitir.openbroker.spi.BrokerDriver`, and extend the TCK's contract
-tests for the capabilities you declare. `openbroker-artemis` is the reference.
+A driver implements `io.github.sudoitir.openbroker.spi.BrokerDriver` and is registered in
+`META-INF/services/io.github.sudoitir.openbroker.spi.BrokerDriver`. It declares its kinds, capabilities and
+connection options, and extends the TCK's contract tests with a `TckEnvironment` for a real broker. The guide
+is [docs/writing-a-driver.md](docs/writing-a-driver.md); `openbroker-artemis` is the reference.
 
 ## Decisions
 
-The design is recorded in [`docs/adr/`](docs/adr/).
-
-- [0001](docs/adr/0001-one-sdk-and-one-vocabulary-for-every-broker.md) One SDK and one vocabulary for every broker
-- [0002](docs/adr/0002-resources-have-a-class-and-a-system-kind.md) Resources have a class and a system kind
-- [0003](docs/adr/0003-brokerdrivers-is-the-entry-point-and-drivers-are-found-by-serviceloader.md) `BrokerDrivers` is the entry point and drivers are found by `ServiceLoader`
-- [0004](docs/adr/0004-errors-carry-a-status-a-reason-and-whether-the-request-was-sent.md) Errors carry a status, a reason and whether the request was sent
-- [0005](docs/adr/0005-operations-are-previewed-and-run-against-an-etag.md) Operations are previewed and run against an etag
-- [0006](docs/adr/0006-one-message-model-for-every-system.md) One message model for every system
-- [0007](docs/adr/0007-standard-metric-keys.md) Standard metric keys
-- [0008](docs/adr/0008-semver-0x-with-japicmp-and-incubating-types.md) SemVer `0.x` with japicmp and incubating types
-- [0009](docs/adr/0009-a-maintainer-runs-each-release.md) A maintainer runs each release
-- [0010](docs/adr/0010-the-transport-leaves-incubation-with-declared-guarantees.md) The transport leaves incubation with declared guarantees
-- [0011](docs/adr/0011-drivers-own-recovery-and-failover.md) Drivers own recovery and failover
-- [0012](docs/adr/0012-sending-is-bounded-and-backpressure-is-a-value.md) Sending is bounded and backpressure is a value
-- [0013](docs/adr/0013-push-processing-runs-in-lanes-on-virtual-threads.md) Push processing runs in lanes on virtual threads
-- [0014](docs/adr/0014-retries-default-to-the-systems-policy-managed-retries-run-in-the-client.md) Retries default to the system's policy; managed retries run in the client
-- [0015](docs/adr/0015-telemetry-goes-through-a-hook-with-opentelemetry-in-an-optional-module.md) Telemetry goes through a hook, with OpenTelemetry in an optional module
-- [0016](docs/adr/0016-performance-budgets-are-enforced-in-ci.md) Performance budgets are enforced in CI
-- [0017](docs/adr/0017-chaos-is-part-of-the-tck.md) Chaos is part of the TCK
-- [0031](docs/adr/0031-kafka-3-0-and-later-declared-per-feature.md) Kafka 3.0 and later, declared per feature
-- [0032](docs/adr/0032-kafka-2-8-is-supported-and-named-from-apiversions.md) Kafka 2.8 is supported, and named from `ApiVersions`
-- [0033](docs/adr/0033-the-rabbitmq-mapping-browse-only-on-streams.md) The RabbitMQ mapping: management over HTTP, messages over AMQP 0-9-1, browse only on streams
-- [0034](docs/adr/0034-an-etag-states-whether-it-names-an-incarnation.md) An etag states whether it names an incarnation
-- [0035](docs/adr/0035-a-send-routed-nowhere-fails-not-routed.md) A send the system routed nowhere fails `NOT_ROUTED`
-- [0019](docs/adr/0019-kafka-settles-by-offset-and-runs-keys-in-lanes.md) Kafka settles by offset and runs keys in lanes
-- [0018](docs/adr/0018-the-kafka-mapping-and-its-honest-destructive-operations.md) The Kafka mapping and its honest destructive operations
-- [0020](docs/adr/0020-deduplication-is-declared-as-a-scope.md) Deduplication is declared as a scope
-- [0021](docs/adr/0021-the-retry-default-follows-what-the-system-enforces.md) The retry default follows what the system enforces, per subscription kind
-- [0022](docs/adr/0022-share-groups-are-a-subscription-kind.md) Share groups are a subscription kind
-- [0023](docs/adr/0023-credentials-are-a-sealed-set-of-forms.md) Credentials are a sealed set of forms
-- [0024](docs/adr/0024-kinds-carry-a-label.md) Kinds carry a label
-- [0025](docs/adr/0025-the-chaos-fixture-names-the-serving-node-and-its-successor.md) The chaos fixture names the serving node and its successor
-- [0026](docs/adr/0026-the-spring-boot-starter-binds-the-sdks-records-and-takes-functions-from-beans.md) The Spring Boot starter binds the SDK's records and takes functions from beans
-- [0027](docs/adr/0027-spring-lives-only-in-the-spring-modules.md) Spring lives only in the Spring modules
-- [0028](docs/adr/0028-connect-validates-options-against-the-drivers-schema.md) Connect validates options against the driver's schema
-- [0029](docs/adr/0029-micrometer-owns-metrics-opentelemetry-owns-traces.md) Micrometer owns metrics, OpenTelemetry owns traces
-- [0030](docs/adr/0030-connections-are-derived-from-spring-boots-connection-details.md) Connections are derived from Spring Boot's connection details
+The design is recorded in [`docs/adr/`](docs/adr/); the [index](docs/adr/README.md) lists every decision in order.
 
 ## Trademarks
 
