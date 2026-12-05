@@ -194,39 +194,24 @@ public final class KafkaMessages implements Messages, AutoCloseable {
             Deadline deadline) {
         // A copy must not make the target: the broker would, with its defaults, for a name misspelled.
         RecordCopier.requirePartition(target.topic(), target.partition(), Offsets.partitions(context, target.topic()));
-        record Sent(MessageRef ref, Future<RecordMetadata> acknowledgement) {}
-        List<Sent> sent = new ArrayList<>();
+        List<RecordCopier.Pending> sent = new ArrayList<>();
         List<MessageRef> gone = List.of();
         String stopped = "";
         try {
-            gone = RecordCopier.copy(
-                    context,
-                    subscription,
-                    source.topic(),
-                    wanted,
-                    deadline,
-                    message -> sent.add(new Sent(message.ref(), write(target, message))));
+            gone = RecordCopier.copy(context, subscription, source.topic(), wanted, deadline, message -> {
+                Future<RecordMetadata> written = write(target, message);
+                sent.add(new RecordCopier.Pending(message.ref(), () -> await(written, deadline)));
+            });
         } catch (BrokerException e) {
             // Records already handed to the producer may be written: report how far the copy got.
             stopped = "The copy stopped: " + e.getMessage();
         }
-        List<MessageRef> acknowledged = new ArrayList<>();
+        RecordCopier.Settled settled = RecordCopier.settle(sent);
+        List<MessageRef> acknowledged = settled.acknowledged();
         List<MessageRef> notDone = new ArrayList<>(gone);
-        String failure = "";
-        boolean inDoubt = false;
-        for (Sent one : sent) {
-            try {
-                await(one.acknowledgement(), deadline);
-                acknowledged.add(one.ref());
-            } catch (BrokerException e) {
-                notDone.add(one.ref());
-                if (e.dispatch() == Dispatch.IN_DOUBT) {
-                    inDoubt = true;
-                } else {
-                    failure = e.getMessage();
-                }
-            }
-        }
+        notDone.addAll(settled.notDone());
+        String failure = settled.failure();
+        boolean inDoubt = settled.inDoubt();
         if (!stopped.isEmpty()) {
             notDone = new ArrayList<>(RecordCopier.notAcknowledged(requested, acknowledged));
         }

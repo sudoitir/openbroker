@@ -10,6 +10,7 @@ import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.model.PartitionId;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
+import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -121,5 +122,30 @@ class RecordCopierTest {
         assertThatThrownBy(() -> RecordCopier.requirePartition("t", Optional.of(2), partitions))
                 .isInstanceOfSatisfying(
                         BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT));
+    }
+
+    @Test
+    void aCancelledWaitLeavesTheRestInDoubtAndKeepsTheInterrupt() {
+        Runnable written = () -> {};
+        Runnable cancelled = () -> {
+            throw Deadlines.cancelled(null, new InterruptedException());
+        };
+        Runnable never = () -> {
+            throw new AssertionError("not waited for after a cancellation");
+        };
+        try {
+            RecordCopier.Settled settled = RecordCopier.settle(List.of(
+                    new RecordCopier.Pending(ref(0, 1), written),
+                    new RecordCopier.Pending(ref(0, 2), cancelled),
+                    new RecordCopier.Pending(ref(0, 3), never)));
+
+            assertThat(settled.acknowledged()).containsExactly(ref(0, 1));
+            assertThat(settled.notDone()).containsExactly(ref(0, 2), ref(0, 3));
+            assertThat(settled.inDoubt()).isTrue();
+            assertThat(settled.failure()).isEmpty();
+            assertThat(Thread.currentThread().isInterrupted()).isTrue();
+        } finally {
+            Thread.interrupted();
+        }
     }
 }

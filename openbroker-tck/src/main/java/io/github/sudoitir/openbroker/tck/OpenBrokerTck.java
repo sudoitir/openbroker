@@ -483,6 +483,7 @@ public abstract class OpenBrokerTck {
     @Test
     void aCopyLeavesTheSourceAndReproducesTheMessage() {
         assumeVerb(Verb.COPY_MESSAGES);
+        assumeTrue(env.copiesMessages(), "The system of this run cannot copy a message");
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
         try {

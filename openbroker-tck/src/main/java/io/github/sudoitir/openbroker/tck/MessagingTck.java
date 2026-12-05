@@ -1061,7 +1061,7 @@ public abstract class MessagingTck {
             sendDirect(from, 1);
             seeded = 1;
         }
-        BrowseRequest all = new BrowseRequest(Position.earliest(), 10, Optional.empty(), 1024 * 1024);
+        BrowseRequest all = new BrowseRequest(Position.earliest(), 10, Optional.empty(), 1024L * 1024);
         List<Message> read =
                 connection.messages().browse(from, Scope.whole(), all).messages();
         assertThat(read).hasSize(seeded);

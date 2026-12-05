@@ -73,6 +73,14 @@ public interface TckEnvironment {
         return true;
     }
 
+    /**
+     * Whether the system of this run can copy a message, for a driver that declares the copy verb but runs
+     * against releases of the system that lack the operation. The default is true.
+     */
+    default boolean copiesMessages() {
+        return true;
+    }
+
     private void requireOwnKind(KindId kind) {
         if (!kind.equals(subscriptionKind())) {
             throw new IllegalArgumentException("This environment makes only " + subscriptionKind() + ", not " + kind);

@@ -1,6 +1,8 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
@@ -93,6 +95,42 @@ final class RecordCopier {
             throw Attrs.invalid("The target topic " + topic + " has " + partitions.size()
                     + " partitions, and partition " + partition.get() + " is not one of them.");
         }
+    }
+
+    /** A written record's reference and the wait for the broker's acknowledgement, which throws when it fails. */
+    record Pending(MessageRef ref, Runnable acknowledgement) {}
+
+    /** How the writes ended: what the broker acknowledged, what it did not, and whether any may still be written. */
+    record Settled(List<MessageRef> acknowledged, List<MessageRef> notDone, String failure, boolean inDoubt) {}
+
+    /**
+     * Waits for each write in turn. A wait that is cancelled stops the waiting: that write and every one
+     * after it count as in doubt, never as refused, because the broker may have written them.
+     */
+    static Settled settle(List<Pending> pending) {
+        List<MessageRef> acknowledged = new ArrayList<>();
+        List<MessageRef> notDone = new ArrayList<>();
+        String failure = "";
+        boolean inDoubt = false;
+        for (int i = 0; i < pending.size(); i++) {
+            Pending one = pending.get(i);
+            try {
+                one.acknowledgement().run();
+                acknowledged.add(one.ref());
+            } catch (BrokerException e) {
+                notDone.add(one.ref());
+                if (e.status() == Status.CANCELLED) {
+                    pending.subList(i + 1, pending.size()).forEach(rest -> notDone.add(rest.ref()));
+                    return new Settled(acknowledged, notDone, failure, true);
+                }
+                if (e.dispatch() == Dispatch.IN_DOUBT) {
+                    inDoubt = true;
+                } else {
+                    failure = e.getMessage();
+                }
+            }
+        }
+        return new Settled(acknowledged, notDone, failure, inDoubt);
     }
 
     /** The requested references that no acknowledged record accounts for, by partition and offset. */
