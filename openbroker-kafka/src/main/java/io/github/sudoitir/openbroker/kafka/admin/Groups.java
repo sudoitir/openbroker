@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.operation.Estimate;
 import io.github.sudoitir.openbroker.operation.EtagBasis;
 import io.github.sudoitir.openbroker.operation.Operation;
@@ -94,6 +95,13 @@ final class Groups implements Handler {
                 .filter(g -> names.contains(g.groupId()))
                 .toList();
         Map<String, GroupInfo> described = GroupInfo.describe(context, listings);
+        // One read of the configurations of the page's share groups, never one per group.
+        Map<String, String> deadLetters = DeadLetters.of(
+                context,
+                listings.stream()
+                        .filter(g -> GroupInfo.typeOf(g) == GroupType.SHARE)
+                        .map(GroupListing::groupId)
+                        .toList());
         List<Resource> out = new ArrayList<>();
         for (Candidate candidate : page) {
             Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
@@ -111,6 +119,11 @@ final class Groups implements Handler {
                 if (!info.manageable()) {
                     attributes.putRaw(KafkaKinds.READ_ONLY_REASON, info.readOnlyReason());
                 }
+            }
+            String deadLetter = deadLetters.get(candidate.id().name());
+            if (deadLetter != null) {
+                attributes.put(
+                        StandardAttributes.DEAD_LETTER, Topics.id(deadLetter).format());
             }
             out.add(new Resource(
                     candidate.id(),

@@ -11,7 +11,7 @@
 
 ## 3. Dead letters of share groups
 
-- [ ] 3.1 The share-group kind reports `DEAD_LETTER` from a batched configuration read. Check: a module test.
+- [x] 3.1 The share-group kind reports `DEAD_LETTER` from a batched configuration read. Check: a module test.
 
 ## 4. TCK
 
