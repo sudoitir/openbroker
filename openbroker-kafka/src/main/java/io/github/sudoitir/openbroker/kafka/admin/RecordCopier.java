@@ -1,0 +1,153 @@
+package io.github.sudoitir.openbroker.kafka.admin;
+
+import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.ErrorReasons;
+import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.messaging.BrowsePage;
+import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.Message;
+import io.github.sudoitir.openbroker.messaging.MessageRef;
+import io.github.sudoitir.openbroker.messaging.Position;
+import io.github.sudoitir.openbroker.messaging.Selection;
+import io.github.sudoitir.openbroker.model.PartitionId;
+import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Shard;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.function.Consumer;
+import org.apache.kafka.common.TopicPartition;
+
+/**
+ * Finds the records a copy names, by partition and offset, and hands each to a sender. A log copy
+ * names its records: it reads each from where it is kept, never by a filter, because a filter would
+ * need every record read.
+ */
+final class RecordCopier {
+
+    /** The most references one copy accepts. */
+    static final int MAX_REFS = 1000;
+
+    private static final int PAGE = 500;
+
+    private RecordCopier() {}
+
+    /** The references a copy names. A selection by filter or of everything is refused. */
+    static Selection.ById byId(Selection selection) {
+        if (!(selection instanceof Selection.ById byId)) {
+            throw KafkaErrors.refused(
+                    Status.UNIMPLEMENTED,
+                    ErrorReasons.NOT_SUPPORTED,
+                    "A log copy names its records by partition and offset; Kafka cannot select by a filter or"
+                            + " select every record without reading them all.");
+        }
+        if (byId.refs().size() > MAX_REFS) {
+            throw Attrs.invalid("A copy accepts at most " + MAX_REFS + " references; "
+                    + byId.refs().size() + " were given.");
+        }
+        return byId;
+    }
+
+    /** The wanted offsets of each partition, in order. A partition pins every reference to it. */
+    static Map<Integer, TreeSet<Long>> group(Set<MessageRef> refs, Optional<Integer> pinned) {
+        Map<Integer, TreeSet<Long>> out = new TreeMap<>();
+        for (MessageRef ref : refs) {
+            if (!(ref.shard() instanceof Shard.Partition shard)) {
+                throw Attrs.invalid("A Kafka record is named by partition and offset, not by " + ref.shard() + ".");
+            }
+            int partition = Seeks.number(shard);
+            long offset;
+            try {
+                offset = Long.parseLong(ref.position());
+            } catch (NumberFormatException e) {
+                throw Attrs.invalid("A Kafka offset is a number: " + ref.position());
+            }
+            if (pinned.isPresent() && pinned.get() != partition) {
+                throw Attrs.invalid("The source is partition " + pinned.get() + ", and a reference names partition "
+                        + partition + ".");
+            }
+            out.computeIfAbsent(partition, p -> new TreeSet<>()).add(offset);
+        }
+        return out;
+    }
+
+    /**
+     * Reads the wanted records and passes each to {@code send}; returns the references whose offset
+     * holds no record (before the log's start, past its end, or removed by compaction or a
+     * transaction marker).
+     */
+    static List<MessageRef> copy(
+            Context context,
+            ResourceId source,
+            String topic,
+            Map<Integer, TreeSet<Long>> wanted,
+            Deadline deadline,
+            Consumer<Message> send) {
+        List<MessageRef> gone = new ArrayList<>();
+        List<TopicPartition> all = Offsets.partitions(context, topic);
+        for (Map.Entry<Integer, TreeSet<Long>> entry : wanted.entrySet()) {
+            int number = entry.getKey();
+            TreeSet<Long> offsets = new TreeSet<>(entry.getValue());
+            TopicPartition tp = all.stream()
+                    .filter(candidate -> candidate.partition() == number)
+                    .findFirst()
+                    .orElse(null);
+            if (tp != null) {
+                Map<TopicPartition, Long> first = Offsets.earliest(context, List.of(tp));
+                Map<TopicPartition, Long> end = Offsets.latest(context, List.of(tp));
+                TreeSet<Long> outside = new TreeSet<>(offsets.headSet(first.get(tp), false));
+                outside.addAll(offsets.tailSet(end.get(tp), true));
+                offsets.removeAll(outside);
+                gone.addAll(refs(source, number, outside));
+                read(context, source, topic, number, offsets, deadline, send, gone);
+            }
+            gone.addAll(refs(source, number, offsets));
+        }
+        return gone;
+    }
+
+    /** Reads forward through one partition, jumping over offsets nobody asked for; an offset left in {@code offsets} was not found. */
+    private static void read(
+            Context context,
+            ResourceId source,
+            String topic,
+            int number,
+            TreeSet<Long> offsets,
+            Deadline deadline,
+            Consumer<Message> send,
+            List<MessageRef> gone) {
+        Shard shard = Shard.partition(PartitionId.of(String.valueOf(number)));
+        Scope scope = Scope.shards(Set.of(shard));
+        while (!offsets.isEmpty()) {
+            BrowseRequest request = new BrowseRequest(
+                    new Position.AtOffsets(Map.of(shard, offsets.first())), PAGE, Optional.empty(), Long.MAX_VALUE);
+            BrowsePage page = Browsing.browse(context, source, topic, scope, request, deadline);
+            if (page.messages().isEmpty()) {
+                return;
+            }
+            long last = -1;
+            for (Message message : page.messages()) {
+                last = Long.parseLong(message.ref().position());
+                if (offsets.remove(last)) {
+                    send.accept(message);
+                }
+            }
+            // An offset read past without a record (compacted away, a marker) is gone.
+            Set<Long> passed = offsets.headSet(last, true);
+            gone.addAll(refs(source, number, passed));
+            passed.clear();
+        }
+    }
+
+    private static List<MessageRef> refs(ResourceId source, int partition, Set<Long> offsets) {
+        Shard shard = Shard.partition(PartitionId.of(String.valueOf(partition)));
+        return offsets.stream()
+                .map(offset -> new MessageRef(source, shard, String.valueOf(offset)))
+                .toList();
+    }
+}

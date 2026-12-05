@@ -6,8 +6,8 @@
 
 ## 2. Copy on a log
 
-- [ ] 2.1 TOPIC and PARTITION declare `COPY_MESSAGES`; `bulk(ById, Copy)` copies within a connection, capped at 1,000, refusing `ByFilter` and `All`, reporting gone offsets as not done. Check: a module test for the copier, plus `KafkaResourcesIT` updated (CI).
-- [ ] 2.2 The access probe: copy unknown, move and delete unavailable with the new reason. Check: `KafkaAccessTest`.
+- [x] 2.1 TOPIC and PARTITION declare `COPY_MESSAGES`; `bulk(ById, Copy)` copies within a connection, capped at 1,000, refusing `ByFilter` and `All`, reporting gone offsets as not done. Check: a module test for the copier, plus `KafkaResourcesIT` updated (CI).
+- [x] 2.2 The access probe: copy unknown, move and delete unavailable with the new reason. Check: `KafkaAccessTest`.
 
 ## 3. Dead letters of share groups
 

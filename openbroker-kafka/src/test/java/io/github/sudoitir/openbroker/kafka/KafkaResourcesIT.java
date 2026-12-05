@@ -118,10 +118,13 @@ class KafkaResourcesIT {
     }
 
     @Test
-    void perMessageMoveCopyAndDeleteAreDeclaredOnNoKind() {
+    void aLogCopiesRecordsAndNeverMovesOrDeletesThem() {
         assertThat(connection.resources().kinds())
-                .allSatisfy(k -> assertThat(k.verbs())
-                        .doesNotContain(Verb.MOVE_MESSAGES, Verb.COPY_MESSAGES, Verb.DELETE_MESSAGES));
+                .allSatisfy(k -> assertThat(k.verbs()).doesNotContain(Verb.MOVE_MESSAGES, Verb.DELETE_MESSAGES));
+        assertThat(connection.resources().kinds())
+                .filteredOn(k -> k.id().equals(KafkaKinds.TOPIC) || k.id().equals(KafkaKinds.PARTITION))
+                .hasSize(2)
+                .allSatisfy(k -> assertThat(k.verbs()).contains(Verb.COPY_MESSAGES));
     }
 
     @Test
