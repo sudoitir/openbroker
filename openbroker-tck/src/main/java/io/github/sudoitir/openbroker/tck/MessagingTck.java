@@ -22,6 +22,7 @@ import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.Backoff;
+import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Disposition;
@@ -37,6 +38,7 @@ import io.github.sudoitir.openbroker.messaging.OperationInfo;
 import io.github.sudoitir.openbroker.messaging.OperationType;
 import io.github.sudoitir.openbroker.messaging.OrderingScope;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.Position;
 import io.github.sudoitir.openbroker.messaging.Processor;
 import io.github.sudoitir.openbroker.messaging.ProcessorOptions;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
@@ -53,6 +55,7 @@ import io.github.sudoitir.openbroker.messaging.TransportCapabilities;
 import io.github.sudoitir.openbroker.model.KindId;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Verb;
 import io.github.sudoitir.openbroker.operation.Operation;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -1039,6 +1042,42 @@ public abstract class MessagingTck {
         assumeTrue(
                 caps.deduplication().satisfies(DeduplicationScope.WINDOW),
                 "The transport declares no WINDOW deduplication");
+    }
+
+    // Copies.
+
+    @Test
+    void aMessageCopiedAcrossTwoConnectionsIsReproducedExactly() {
+        assumeTrue(
+                connection.resources().kinds().stream()
+                        .filter(k ->
+                                k.id().value().equals(env.subscriptionKind().value()))
+                        .anyMatch(k -> k.supports(Verb.BROWSE)),
+                "The driver does not declare " + Verb.BROWSE);
+        ResourceId from = newSubscription("copy-from");
+        ResourceId to = newSubscription("copy-to");
+        int seeded = env.seedNativeMessages(from);
+        if (seeded == 0) {
+            sendDirect(from, 1);
+            seeded = 1;
+        }
+        BrowseRequest all = new BrowseRequest(Position.earliest(), 10, Optional.empty(), 1024L * 1024);
+        List<Message> read =
+                connection.messages().browse(from, Scope.whole(), all).messages();
+        assertThat(read).hasSize(seeded);
+        ClusterConnection other = own(drivers.connect(env.request()));
+        for (Message message : read) {
+            other.messages().send(SendTarget.subscription(to), OutboundMessage.copyOf(message));
+        }
+
+        List<Message> copied = other.messages().browse(to, Scope.whole(), all).messages();
+
+        assertThat(copied).hasSize(read.size());
+        for (int i = 0; i < read.size(); i++) {
+            assertThat(env.nativeEquals(read.get(i), copied.get(i)))
+                    .as("the copy of message %d equals what was read", i)
+                    .isTrue();
+        }
     }
 
     /** What the transport declares on the environment's own subscription kind. */

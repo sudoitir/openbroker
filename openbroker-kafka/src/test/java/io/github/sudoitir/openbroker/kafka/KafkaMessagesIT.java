@@ -12,12 +12,14 @@ import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaKinds;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.MessageHeaders;
 import io.github.sudoitir.openbroker.messaging.MessagePart;
+import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
 import io.github.sudoitir.openbroker.messaging.Position;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
@@ -352,7 +354,7 @@ class KafkaMessagesIT {
     }
 
     @Test
-    void movingCopyingAndDeletingASingleMessageIsUnavailableWithTheReason() {
+    void movingAndDeletingARecordAreUnavailableAndCopyIsNotRefused() {
         String topic = topicWith(1);
 
         assertThatThrownBy(() -> connection
@@ -367,11 +369,42 @@ class KafkaMessagesIT {
                     assertThat(e.getMessage()).contains("append-only");
                 });
         var access = connection.access().probe();
-        for (String id : List.of("messages.move", "messages.copy", "messages.delete")) {
+        for (String id : List.of("messages.move", "messages.delete")) {
             Assessment assessment = access.of(new Capability(id));
             assertThat(assessment.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
             assertThat(assessment.reason()).contains("append-only");
         }
+        assertThat(access.of(Capability.COPY_MESSAGES).status()).isEqualTo(Assessment.Status.UNKNOWN);
+    }
+
+    @Test
+    void copyingRecordsByOffsetLeavesTheSourceAndReportsAnOffsetThatHoldsNoRecord() {
+        String source = topicWith(1);
+        String target = topicWith(1);
+        Kafka.produce(kafka, source, 3);
+        Shard shard = Shard.partition(PartitionId.of("0"));
+        Set<MessageRef> refs = Set.of(
+                new MessageRef(topicId(source), shard, "0"),
+                new MessageRef(topicId(source), shard, "2"),
+                new MessageRef(topicId(source), shard, "99"));
+
+        BulkOutcome outcome = connection
+                .messages()
+                .bulk(topicId(source), Scope.whole(), new Selection.ById(refs), new MessageAction.Copy(topicId(target)))
+                .orThrow();
+
+        assertThat(outcome.done()).isEqualTo(2);
+        assertThat(outcome.notDone()).extracting(MessageRef::position).containsExactly("99");
+        assertThat(connection
+                        .messages()
+                        .browse(topicId(source), Scope.whole(), all(10))
+                        .messages())
+                .hasSize(3);
+        assertThat(connection
+                        .messages()
+                        .browse(topicId(target), Scope.whole(), all(10))
+                        .messages())
+                .hasSize(2);
     }
 
     @Test

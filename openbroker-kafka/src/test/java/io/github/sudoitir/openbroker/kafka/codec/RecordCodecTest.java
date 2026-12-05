@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.kafka.KafkaHeader;
 import io.github.sudoitir.openbroker.messaging.Blob;
 import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
@@ -15,10 +16,14 @@ import io.github.sudoitir.openbroker.messaging.PropertyValue;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.producer.ProducerRecord;
+import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.junit.jupiter.api.Test;
 
@@ -189,5 +194,67 @@ class RecordCodecTest {
                         MessageHeaders.builder().producedAt(at).build(), Map.of(), MessageBody.empty(), Map.of()));
 
         assertThat(record.timestamp()).isEqualTo(at.toEpochMilli());
+    }
+
+    private static ConsumerRecord<byte[], byte[]> nativeRecord() {
+        ConsumerRecord<byte[], byte[]> read = new ConsumerRecord<>(
+                "orders", 2, 7, "k".getBytes(StandardCharsets.UTF_8), "v".getBytes(StandardCharsets.UTF_8));
+        read.headers().add(new RecordHeader("trace", "a".getBytes(StandardCharsets.UTF_8)));
+        read.headers().add(new RecordHeader("trace", "b".getBytes(StandardCharsets.UTF_8)));
+        read.headers().add(new RecordHeader("binary", new byte[] {(byte) 0xFF, (byte) 0xFE}));
+        read.headers().add(new RecordHeader("empty", null));
+        return read;
+    }
+
+    private static List<KafkaHeader> expectedHeaders() {
+        return List.of(
+                new KafkaHeader("trace", Blob.utf8("a")),
+                new KafkaHeader("trace", Blob.utf8("b")),
+                new KafkaHeader("binary", Blob.of(new byte[] {(byte) 0xFF, (byte) 0xFE})),
+                new KafkaHeader("empty", null));
+    }
+
+    @Test
+    void aReadRecordCarriesItsHeadersExactly() {
+        Message m = RecordCodec.message(SOURCE, nativeRecord(), 1024);
+
+        assertThat(m.extensions().get("kafka").raw("headers")).contains(expectedHeaders());
+    }
+
+    private static List<Header> written(ProducerRecord<byte[], byte[]> sent) {
+        List<Header> all = new ArrayList<>();
+        sent.headers().forEach(all::add);
+        return all;
+    }
+
+    @Test
+    void anUnchangedCopyWritesTheHeadersItWasReadWith() {
+        Message m = RecordCodec.message(SOURCE, nativeRecord(), 1024, 1);
+
+        ProducerRecord<byte[], byte[]> sent =
+                RecordCodec.record("replay", Optional.empty(), Optional.empty(), OutboundMessage.copyOf(m));
+
+        assertThat(written(sent))
+                .extracting(h -> h.key() + "=" + (h.value() == null ? "null" : Arrays.toString(h.value())))
+                .containsExactly(
+                        "trace=" + Arrays.toString("a".getBytes(StandardCharsets.UTF_8)),
+                        "trace=" + Arrays.toString("b".getBytes(StandardCharsets.UTF_8)),
+                        "binary=[-1, -2]",
+                        "empty=null");
+        assertThat(sent.key()).isEqualTo("k".getBytes(StandardCharsets.UTF_8));
+        assertThat(sent.timestamp()).isNull();
+    }
+
+    @Test
+    void aChangedCopyIsEncodedAfresh() {
+        Message m = RecordCodec.message(SOURCE, nativeRecord(), 1024, 1);
+
+        ProducerRecord<byte[], byte[]> sent = RecordCodec.record(
+                "replay",
+                Optional.empty(),
+                Optional.empty(),
+                OutboundMessage.copyOf(m).withProperties(Map.of("extra", PropertyValue.of("x"))));
+
+        assertThat(written(sent)).extracting(h -> h.key()).containsOnlyOnce("trace", "extra");
     }
 }

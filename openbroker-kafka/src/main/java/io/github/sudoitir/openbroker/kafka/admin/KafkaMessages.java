@@ -1,5 +1,6 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
@@ -12,6 +13,7 @@ import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Denominator;
+import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageField;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
@@ -30,12 +32,15 @@ import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.clients.producer.KafkaProducer;
@@ -49,16 +54,16 @@ import org.jspecify.annotations.Nullable;
 /**
  * Browsing, counting and sending by hand. A browse never joins a group; a count of a subscription is
  * its lag, an estimate; a send is one record, written and acknowledged by every in-sync replica.
- * Counting by a filter, and moving, copying or deleting a single message, are not offered: Kafka's log
- * is read in order and removed from its start, so each would need every record read or rewritten.
+ * Counting by a filter is not offered: it would need every record read. A record is copied, by its
+ * partition and offset, to another topic or partition; it is never moved or deleted, because a log
+ * cannot remove a record.
  */
 public final class KafkaMessages implements Messages, AutoCloseable {
 
-    /** Why Kafka offers no per-message action. */
+    /** Why Kafka offers neither moving nor deleting a record. */
     static final String LOG_IS_APPEND_ONLY =
-            "Kafka's log is append-only: a single record cannot be deleted, and moving or copying one means writing"
-                    + " it again at a new offset, which would lie about the log. Truncate from the start of the log"
-                    + " instead, or produce the record again yourself.";
+            "A Kafka log is append-only: a record cannot be removed from it, so it cannot be moved or deleted."
+                    + " Copy it to another topic instead, or truncate the log from its start.";
 
     private final KafkaCluster cluster;
     private final Handlers handlers;
@@ -151,7 +156,92 @@ public final class KafkaMessages implements Messages, AutoCloseable {
 
     @Override
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
-        throw KafkaErrors.refused(Status.UNIMPLEMENTED, ErrorReasons.NOT_SUPPORTED, LOG_IS_APPEND_ONLY);
+        if (!(action instanceof MessageAction.Copy copy)) {
+            throw KafkaErrors.refused(Status.UNIMPLEMENTED, ErrorReasons.NOT_SUPPORTED, LOG_IS_APPEND_ONLY);
+        }
+        Selection.ById byId = RecordCopier.byId(selection);
+        Place source = log(subscription);
+        Place target = log(copy.target());
+        Map<Integer, TreeSet<Long>> wanted =
+                RecordCopier.group(byId.refs(), subscription, source.topic(), source.partition());
+        Deadline deadline = Deadlines.current(cluster.options());
+        return Outcomes.of(
+                new BulkOutcome(0, List.of(), ""),
+                () -> handlers.callAs(
+                        "messages.copy",
+                        Plane.DATA,
+                        Optional.of(subscription),
+                        deadline,
+                        context -> copy(context, subscription, source, target, byId.refs(), wanted, deadline)));
+    }
+
+    /** A copy's source or target is a topic or a partition: where a log keeps its records. */
+    private Place log(ResourceId id) {
+        String kind = id.kind().value();
+        if (!kind.equals("kafka.topic") && !kind.equals("kafka.partition")) {
+            throw Attrs.invalid("Records are copied from and to a topic or a partition, not " + id.kind() + ".");
+        }
+        return place(id);
+    }
+
+    private BulkOutcome copy(
+            Context context,
+            ResourceId subscription,
+            Place source,
+            Place target,
+            Set<MessageRef> requested,
+            Map<Integer, TreeSet<Long>> wanted,
+            Deadline deadline) {
+        // A copy must not make the target: the broker would, with its defaults, for a name misspelled.
+        RecordCopier.requirePartition(target.topic(), target.partition(), Offsets.partitions(context, target.topic()));
+        List<RecordCopier.Pending> sent = new ArrayList<>();
+        List<MessageRef> gone = List.of();
+        String stopped = "";
+        try {
+            gone = RecordCopier.copy(context, subscription, source.topic(), wanted, deadline, message -> {
+                Future<RecordMetadata> written = write(target, message);
+                sent.add(new RecordCopier.Pending(message.ref(), () -> await(written, deadline)));
+            });
+        } catch (BrokerException e) {
+            // Records already handed to the producer may be written: report how far the copy got.
+            stopped = "The copy stopped: " + e.getMessage();
+        }
+        RecordCopier.Settled settled = RecordCopier.settle(sent);
+        List<MessageRef> acknowledged = settled.acknowledged();
+        List<MessageRef> notDone = new ArrayList<>(gone);
+        notDone.addAll(settled.notDone());
+        String failure = settled.failure();
+        boolean inDoubt = settled.inDoubt();
+        if (!stopped.isEmpty()) {
+            notDone = new ArrayList<>(RecordCopier.notAcknowledged(requested, acknowledged));
+        }
+        List<String> reasons = new ArrayList<>();
+        if (!stopped.isEmpty()) {
+            reasons.add(stopped);
+        }
+        if (!gone.isEmpty()) {
+            reasons.add("The offset holds no record: retention, compaction or a transaction marker removed it.");
+        }
+        if (!failure.isEmpty()) {
+            reasons.add("The broker refused the write: " + failure);
+        }
+        if (inDoubt) {
+            reasons.add("The broker did not answer in time for some writes: they may have been written, so check"
+                    + " the target before copying them again.");
+        }
+        return new BulkOutcome(acknowledged.size(), notDone, String.join(" ", reasons));
+    }
+
+    private Future<RecordMetadata> write(Place target, Message message) {
+        try {
+            return producer()
+                    .send(RecordCodec.record(
+                            target.topic(), target.partition(), Optional.empty(), OutboundMessage.copyOf(message)));
+        } catch (BrokerException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw KafkaErrors.of(e, KafkaCluster.CLUSTER);
+        }
     }
 
     // Send.
@@ -177,7 +267,7 @@ public final class KafkaMessages implements Messages, AutoCloseable {
         return handlers.callAs("messages.send", Plane.DATA, Optional.of(destination), deadline, context -> {
             // A send must not make the topic: the broker would, with its defaults, for a name misspelled.
             Offsets.partitions(context, place.topic());
-            RecordMetadata sent = produce(record, deadline);
+            RecordMetadata sent = await(producer().send(record), deadline);
             return new SendReceipt(
                     message.headers().id(),
                     Optional.of(new MessageRef(
@@ -189,16 +279,10 @@ public final class KafkaMessages implements Messages, AutoCloseable {
         });
     }
 
-    private RecordMetadata produce(ProducerRecord<byte[], byte[]> record, Deadline deadline) {
+    private RecordMetadata await(Future<RecordMetadata> acknowledgement, Deadline deadline) {
         try {
-            return producer()
-                    .send(record)
-                    .get(
-                            Math.max(
-                                    1,
-                                    deadline.remaining(cluster.options().clock())
-                                            .toMillis()),
-                            TimeUnit.MILLISECONDS);
+            return acknowledgement.get(
+                    Math.max(1, deadline.remaining(cluster.options().clock()).toMillis()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
             throw KafkaErrors.of(e.getCause() == null ? e : e.getCause(), KafkaCluster.CLUSTER);
         } catch (TimeoutException e) {

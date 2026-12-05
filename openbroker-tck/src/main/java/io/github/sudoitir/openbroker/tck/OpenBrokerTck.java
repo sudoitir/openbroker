@@ -23,6 +23,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Disposition;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
@@ -476,6 +477,51 @@ public abstract class OpenBrokerTck {
                     .hasValueSatisfying(b -> assertThat(b.asUtf8()).isEqualTo("tck-body"));
         } finally {
             delete(id);
+        }
+    }
+
+    @Test
+    void aCopyLeavesTheSourceAndReproducesTheMessage() {
+        assumeVerb(Verb.COPY_MESSAGES);
+        assumeTrue(env.copiesMessages(), "The system of this run cannot copy a message");
+        ResourceId source = createSubscription();
+        ResourceId target = createSubscription();
+        try {
+            OutboundMessage out = new OutboundMessage(
+                    MessageHeaders.empty(),
+                    Map.of("text", PropertyValue.of("hello"), "number", PropertyValue.of(42L)),
+                    MessageBody.of(new byte[] {0, (byte) 0xFF, 1, 2}),
+                    Map.of());
+            connection.messages().send(SendTarget.subscription(source), out);
+            BrowseRequest all = new BrowseRequest(Position.earliest(), 10, Optional.empty(), 1024);
+            Message original = connection
+                    .messages()
+                    .browse(source, Scope.whole(), all)
+                    .messages()
+                    .getFirst();
+
+            BulkOutcome copied = connection
+                    .messages()
+                    .bulk(
+                            source,
+                            Scope.whole(),
+                            new Selection.ById(Set.of(original.ref())),
+                            new MessageAction.Copy(target))
+                    .orThrow();
+
+            assertThat(copied.done()).isEqualTo(1);
+            assertThat(copied.notDone()).isEmpty();
+            assertThat(connection.messages().browse(source, Scope.whole(), all).messages())
+                    .hasSize(1);
+            BrowsePage landed = connection.messages().browse(target, Scope.whole(), all);
+            assertThat(landed.messages()).hasSize(1);
+            Message copy = landed.messages().getFirst();
+            assertThat(copy.body().bytes()).isEqualTo(original.body().bytes());
+            assertThat(copy.headers().key()).isEqualTo(original.headers().key());
+            assertThat(copy.properties()).containsAllEntriesOf(original.properties());
+        } finally {
+            delete(source);
+            delete(target);
         }
     }
 

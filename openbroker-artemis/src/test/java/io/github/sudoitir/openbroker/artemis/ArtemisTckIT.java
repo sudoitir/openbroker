@@ -39,8 +39,15 @@ import io.github.sudoitir.openbroker.operation.Operations;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
 import io.github.sudoitir.openbroker.tck.OpenBrokerTck;
 import io.github.sudoitir.openbroker.tck.TckEnvironment;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -112,6 +119,12 @@ class ArtemisTckIT extends OpenBrokerTck {
             }
 
             @Override
+            public boolean copiesMessages() {
+                // Older brokers (2.33) have no copyMessage on a queue; the management listing names what exists.
+                return brokerOffers("copyMessage");
+            }
+
+            @Override
             public KindId subscriptionKind() {
                 return ArtemisKinds.QUEUE;
             }
@@ -138,6 +151,28 @@ class ArtemisTckIT extends OpenBrokerTck {
                 return ArtemisFilters.DIALECT;
             }
         };
+    }
+
+    /** Whether any queue of the broker lists the management operation {@code name}. */
+    private static boolean brokerOffers(String name) {
+        try {
+            String auth = Base64.getEncoder().encodeToString((USER + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8));
+            HttpRequest request = HttpRequest.newBuilder(URI.create("http://" + BROKER.getHost() + ":"
+                            + BROKER.getMappedPort(8161) + "/console/jolokia/list/org.apache.activemq.artemis"))
+                    .header("Authorization", "Basic " + auth)
+                    .header("Origin", "http://" + BROKER.getHost())
+                    .GET()
+                    .build();
+            return HttpClient.newHttpClient()
+                    .send(request, HttpResponse.BodyHandlers.ofString())
+                    .body()
+                    .contains("\"" + name + "\"");
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
     }
 
     /** A node whose Core endpoint cannot be reached from here still takes a send, over management. */

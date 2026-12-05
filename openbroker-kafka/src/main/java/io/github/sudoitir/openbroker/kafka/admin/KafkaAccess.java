@@ -78,10 +78,7 @@ public final class KafkaAccess implements Access {
                         ? Assessment.available("Kafka sends no events; the watch lists the cluster every "
                                 + cluster.watchInterval() + " with the read permission this account holds.")
                         : Assessment.unknown(settled));
-        Assessment appendOnly = Assessment.unavailable(KafkaMessages.LOG_IS_APPEND_ONLY, Optional.empty());
-        out.put(Capability.MOVE_MESSAGES, appendOnly);
-        out.put(Capability.COPY_MESSAGES, appendOnly);
-        out.put(Capability.DELETE_MESSAGES, appendOnly);
+        out.putAll(messageVerbs(settled));
         if (read.status() == Assessment.Status.AVAILABLE) {
             try {
                 out.putAll(cluster.features().assessments());
@@ -98,6 +95,19 @@ public final class KafkaAccess implements Access {
         }
         out.put(SchemaCatalog.SCHEMA_REGISTRY, registry());
         return new AccessSnapshot(out, cluster.options().clock().instant());
+    }
+
+    /**
+     * What a log does with a record: a copy writes a new one, so it is tried, not refused; a move or a delete
+     * would remove one, which a log cannot, so both are unavailable.
+     */
+    static Map<Capability, Assessment> messageVerbs(String settled) {
+        Assessment appendOnly = Assessment.unavailable(KafkaMessages.LOG_IS_APPEND_ONLY, Optional.empty());
+        Map<Capability, Assessment> out = new LinkedHashMap<>();
+        out.put(Capability.MOVE_MESSAGES, appendOnly);
+        out.put(Capability.COPY_MESSAGES, Assessment.unknown(settled));
+        out.put(Capability.DELETE_MESSAGES, appendOnly);
+        return out;
     }
 
     /**

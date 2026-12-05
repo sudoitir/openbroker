@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
 import static io.github.sudoitir.openbroker.model.Verb.BROWSE;
+import static io.github.sudoitir.openbroker.model.Verb.COPY_MESSAGES;
 import static io.github.sudoitir.openbroker.model.Verb.CREATE;
 import static io.github.sudoitir.openbroker.model.Verb.DELETE;
 import static io.github.sudoitir.openbroker.model.Verb.ELECT_LEADER;
@@ -22,6 +23,7 @@ import io.github.sudoitir.openbroker.model.KindId;
 import io.github.sudoitir.openbroker.model.KindLabel;
 import io.github.sudoitir.openbroker.model.MetricKeys;
 import io.github.sudoitir.openbroker.model.ResourceClass;
+import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.model.Verb;
 import java.util.ArrayList;
 import java.util.List;
@@ -175,7 +177,7 @@ public final class KafkaKinds {
                 TOPIC,
                 KindLabel.of("Topic", "Topics"),
                 ResourceClass.DESTINATION,
-                Set.of(LIST, GET, CREATE, UPDATE, DELETE, TRUNCATE, BROWSE, SEND),
+                Set.of(LIST, GET, CREATE, UPDATE, DELETE, TRUNCATE, BROWSE, SEND, COPY_MESSAGES),
                 Optional.empty(),
                 List.of(
                         AttributeSpec.config(PARTITIONS, true, false),
@@ -205,7 +207,7 @@ public final class KafkaKinds {
                 PARTITION,
                 KindLabel.of("Partition", "Partitions"),
                 ResourceClass.PARTITION,
-                Set.of(LIST, GET, TRUNCATE, BROWSE, REASSIGN, ELECT_LEADER),
+                Set.of(LIST, GET, TRUNCATE, BROWSE, COPY_MESSAGES, REASSIGN, ELECT_LEADER),
                 Optional.of(TOPIC),
                 List.of(
                         AttributeSpec.status(LEADER),
@@ -238,6 +240,7 @@ public final class KafkaKinds {
                         AttributeSpec.status(GROUP_STATE),
                         AttributeSpec.status(GROUP_EPOCH),
                         AttributeSpec.status(MEMBERS),
+                        AttributeSpec.status(StandardAttributes.DEAD_LETTER.name()),
                         AttributeSpec.status(COORDINATOR),
                         AttributeSpec.status(ASSIGNOR),
                         AttributeSpec.status(READ_ONLY_REASON))));
