@@ -6,6 +6,7 @@ JDBC-style drivers for message brokers: one Java API, and one vocabulary, to ins
 [![CI](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml/badge.svg)](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Javadoc](https://javadoc.io/badge2/io.github.sudoitir/openbroker-api/javadoc.svg)](https://javadoc.io/doc/io.github.sudoitir/openbroker-api)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/sudoitir/openbroker)
 
 - **One API, drivers found by `ServiceLoader`.** You program against `openbroker-api`, which depends on JSpecify only; a driver on the class path plugs in like a JDBC driver, and a conformance kit (the TCK) proves each one against a real broker.
 - **Operations are previewed first.** A preview states the change, an estimate and an etag; `execute(…, Precondition.ifMatch(etag))` refuses if the resource changed in between.
