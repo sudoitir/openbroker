@@ -74,7 +74,7 @@
         <okio.version>3.18.2</okio.version>
         <!-- Avro 1.11.5 and Testcontainers disagree on these two; the newer of each still serves Avro. -->
         <commons-compress.version>1.28.0</commons-compress.version>
-        <jetbrains-annotations.version>17.0.0</jetbrains-annotations.version>
+        <jetbrains-annotations.version>26.1.0</jetbrains-annotations.version>
         <amqp.client.version>5.38.0</amqp.client.version>
         <jspecify.version>1.0.1</jspecify.version>
         <artemis.version>2.57.0</artemis.version>
