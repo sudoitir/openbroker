@@ -346,12 +346,12 @@ The driver SHALL preview creation of a topic as the topic that will exist: its n
 
 ### Requirement: Deleting a topic names who still reads it
 
-The driver SHALL preview deletion of a topic with an estimate of the records it holds (each partition's end offset minus its log start, summed) and the same estimate condition a lag uses, and SHALL name every group that still has offsets on that topic. The preview SHALL say that deleting the topic does not erase those groups' offsets, and that the groups will show the topic as deleted. An internal topic SHALL be refused with the reason that the cluster manages internal topics, and SHALL NOT be deleted. A request that the topic must be empty SHALL be refused when the estimate is above zero, naming the estimate. The preview SHALL be stamped with an etag over the topic's identity and partition count, and a delete whose etag no longer matches SHALL be refused and change nothing.
+The driver SHALL preview deletion of a topic with an estimate of the records it holds (each partition's end offset minus its log start, summed) and the same estimate condition a lag uses, and SHALL name every group that still has offsets on that topic. The preview SHALL say that deleting the topic also deletes those groups' committed offsets, which Kafka removes once the metadata update reaches the group coordinator, and that a group that reads a topic of this name again starts from its reset policy. An internal topic SHALL be refused with the reason that the cluster manages internal topics, and SHALL NOT be deleted. A request that the topic must be empty SHALL be refused when the estimate is above zero, naming the estimate. The preview SHALL be stamped with an etag over the topic's identity and partition count, and a delete whose etag no longer matches SHALL be refused and change nothing.
 
 #### Scenario: Groups still have offsets
 
 - **WHEN** a caller previews deletion of a topic that two groups still have offsets on
-- **THEN** the preview names both groups, gives the record estimate as an estimate, and says those groups will show the topic as deleted
+- **THEN** the preview names both groups, gives the record estimate as an estimate, and says that deleting the topic also deletes those groups' offsets
 
 #### Scenario: An internal topic
 
