@@ -46,3 +46,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0042](0042-sonar-reports-defects-not-style.md) Sonar reports defects, not style
 - [0043](0043-encode-writes-against-a-registered-schema-and-never-registers.md) Encode writes against a registered schema and never registers
 - [0044](0044-a-log-copies-records-exactly-and-never-moves-or-deletes-them.md) A log copies records exactly and never moves or deletes them
+- [0045](0045-a-topic-delete-removes-its-groups-offsets.md) A topic delete removes its groups' offsets
