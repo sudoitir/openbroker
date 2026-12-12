@@ -63,10 +63,10 @@
         <openbroker.api.strictZero>true</openbroker.api.strictZero>
 
         <kafka.version>4.4.0</kafka.version>
-        <!-- Decoding a record that carries a schema id. Apicurio 3.0.8's protobuf utilities are built against protobuf 3.25.x and pull kotlin-stdlib at 1.9.21/2.0.0/2.0.20/2.1.0 through wire-schema and okio-jvm at 3.9.0 and 3.10.2. One version of each, the ones that utility is built against. -->
+        <!-- Decoding a record that carries a schema id. Apicurio 3.3.x's protobuf utilities are built against protobuf 4.x (they need com.google.protobuf.GeneratedFile) and pull kotlin-stdlib at 1.9.21/2.0.0/2.0.20/2.1.0 through wire-schema and okio-jvm at 3.9.0 and 3.10.2. One version of each, the ones that utility is built against. -->
         <avro.version>1.12.2</avro.version>
         <protobuf.version>4.36.2</protobuf.version>
-        <!-- Kept at 3.0.8: 3.3.x needs protobuf 4.x (com.google.protobuf.GeneratedFile), and a newer version breaks the schema encode tests on the protobuf 3.25 pin. -->
+        <!-- Move this together with protobuf.version: Apicurio 3.3.x needs protobuf 4.x. -->
         <apicurio-protobuf.version>3.3.6</apicurio-protobuf.version>
         <!-- Checking a record against a registered JSON Schema before it is framed. 3.x is the line built on Jackson 3. -->
         <json-schema-validator.version>3.0.9</json-schema-validator.version>
