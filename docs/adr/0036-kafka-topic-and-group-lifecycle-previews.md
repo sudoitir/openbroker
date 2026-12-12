@@ -1,6 +1,6 @@
 # ADR-0036: Kafka topic and group lifecycle is previewed before it is applied
 
-- **Status**: accepted
+- **Status**: accepted; its clause that a topic delete does not erase the groups' offsets is superseded by [ADR-0045](0045-a-topic-delete-removes-its-groups-offsets.md)
 - **Date**: 2026-11-12
 - **Deciders**: Mahdi Amirabdollahi
 

@@ -127,10 +127,10 @@ public final class KafkaKinds {
     public static final String NOTE = "kafka.note";
 
     /**
-     * A group that still has offsets on a topic a delete would remove, followed by the group's name. The offsets
-     * themselves are not erased.
+     * A group that has committed offsets on a topic a delete would remove, followed by the group's name. Kafka deletes
+     * those offsets with the topic, once the metadata update reaches the group coordinator.
      */
-    public static final String OFFSETS_KEPT = "kafka.offsets_kept.";
+    public static final String OFFSETS_DELETED = "kafka.offsets_deleted.";
 
     public static final String COORDINATOR = "kafka.coordinator";
     public static final String ASSIGNOR = "kafka.assignor";
