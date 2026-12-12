@@ -308,8 +308,8 @@ final class RecordEncoder {
             if (value == null) {
                 continue;
             }
-            Descriptors.OneofDescriptor oneof = field.getContainingOneof();
-            if (oneof != null && !oneof.isSynthetic()) {
+            Descriptors.OneofDescriptor oneof = field.getRealContainingOneof();
+            if (oneof != null) {
                 String other = chosen.put(oneof, at);
                 if (other != null) {
                     throw new IllegalArgumentException(
