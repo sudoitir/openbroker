@@ -20,6 +20,7 @@ import io.github.sudoitir.openbroker.operation.Operation;
 import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.Preview;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -180,12 +181,18 @@ class KafkaTopicLifecycleIT {
 
         assertThat(groups(preview)).contains(billing, search);
         assertThat(preview.estimate().count()).isInstanceOf(Count.Estimate.class);
-        assertThat(note(preview)).contains("does not erase").contains("overcount");
+        assertThat(note(preview)).contains("also deletes those groups").contains("overcount");
         connection
                 .operations()
                 .execute(id, Operation.delete(), Scope.whole(), Precondition.ifMatch(preview.etag()))
                 .orThrow();
         assertAbsent(name);
+        // The group coordinator drops the offsets once the metadata update reaches it; Kafka.eventually waits 10 s.
+        Set<TopicPartition> held = committedPartitions(billing, name);
+        for (int attempt = 0; attempt < 3 && !held.isEmpty(); attempt++) {
+            held = Kafka.eventually(() -> committedPartitions(billing, name), Set::isEmpty);
+        }
+        assertThat(held).isEmpty();
     }
 
     @Test
@@ -504,6 +511,20 @@ class KafkaTopicLifecycleIT {
                 .isTrue();
     }
 
+    /** The partitions of a topic a group still has committed offsets on, or one of them when the read fails. */
+    private static Set<TopicPartition> committedPartitions(String group, String topic) {
+        try {
+            Set<TopicPartition> held = new HashSet<>(admin.listConsumerGroupOffsets(group)
+                    .partitionsToOffsetAndMetadata()
+                    .get()
+                    .keySet());
+            held.removeIf(partition -> !partition.topic().equals(topic));
+            return held;
+        } catch (Exception _) {
+            return Set.of(new TopicPartition(topic, 0));
+        }
+    }
+
     private static boolean causedByUnknownPartition(Throwable error) {
         for (Throwable current = error; current != null; current = current.getCause()) {
             if (current instanceof UnknownTopicOrPartitionException) {
@@ -577,8 +598,8 @@ class KafkaTopicLifecycleIT {
     private static List<String> groups(Preview preview) {
         return preview.diff().stream()
                 .map(AttributeChange::key)
-                .filter(key -> key.startsWith(KafkaKinds.OFFSETS_KEPT))
-                .map(key -> key.substring(KafkaKinds.OFFSETS_KEPT.length()))
+                .filter(key -> key.startsWith(KafkaKinds.OFFSETS_DELETED))
+                .map(key -> key.substring(KafkaKinds.OFFSETS_DELETED.length()))
                 .toList();
     }
 }

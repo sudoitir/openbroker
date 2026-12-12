@@ -264,7 +264,7 @@ final class Topics implements Handler {
     private static final String CREATE_NOTE = "The cluster accepted this topic. Nothing has been created.";
 
     private static final String DELETE_NOTE =
-            "Deleting this topic does not erase those groups' offsets. The groups will show the topic as deleted. "
+            "Deleting this topic also deletes those groups' committed offsets; a group that reads a topic of this name again starts from its reset policy. "
                     + Subscriptions.ESTIMATE_REASON;
 
     private static final String INCREASE_NOTE =
@@ -332,7 +332,9 @@ final class Topics implements Handler {
                         KafkaKinds.REPLICATION_FACTOR, Optional.of(replicationFactor(topic)), Optional.empty()));
                 groupsHolding(context, id.name())
                         .forEach(group -> diff.add(new AttributeChange(
-                                KafkaKinds.OFFSETS_KEPT + group, Optional.empty(), Optional.of("offsets remain"))));
+                                KafkaKinds.OFFSETS_DELETED + group,
+                                Optional.empty(),
+                                Optional.of("offsets deleted with the topic"))));
                 diff.add(new AttributeChange(KafkaKinds.NOTE, Optional.empty(), Optional.of(DELETE_NOTE)));
                 return new Preview(
                         diff,
