@@ -36,6 +36,12 @@ public final class LinkErrors {
                 Status.UNAVAILABLE, ErrorInfo.of(ErrorReasons.UNREACHABLE), Dispatch.NOT_SENT, node, message, cause);
     }
 
+    /** The link was lost while a call was in flight: the broker may or may not have acted. */
+    public static BrokerException inDoubt(NodeId node, String message, @Nullable Throwable cause) {
+        return new BrokerException(
+                Status.UNAVAILABLE, ErrorInfo.of(ErrorReasons.UNREACHABLE), Dispatch.IN_DOUBT, node, message, cause);
+    }
+
     public static BrokerException closed(NodeId node, String what) {
         return new BrokerException(
                 Status.FAILED_PRECONDITION,
