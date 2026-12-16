@@ -43,6 +43,13 @@ public final class MetricKeys {
     public static final AttributeKey<MetricValue> NODE_MEMORY_USED = key("openbroker.node.memory.used");
     /** The memory a node may hold before it slows, pages or blocks publishers. Gauge, {@code By}. */
     public static final AttributeKey<MetricValue> NODE_MEMORY_LIMIT = key("openbroker.node.memory.limit");
+    /**
+     * Bytes a node's message store holds against the quota at which it blocks or refuses persistent publishers, as
+     * opposed to how full the disk under it is. Gauge, {@code By}.
+     */
+    public static final AttributeKey<MetricValue> NODE_STORE_USED = key("openbroker.node.store.used");
+    /** The quota a node's message store may hold before it blocks or refuses persistent publishers. Gauge, {@code By}. */
+    public static final AttributeKey<MetricValue> NODE_STORE_LIMIT = key("openbroker.node.store.limit");
     /** Disk space a node's data directory has free. Gauge, {@code By}. */
     public static final AttributeKey<MetricValue> NODE_DISK_FREE = key("openbroker.node.disk.free");
     /** The free disk space below which a node slows publishers. Gauge, {@code By}. */
