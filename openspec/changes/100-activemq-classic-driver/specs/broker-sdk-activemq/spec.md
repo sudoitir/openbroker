@@ -81,8 +81,7 @@ failover transport, and SHALL fail `FAILED_PRECONDITION` when two nodes serve at
 ### Requirement: Browse reads a bounded window
 The driver SHALL browse a queue through an OpenWire queue browser from its head until the broker ends the browse,
 and SHALL NOT consume. When the broker ended the browse before the queue's end, the page SHALL carry a
-`BrowseBound` with the reason and the remedy. The total of all messages SHALL be exact; the total of matching
-messages SHALL be exact only when the window covered the queue, and `Count.Unavailable` with the reason otherwise.
+`BrowseBound` with the reason and the remedy.
 
 #### Scenario: A queue deeper than the window
 - **WHEN** a queue holds more messages than the broker's browse window
@@ -94,8 +93,19 @@ messages SHALL be exact only when the window covered the queue, and `Count.Unava
 - **THEN** the matching total is `Count.Unavailable` with a reason that names the window
 
 #### Scenario: A small queue has no bound
-- **WHEN** a queue holds fewer messages than the window
+- **WHEN** a queue holds fewer messages than the window and management can read its size
 - **THEN** the page holds every message and carries no bound
+
+### Requirement: Browse totals say what management can tell
+When management can read a queue's size, the total of all messages SHALL be exact, and the total of matching
+messages SHALL be exact only when the browse window covered the queue. When it cannot, both totals SHALL be
+`Count.Unavailable` with the reason, and a page that the broker ended SHALL carry a `BrowseBound` saying that the
+window could not be checked against the queue.
+
+#### Scenario: Browse with management down
+- **WHEN** a queue is browsed while management cannot read its size
+- **THEN** the page holds the messages the broker returned, its totals are `Count.Unavailable` with the reason, and
+  its bound says the window could not be checked
 
 ### Requirement: Message actions report each message
 Moving, copying, deleting and retrying messages by id SHALL report every message that was not acted on. Retrying on

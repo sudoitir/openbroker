@@ -56,7 +56,8 @@ public final class ActiveMqRemedies {
 
     /**
      * The Jolokia agent's write and exec allow-list. On 6.x it refuses every operation the driver changes the broker
-     * with; Jolokia matches the operation as sent, with or without its signature, so both spellings are listed.
+     * with. Jolokia matches the operation as the client sent it; the driver sends each with its signature, which is the
+     * spelling listed.
      */
     public static final Remedy JOLOKIA_OPERATIONS = new Remedy(
             "Allow the management operations the driver uses in the <allow> section of conf/jolokia-access.xml.",

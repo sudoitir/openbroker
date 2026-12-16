@@ -33,6 +33,10 @@ that ended because the subscription ended, or because the request's page size wa
 - **WHEN** an application imports the BOM and adds the starter and a driver without versions
 - **THEN** all three resolve to the same SDK release
 
+#### Scenario: The optional modules are released with the SDK
+- **WHEN** the SDK is released
+- **THEN** `openbroker-opentelemetry`, `openbroker-spring-boot-autoconfigure` and `openbroker-spring-boot-starter` are released at the same version and listed in the BOM, and `openbroker-benchmarks` is not published
+
 #### Scenario: A tag pushed by hand
 - **WHEN** someone pushes a `vX.Y.Z` tag without running the release workflow
 - **THEN** nothing is published
