@@ -1,6 +1,6 @@
 # ADR-0009: A maintainer runs each release
 
-- **Status**: accepted; amends [ADR-0008](0008-semver-0x-with-japicmp-and-incubating-types.md)
+- **Status**: superseded by [ADR-0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md)
 - **Date**: 2026-10-20
 - **Deciders**: Mahdi Amirabdollahi
 

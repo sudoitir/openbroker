@@ -254,10 +254,10 @@ The TCK SHALL test every capability a driver declares against a real broker the 
 - **THEN** the TCK fails
 
 ### Requirement: The SDK is versioned and released on its own
-- The SDK SHALL follow Semantic Versioning, `0.x` until the first stable release, and SHALL be released to Maven Central from a version tag.
+- The SDK SHALL follow Semantic Versioning, `0.x` until the first stable release, and SHALL be released to Maven Central by a run of the release workflow, never by a pushed tag.
 - A binary or source break in the API, outside types marked incubating, SHALL require a new minor version while in `0.x`.
 - A consumer's release SHALL never depend on an unreleased SDK version.
-- Optional modules (`openbroker-opentelemetry`, `openbroker-spring-boot-autoconfigure`, `openbroker-spring-boot-starter`) SHALL be versioned and released with the SDK and listed in the BOM; the benchmark module SHALL NOT be published.
+- Optional modules (telemetry, Spring Boot) SHALL be versioned and released with the SDK and listed in the BOM; the benchmark module SHALL NOT be published.
 
 #### Scenario: A breaking change in the API
 - **WHEN** a pull request removes a public method of `openbroker-api` without raising the minor version
@@ -270,6 +270,14 @@ The TCK SHALL test every capability a driver declares against a real broker the 
 #### Scenario: The starter is aligned
 - **WHEN** an application imports the BOM and adds the starter and a driver without versions
 - **THEN** all three resolve to the same SDK release
+
+#### Scenario: The optional modules are released with the SDK
+- **WHEN** the SDK is released
+- **THEN** `openbroker-opentelemetry`, `openbroker-spring-boot-autoconfigure` and `openbroker-spring-boot-starter` are released at the same version and listed in the BOM, and `openbroker-benchmarks` is not published
+
+#### Scenario: A tag pushed by hand
+- **WHEN** someone pushes a `vX.Y.Z` tag without running the release workflow
+- **THEN** nothing is published
 
 ### Requirement: Credentials take the forms systems use
 Credentials SHALL be one of a closed set: a username and password, a bearer token with its expiry, or none (as with mutual TLS). A credential source SHALL be asked for the current credentials on every (re)connect. A driver SHALL refuse a form it cannot use with `INVALID_ARGUMENT`, naming the forms it accepts, and never reveal the secret. A credential source that fails with anything other than a `BrokerException` SHALL reach the driver as `UNAVAILABLE`, not sent, naming the plane and never the failure's text, so the driver backs off and asks again instead of losing the thread that asked.
@@ -385,3 +393,16 @@ The TCK SHALL check that a copy by id leaves the source and reproduces the messa
 #### Scenario: A kind that copies
 - **WHEN** the TCK runs against a kind that declares `COPY_MESSAGES`
 - **THEN** a message copied by id is still on the source and is on the target with the same body, key and properties
+
+### Requirement: A browse page says when the system bounded it
+A `BrowsePage` SHALL carry an optional `BrowseBound`, present when the system ended the page before the
+subscription's end for a limit of its own, with the reason and, when the system can be changed, a remedy. A page
+that ended because the subscription ended, or because the request's page size was reached, SHALL carry no bound.
+
+#### Scenario: A browse window ends before the queue
+- **WHEN** a system stops a browse at its own window while more messages remain
+- **THEN** the page's `bound()` holds the reason and the remedy that widens the window
+
+#### Scenario: A page that the request ended
+- **WHEN** a page ends because it holds the number of messages the request asked for
+- **THEN** its `bound()` is empty

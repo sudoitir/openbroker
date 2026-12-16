@@ -1,8 +1,8 @@
 name: Release
 
-# A maintainer releases by hand: Actions → Release → Run workflow on main, with the version (X.Y.Z), or
-# `gh workflow run release.yml -f version=X.Y.Z`. Maven Central limits how much a namespace publishes,
-# so nothing publishes on its own (ADR-0009). The run publishes every module at that version, then tags
+# A release is a run of this workflow, started on main with the version (X.Y.Z) by whoever holds the rights
+# to run it: Actions → Release → Run workflow, or `gh workflow run release.yml -f version=X.Y.Z`. Maven
+# Central limits how much a namespace publishes, so nothing publishes on its own (ADR-0048). The run publishes every module at that version, then tags
 # the commit vX.Y.Z and creates the GitHub release. The pom stays a SNAPSHOT in git; the version is set
 # in this working tree only.
 on:

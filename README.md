@@ -1,6 +1,6 @@
 # OpenBroker
 
-JDBC-style drivers for message brokers: one Java API, and one vocabulary, to inspect, operate and move messages on Apache Kafka, RabbitMQ and Apache ActiveMQ Artemis.
+JDBC-style drivers for message brokers: one Java API, and one vocabulary, to inspect, operate and move messages on Apache Kafka, RabbitMQ, Apache ActiveMQ Artemis and Apache ActiveMQ Classic.
 
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.sudoitir/openbroker-api)](https://central.sonatype.com/artifact/io.github.sudoitir/openbroker-api)
 [![CI](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml/badge.svg)](https://github.com/sudoitir/openbroker/actions/workflows/ci.yml)
@@ -19,6 +19,7 @@ JDBC-style drivers for message brokers: one Java API, and one vocabulary, to ins
 | Apache Kafka | `openbroker-kafka` | 2.8 and later | 3.0, 3.9, 4.0 and 4.4 (2.8 is covered by an integration test in CI, not by the TCK) |
 | RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13 and 4.4 |
 | Apache ActiveMQ Artemis | `openbroker-artemis` | 2.33 and later | 2.33 and 2.57 |
+| Apache ActiveMQ Classic | `openbroker-activemq` | 5.18 and later | 5.18 and 6.4 |
 
 Status: pre-1.0 (`0.x`). The API may change between minor versions until 1.0.
 
@@ -133,6 +134,7 @@ These are the requests the driver tests build against real clusters
 | `openbroker-artemis` | The Apache ActiveMQ Artemis driver: management over Jolokia, messages and notifications over Core. |
 | `openbroker-kafka` | The Apache Kafka driver (2.8 and later): management over Admin, messages over the producer, consumer and share consumer. |
 | `openbroker-rabbitmq` | The RabbitMQ driver (3.13 and later): management over the management HTTP API, messages over AMQP 0-9-1. |
+| `openbroker-activemq` | The Apache ActiveMQ Classic driver (5.18 and later): management over Jolokia, messages over OpenWire. |
 | `openbroker-opentelemetry` | Optional: maps the messaging observer to OpenTelemetry spans, metrics and W3C trace context. |
 | `openbroker-spring-boot-starter` | Optional: everything a Spring Boot 4 application needs; add the drivers it uses. |
 | `openbroker-spring-boot-autoconfigure` | Optional: the auto-configuration behind the starter. |
@@ -293,6 +295,41 @@ event-exchange queue lives in).
 - **Messaging.** Receivers consume with manual acknowledgements and `basic.qos`; settlement is by acknowledgement,
   with no transacted batch. The client's own recovery is off: links are reopened by the SDK's supervisor, and a
   settlement after a channel was lost fails `DELIVERY_STALE`.
+
+## ActiveMQ Classic
+
+`openbroker-activemq` supports Apache ActiveMQ Classic 5.18 and later. It manages a broker through the Jolokia agent
+in its web console and moves messages over OpenWire with `activemq-client` 6.x, which talks to 5.18 and 6.x brokers
+alike.
+
+Each node is declared with an `openwire` data endpoint (`tcp://host:port` or `ssl://host:port`, with no transport
+options) and, optionally, a `jolokia` management endpoint (`http://host:8161/api/jolokia`). The declared nodes are
+one shared-store group: one broker holds the store's lock and serves, and the others wait. The option is
+`activemq.watch_interval` (how often the polling watch reads the broker).
+
+- **Management is optional.** Recent brokers ship the console bound to the loopback address, limited to the
+  `admins` group, checking the `Origin` header and refusing management writes. Each of these, and a missing
+  endpoint, is reported as an unavailable capability with the remedy for its cause (`ActiveMqRemedies`); sending,
+  receiving and browsing still work over OpenWire.
+- **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
+  copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
+  producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
+- **Failover is the driver's.** The driver dials the node that served last, then the others, and names the serving
+  node on every link event; the client's `failover:` transport is not used, and two nodes serving at once are
+  refused (ADR-0046).
+- **Browse reads a window.** The broker browses from the head up to its `maxBrowsePageSize`. A page that ended
+  there says so in `BrowsePage.bound()`, with the configuration that widens it (ADR-0047). The total of all
+  messages is exact; a filtered total is exact only when the window covered the queue.
+- **Message actions report each message.** Actions by id list every message not done; actions by filter use the
+  broker's matching operations; retry runs only on a dead-letter queue.
+- **Honest declarations.** No deduplication, so a resend after recovery can duplicate. Retries are managed in the
+  client, since the broker counts none itself. A send to a topic with no subscriber succeeds. Scheduled delivery,
+  receiving from topics and durable subscriptions, and XPath selectors are `UNIMPLEMENTED`.
+- **Security.** TLS hostname verification stays on unless the TLS material turns it off; there is no trust-all
+  path. Object message bodies are returned as bytes and never deserialized, and an object send is refused.
+  Composite and option-carrying destination names are refused.
+- **Events** come from polling the queue, topic and consumer listings, which also reports consumers attaching and
+  detaching. Advisory topics are not read.
 
 ## Spring Boot
 

@@ -16,6 +16,7 @@ Apache-2.0, public.
 | `openbroker-artemis` | The Apache ActiveMQ Artemis driver (Jolokia + Core) | api, support, Artemis client, Jackson 3 |
 | `openbroker-kafka` | The Apache Kafka driver (Admin, producer, consumer, share consumer) | api, support, Kafka clients |
 | `openbroker-rabbitmq` | The RabbitMQ driver (management HTTP API + AMQP 0-9-1) | api, support, amqp-client, Jackson 3 |
+| `openbroker-activemq` | The Apache ActiveMQ Classic driver (Jolokia + OpenWire) | api, support, activemq-client, Jackson 3 |
 | `openbroker-opentelemetry` | Traces and metrics for messaging through OpenTelemetry | api, OpenTelemetry API |
 | `openbroker-spring-boot-autoconfigure` | Spring Boot 4 auto-configuration: connections, health, metrics, tracing, lifecycle | api; Spring Boot, the drivers and telemetry optional |
 | `openbroker-spring-boot-starter` | Pom of the autoconfigure module and `openbroker-support`; applications add the drivers | autoconfigure, support |
@@ -46,8 +47,9 @@ Apache-2.0, public.
 - OpenSpec for every change (`openspec/`); ADRs in `docs/adr/` (Nygard, `000-template.md`).
 - Library facts through `npx ctx7@latest`, never memory.
 - SemVer. `0.x`: a breaking API change raises the minor version; japicmp checks it against
-  `openbroker.previous.version`. `@Incubating` types are exempt. A maintainer releases by running the
-  `Release` workflow with the version; it publishes to Maven Central and tags `vX.Y.Z` (ADR-0009).
+  `openbroker.previous.version`. `@Incubating` types are exempt. A release is a run of the `Release`
+  workflow with the version, started by whoever holds the rights to run it; it publishes to Maven Central
+  and tags `vX.Y.Z`, and a tag never causes a release (ADR-0048).
 - Commits: `.claude/rules/05-commits.md`.
 
 ## Commands

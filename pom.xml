@@ -7,7 +7,7 @@
     <groupId>io.github.sudoitir</groupId>
     <artifactId>openbroker-parent</artifactId>
     <!-- Stays a SNAPSHOT in git; the release workflow sets the tag's version in its working tree. -->
-    <version>0.9.0-SNAPSHOT</version>
+    <version>0.18.0-SNAPSHOT</version>
     <packaging>pom</packaging>
 
     <name>OpenBroker</name>
@@ -42,6 +42,7 @@
         <module>openbroker-artemis</module>
         <module>openbroker-kafka</module>
         <module>openbroker-rabbitmq</module>
+        <module>openbroker-activemq</module>
         <module>openbroker-opentelemetry</module>
         <module>openbroker-spring-boot-autoconfigure</module>
         <module>openbroker-spring-boot-starter</module>
@@ -56,7 +57,7 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
 
         <!-- The last version on Central; japicmp compares against it. Raise it after each release. -->
-        <openbroker.previous.version>0.8.0</openbroker.previous.version>
+        <openbroker.previous.version>0.17.0</openbroker.previous.version>
         <!-- While 0.x a breaking change raises the minor version (ADR-0008), which japicmp cannot
              express: it holds 0.x to full SemVer or not at all. CI sets this to false when the minor
              version is above the previous release's, so that bump declares the break. -->
@@ -76,6 +77,8 @@
         <commons-compress.version>1.28.0</commons-compress.version>
         <jetbrains-annotations.version>26.1.0</jetbrains-annotations.version>
         <amqp.client.version>5.38.0</amqp.client.version>
+        <!-- The ActiveMQ Classic client (jakarta.jms). OpenWire negotiates down, so 6.x serves 5.18 brokers too. -->
+        <activemq.version>6.4.0</activemq.version>
         <jspecify.version>1.0.1</jspecify.version>
         <artemis.version>2.57.0</artemis.version>
         <!-- The Artemis client's own tree asks for two slf4j versions; this one is Artemis's. -->
@@ -116,7 +119,7 @@
         <sonar.projectKey>sudoitir_openbroker</sonar.projectKey>
         <sonar.host.url>https://sonarcloud.io</sonar.host.url>
         <!-- The Artemis, Kafka and RabbitMQ drivers' aggregates, and the Spring module's, one for each broker its integration tests ran against. -->
-        <sonar.coverage.jacoco.xmlReportPaths>${maven.multiModuleProjectDirectory}/openbroker-artemis/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-coverage/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-rabbitmq/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate-artemis/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate-kafka/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
+        <sonar.coverage.jacoco.xmlReportPaths>${maven.multiModuleProjectDirectory}/openbroker-artemis/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-coverage/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-rabbitmq/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-activemq/target/site/jacoco-aggregate/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate-artemis/jacoco.xml,${maven.multiModuleProjectDirectory}/openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate-kafka/jacoco.xml</sonar.coverage.jacoco.xmlReportPaths>
 
         <!--
             The TCK is a library of assertions that ships in src/main for drivers' tests to extend, so
@@ -224,6 +227,11 @@
             </dependency>
             <dependency>
                 <groupId>io.github.sudoitir</groupId>
+                <artifactId>openbroker-activemq</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>io.github.sudoitir</groupId>
                 <artifactId>openbroker-opentelemetry</artifactId>
                 <version>${project.version}</version>
             </dependency>
@@ -315,6 +323,11 @@
                 <groupId>com.rabbitmq</groupId>
                 <artifactId>amqp-client</artifactId>
                 <version>${amqp.client.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.apache.activemq</groupId>
+                <artifactId>activemq-client</artifactId>
+                <version>${activemq.version}</version>
             </dependency>
             <dependency>
                 <groupId>io.opentelemetry</groupId>
@@ -544,6 +557,8 @@
                                     <exclude>@io.github.sudoitir.openbroker.Incubating</exclude>
                                     <!-- A driver's implementation, not exported: free to change. -->
                                     <exclude>io.github.sudoitir.openbroker.artemis.internal</exclude>
+                                    <exclude>io.github.sudoitir.openbroker.activemq.internal</exclude>
+                                    <exclude>io.github.sudoitir.openbroker.activemq.internal.*</exclude>
                                 </excludes>
                                 <breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
                                 <breakBuildBasedOnSemanticVersioningForMajorVersionZero>${openbroker.api.strictZero}</breakBuildBasedOnSemanticVersioningForMajorVersionZero>

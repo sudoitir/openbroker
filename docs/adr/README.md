@@ -10,7 +10,7 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0006](0006-one-message-model-for-every-system.md) One message model for every system
 - [0007](0007-standard-metric-keys.md) Standard metric keys
 - [0008](0008-semver-0x-with-japicmp-and-incubating-types.md) SemVer `0.x`, checked by japicmp, with incubating types (amended by 0009)
-- [0009](0009-a-maintainer-runs-each-release.md) A maintainer runs each release
+- [0009](0009-a-maintainer-runs-each-release.md) A maintainer runs each release (superseded by 0048)
 - [0010](0010-the-transport-leaves-incubation-with-declared-guarantees.md) The transport leaves incubation with declared guarantees
 - [0011](0011-drivers-own-recovery-and-failover.md) Drivers own recovery and failover
 - [0012](0012-sending-is-bounded-and-backpressure-is-a-value.md) Sending is bounded and backpressure is a value
@@ -47,3 +47,6 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0043](0043-encode-writes-against-a-registered-schema-and-never-registers.md) Encode writes against a registered schema and never registers
 - [0044](0044-a-log-copies-records-exactly-and-never-moves-or-deletes-them.md) A log copies records exactly and never moves or deletes them
 - [0045](0045-a-topic-delete-removes-its-groups-offsets.md) A topic delete removes its groups' offsets
+- [0046](0046-the-activemq-classic-mapping-jolokia-openwire-and-a-declared-shared-store-group.md) The ActiveMQ Classic mapping: Jolokia, OpenWire and a declared shared-store group
+- [0047](0047-a-browse-page-says-when-the-system-bounded-it.md) A browse page says when the system bounded it
+- [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009)
