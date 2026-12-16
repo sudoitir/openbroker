@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.activemq;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import java.util.Arrays;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 
@@ -26,9 +27,9 @@ public record JolokiaRequest(
         return new JolokiaRequest("read", mbean, null, null, null);
     }
 
-    /** Invoke an operation; {@code operation} includes its signature. */
+    /** Invoke an operation; {@code operation} includes its signature. An argument may be null. */
     public static JolokiaRequest exec(String mbean, String operation, Object... arguments) {
-        return new JolokiaRequest("exec", mbean, null, operation, List.of(arguments));
+        return new JolokiaRequest("exec", mbean, null, operation, Arrays.asList(arguments));
     }
 
     public static JolokiaRequest search(String pattern) {

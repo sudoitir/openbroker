@@ -10,7 +10,6 @@ import io.github.sudoitir.openbroker.activemq.ActiveMqManagement;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.MessagingPlane;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
-import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
 import io.github.sudoitir.openbroker.messaging.Messages;
 import io.github.sudoitir.openbroker.messaging.Transport;
 import io.github.sudoitir.openbroker.model.NodeDescription;
@@ -30,6 +29,8 @@ public final class ActiveMqConnection implements ClusterConnection {
     private final BrokerSystem system;
     private final Cluster cluster;
     private final ActiveMqNodes nodes;
+    private final ActiveMqResources resources;
+    private final ActiveMqOperations operations;
     private final MessagingPlane messaging;
     private final ActiveMqAccess access;
 
@@ -38,6 +39,8 @@ public final class ActiveMqConnection implements ClusterConnection {
         this.system = system;
         this.cluster = new Cluster(context);
         this.nodes = new ActiveMqNodes(cluster);
+        this.resources = new ActiveMqResources(cluster);
+        this.operations = new ActiveMqOperations(cluster);
         this.messaging = messaging.apply(new ActiveMqAdmin(cluster));
         this.access = new ActiveMqAccess(cluster, this.messaging);
     }
@@ -60,12 +63,12 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public Resources resources() {
-        throw Unimplemented.notYet("list resources");
+        return resources;
     }
 
     @Override
     public Operations operations() {
-        throw Unimplemented.notYet("run operations");
+        return operations;
     }
 
     @Override

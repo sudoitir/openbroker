@@ -1,17 +1,44 @@
 package io.github.sudoitir.openbroker.activemq.internal.admin;
 
+import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.Dispatch;
+import io.github.sudoitir.openbroker.ErrorInfo;
+import io.github.sudoitir.openbroker.ErrorReasons;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
+import io.github.sudoitir.openbroker.activemq.JolokiaRequest;
+import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
+import io.github.sudoitir.openbroker.activemq.internal.Names;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
+import io.github.sudoitir.openbroker.activemq.internal.Refusals;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
+import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaClient;
+import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
+import io.github.sudoitir.openbroker.activemq.internal.jolokia.NodeJolokia;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.support.Deadlines;
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
+import tools.jackson.databind.JsonNode;
 
-/** What messaging asks of management, answered by the live broker's Jolokia agent. */
+/**
+ * What messaging asks of management, answered by the live broker's Jolokia agent. Every method fails with a
+ * {@code BrokerException} when management cannot answer; the failure names the remedy.
+ */
 final class ActiveMqAdmin implements QueueAdmin {
+
+    /** Operations in one POST. */
+    static final int PER_POST = JolokiaClient.OPERATIONS_PER_PERMIT;
+
+    private static final String GONE = "The broker no longer holds the message, or refused the action on it.";
 
     private final Cluster cluster;
 
@@ -26,21 +53,155 @@ final class ActiveMqAdmin implements QueueAdmin {
 
     @Override
     public long queueSize(ResourceId queue) {
-        throw Unimplemented.notYet("read queue sizes");
+        return ListRows.num(attributes(queue, "QueueSize"), "QueueSize");
     }
 
     @Override
     public boolean isDeadLetterQueue(ResourceId queue) {
-        throw Unimplemented.notYet("read dead-letter queues");
+        return ListRows.flag(attributes(queue, "DLQ"), "DLQ");
     }
 
     @Override
     public BulkOutcome actOnIds(ResourceId queue, List<MessageRef> refs, MessageAction action) {
-        throw Unimplemented.notYet("act on messages by id");
+        String operation = byId(action);
+        String target = target(action);
+        Session s = session(queue);
+        requireRetryable(s, queue, action);
+        long done = 0;
+        List<MessageRef> notDone = new ArrayList<>();
+        Set<String> reasons = new LinkedHashSet<>();
+        for (int from = 0; from < refs.size(); from += PER_POST) {
+            List<MessageRef> chunk = refs.subList(from, Math.min(refs.size(), from + PER_POST));
+            List<JolokiaResponse> answers;
+            try {
+                answers = s.jolokia.batch(chunk.stream()
+                        .map(r -> target == null
+                                ? JolokiaRequest.exec(s.mbean, operation, r.position())
+                                : JolokiaRequest.exec(s.mbean, operation, r.position(), target))
+                        .toList());
+            } catch (BrokerException e) {
+                if (done == 0 && notDone.isEmpty()) {
+                    throw e;
+                }
+                notDone.addAll(refs.subList(from, refs.size()));
+                reasons.add(e.getMessage());
+                break;
+            }
+            for (int i = 0; i < chunk.size(); i++) {
+                JolokiaResponse answer = i < answers.size() ? answers.get(i) : null;
+                if (answer != null && answer.status() == 403) {
+                    throw JolokiaErrors.refusal(s.jolokia.node(), answer, operation);
+                }
+                if (answer != null
+                        && answer.ok()
+                        && answer.value() != null
+                        && answer.value().asBoolean(false)) {
+                    done++;
+                } else {
+                    notDone.add(chunk.get(i));
+                    reasons.add(answer == null || answer.ok() ? GONE : answer.failure());
+                }
+            }
+        }
+        return new BulkOutcome(done, notDone, String.join("; ", reasons));
     }
 
     @Override
     public BulkOutcome actOnMatching(ResourceId queue, Optional<String> selector, MessageAction action) {
-        throw Unimplemented.notYet("act on matching messages");
+        String target = target(action);
+        Session s = session(queue);
+        requireRetryable(s, queue, action);
+        String operation;
+        List<Object> arguments = new ArrayList<>();
+        switch (action) {
+            case MessageAction.Move m -> {
+                operation = "moveMatchingMessagesTo(java.lang.String,java.lang.String)";
+                arguments.add(selector.orElse(""));
+                arguments.add(target);
+            }
+            case MessageAction.Copy c -> {
+                operation = "copyMatchingMessagesTo(java.lang.String,java.lang.String)";
+                arguments.add(selector.orElse(""));
+                arguments.add(target);
+            }
+            case MessageAction.Delete d -> {
+                operation = "removeMatchingMessages(java.lang.String)";
+                arguments.add(selector.orElse(""));
+            }
+            case MessageAction.Retry r -> {
+                if (selector.isPresent()) {
+                    throw Unimplemented.of("retry only the messages that match a selector: the broker retries a whole"
+                            + " dead-letter queue");
+                }
+                operation = "retryMessages()";
+            }
+            case MessageAction.DeadLetter d -> throw Unimplemented.of("dead-letter messages by hand");
+        }
+        JolokiaResponse answer = ActiveMqOperations.call(
+                s.jolokia, JolokiaRequest.exec(s.mbean, operation, arguments.toArray()), operation);
+        return BulkOutcome.of(ActiveMqOperations.count(answer));
+    }
+
+    private static String byId(MessageAction action) {
+        return switch (action) {
+            case MessageAction.Move m -> "moveMessageTo(java.lang.String,java.lang.String)";
+            case MessageAction.Copy c -> "copyMessageTo(java.lang.String,java.lang.String)";
+            case MessageAction.Delete d -> "removeMessage(java.lang.String)";
+            case MessageAction.Retry r -> "retryMessage(java.lang.String)";
+            case MessageAction.DeadLetter d -> throw Unimplemented.of("dead-letter messages by hand");
+        };
+    }
+
+    /** The destination name an action moves or copies to, checked before the broker reads it as an address. */
+    private static @Nullable String target(MessageAction action) {
+        return switch (action) {
+            case MessageAction.Move m -> Names.requireSimple("queue", m.target().name());
+            case MessageAction.Copy c -> Names.requireSimple("queue", c.target().name());
+            default -> null;
+        };
+    }
+
+    private void requireRetryable(Session s, ResourceId queue, MessageAction action) {
+        if (action instanceof MessageAction.Retry && !isDeadLetter(s)) {
+            throw new BrokerException(
+                    Status.FAILED_PRECONDITION,
+                    ErrorInfo.of(ErrorReasons.PRECONDITION_FAILED),
+                    Dispatch.NOT_SENT,
+                    s.jolokia.node(),
+                    "Queue " + queue.name() + " is not a dead-letter queue, and the broker retries only messages"
+                            + " held in one.");
+        }
+    }
+
+    private boolean isDeadLetter(Session s) {
+        JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, "DLQ"));
+        if (!read.ok()) {
+            throw JolokiaErrors.refusal(s.jolokia.node(), read, "read DLQ");
+        }
+        return ListRows.flag(read.value(), "DLQ");
+    }
+
+    private JsonNode attributes(ResourceId queue, String attribute) {
+        Session s = session(queue);
+        JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, attribute));
+        if (!read.ok()) {
+            throw JolokiaErrors.refusal(s.jolokia.node(), read, "read " + attribute);
+        }
+        return read.value();
+    }
+
+    /** The live node's agent and the queue's MBean. */
+    private record Session(NodeJolokia jolokia, String mbean) {}
+
+    private Session session(ResourceId queue) {
+        if (queue.path().segments().size() != 1) {
+            throw Refusals.invalid("A queue is named by one segment: " + queue + ".");
+        }
+        Deadline deadline = Deadlines.current(cluster.options());
+        Cluster.Management management = cluster.management(deadline);
+        NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
+        String mbean = Destinations.queue(jolokia, Names.requireSimple("queue", queue.name()))
+                .orElseThrow(() -> Destinations.gone(jolokia.node(), "queue", queue.name()));
+        return new Session(jolokia, mbean);
     }
 }

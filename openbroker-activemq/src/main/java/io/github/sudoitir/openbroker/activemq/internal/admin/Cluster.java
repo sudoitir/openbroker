@@ -91,8 +91,13 @@ final class Cluster {
      * names the remedy.
      */
     Management management(Deadline deadline) {
+        return management(deadline, context.nodes());
+    }
+
+    /** As {@link #management(Deadline)}, among the given nodes only. */
+    Management management(Deadline deadline, List<NodeHandle> among) {
         List<NodeHandle> declared =
-                context.nodes().stream().filter(n -> n.jolokia().isPresent()).toList();
+                among.stream().filter(n -> n.jolokia().isPresent()).toList();
         if (declared.isEmpty()) {
             throw new BrokerException(
                     Status.FAILED_PRECONDITION,
