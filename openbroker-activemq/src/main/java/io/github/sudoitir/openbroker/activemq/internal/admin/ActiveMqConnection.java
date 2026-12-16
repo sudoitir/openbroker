@@ -4,22 +4,22 @@ import io.github.sudoitir.openbroker.BrokerSystem;
 import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.ClusterSpec;
 import io.github.sudoitir.openbroker.ConnectionReport;
+import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.access.Access;
-import io.github.sudoitir.openbroker.access.Assessment;
+import io.github.sudoitir.openbroker.activemq.ActiveMqManagement;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.MessagingPlane;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
-import io.github.sudoitir.openbroker.messaging.BulkOutcome;
-import io.github.sudoitir.openbroker.messaging.MessageAction;
-import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.messaging.Messages;
 import io.github.sudoitir.openbroker.messaging.Transport;
+import io.github.sudoitir.openbroker.model.NodeDescription;
 import io.github.sudoitir.openbroker.model.Nodes;
-import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Resources;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.notification.Notifications;
 import io.github.sudoitir.openbroker.operation.Operations;
+import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
@@ -28,22 +28,24 @@ import java.util.function.Function;
 public final class ActiveMqConnection implements ClusterConnection {
 
     private final BrokerSystem system;
-    private final ClusterContext cluster;
+    private final Cluster cluster;
+    private final ActiveMqNodes nodes;
     private final MessagingPlane messaging;
+    private final ActiveMqAccess access;
 
-    /**
-     * @param messaging builds the messaging plane from the management this connection offers it
-     */
     public ActiveMqConnection(
-            BrokerSystem system, ClusterContext cluster, Function<QueueAdmin, MessagingPlane> messaging) {
+            BrokerSystem system, ClusterContext context, Function<QueueAdmin, MessagingPlane> messaging) {
         this.system = system;
-        this.cluster = cluster;
-        this.messaging = messaging.apply(new PendingAdmin());
+        this.cluster = new Cluster(context);
+        this.nodes = new ActiveMqNodes(cluster);
+        this.messaging = messaging.apply(new ActiveMqAdmin(cluster));
+        this.access = new ActiveMqAccess(cluster, this.messaging);
     }
 
-    /** The nodes and the access of the group, for {@code BrokerDriver.verify}. */
+    /** Reads every node and probes what the accounts can do; fails when two nodes serve at once. */
     public ConnectionReport verify() {
-        throw Unimplemented.notYet("verify a connection");
+        Partial<List<NodeDescription>> described = nodes.describe(Scope.whole());
+        return new ConnectionReport(described, access.probe());
     }
 
     @Override
@@ -53,7 +55,7 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public Nodes nodes() {
-        throw Unimplemented.notYet("describe nodes");
+        return nodes;
     }
 
     @Override
@@ -73,7 +75,7 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public Access access() {
-        throw Unimplemented.notYet("assess access");
+        return access;
     }
 
     @Override
@@ -88,11 +90,16 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public void reconfigure(ClusterSpec spec) {
-        cluster.reconfigure(spec);
+        cluster.context().reconfigure(spec);
     }
 
     @Override
     public <T> Optional<T> unwrap(Class<T> type) {
+        if (type == ActiveMqManagement.class) {
+            ActiveMqManagement management =
+                    node -> cluster.jolokia(cluster.context().node(node), Deadlines.current(cluster.options()));
+            return Optional.of(type.cast(management));
+        }
         return Optional.empty();
     }
 
@@ -102,31 +109,4 @@ public final class ActiveMqConnection implements ClusterConnection {
     }
 
     /** Management as the messaging plane sees it, until the Jolokia client answers for it. */
-    private static final class PendingAdmin implements QueueAdmin {
-
-        @Override
-        public long queueSize(ResourceId queue) {
-            throw Unimplemented.notYet("read queue sizes");
-        }
-
-        @Override
-        public boolean isDeadLetterQueue(ResourceId queue) {
-            throw Unimplemented.notYet("read dead-letter queues");
-        }
-
-        @Override
-        public BulkOutcome actOnIds(ResourceId queue, List<MessageRef> refs, MessageAction action) {
-            throw Unimplemented.notYet("act on messages by id");
-        }
-
-        @Override
-        public BulkOutcome actOnMatching(ResourceId queue, Optional<String> selector, MessageAction action) {
-            throw Unimplemented.notYet("act on matching messages");
-        }
-
-        @Override
-        public Assessment management() {
-            return Assessment.unknown("The ActiveMQ Classic driver does not manage brokers yet.");
-        }
-    }
 }
