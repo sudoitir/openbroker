@@ -27,7 +27,10 @@ public final class ActiveMqNotifications implements Notifications {
 
     private final Cluster cluster;
     private final ActiveMqResources resources;
-    private final Set<Notifications> open = ConcurrentHashMap.newKeySet();
+    private final Set<Subscription> open = ConcurrentHashMap.newKeySet();
+
+    /** One running poll: the notifications it reads state from, and the handle that stops it. */
+    private record Subscription(Notifications polling, AutoCloseable handle) {}
 
     ActiveMqNotifications(Cluster cluster, ActiveMqResources resources) {
         this.cluster = cluster;
@@ -45,20 +48,32 @@ public final class ActiveMqNotifications implements Notifications {
                 cluster.context().watchInterval(),
                 cluster.options().clock(),
                 BUFFER);
-        open.add(polling);
-        AutoCloseable subscription = polling.subscribe(scope, listener);
+        Subscription subscription = new Subscription(polling, polling.subscribe(scope, listener));
+        open.add(subscription);
         return () -> {
-            open.remove(polling);
-            subscription.close();
+            open.remove(subscription);
+            subscription.handle().close();
         };
     }
 
     @Override
     public Map<NodeId, StreamState> state() {
         Map<NodeId, StreamState> merged = new HashMap<>();
-        for (Notifications polling : open) {
-            merged.putAll(polling.state());
+        for (Subscription subscription : open) {
+            merged.putAll(subscription.polling().state());
         }
         return Map.copyOf(merged);
+    }
+
+    /** Stops every subscription still running; the connection calls it as it closes. */
+    void closeAll() {
+        for (Subscription subscription : open) {
+            open.remove(subscription);
+            try {
+                subscription.handle().close();
+            } catch (Exception e) {
+                // Closing a poll stops a timer; nothing a closing connection can do about a failure.
+            }
+        }
     }
 }

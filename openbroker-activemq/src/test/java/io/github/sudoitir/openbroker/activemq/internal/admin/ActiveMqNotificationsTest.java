@@ -136,4 +136,21 @@ class ActiveMqNotificationsTest {
             assertThat(notifications.state()).isEmpty();
         }
     }
+
+    @Test
+    void closeAllStopsEverySubscriptionWhenTheConnectionCloses() throws Exception {
+        try (Harness h = Harness.of(FAST, false)) {
+            Recorder recorder = new Recorder();
+            ActiveMqNotifications notifications = notifications(h);
+            notifications.subscribe(Scope.whole(), recorder);
+            await(() -> !recorder.gaps.isEmpty());
+
+            notifications.closeAll();
+            int requests = h.servers.getFirst().received().size();
+            Thread.sleep(2500);
+
+            assertThat(h.servers.getFirst().received()).hasSizeLessThanOrEqualTo(requests + 3);
+            assertThat(notifications.state()).isEmpty();
+        }
+    }
 }

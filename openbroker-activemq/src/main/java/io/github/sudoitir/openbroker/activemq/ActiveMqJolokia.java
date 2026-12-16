@@ -1,5 +1,6 @@
 package io.github.sudoitir.openbroker.activemq;
 
+import io.github.sudoitir.openbroker.Incubating;
 import io.github.sudoitir.openbroker.NodeId;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
@@ -12,6 +13,7 @@ import tools.jackson.databind.ObjectMapper;
  * when the call does not get an answer; a {@link JolokiaResponse} that is not {@link
  * JolokiaResponse#ok()} is the broker's own refusal, for the caller to read.
  */
+@Incubating
 public interface ActiveMqJolokia {
 
     NodeId node();

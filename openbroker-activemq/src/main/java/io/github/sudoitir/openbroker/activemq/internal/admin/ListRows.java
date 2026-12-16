@@ -30,6 +30,8 @@ public final class ListRows {
     /** What the broker names its own bookkeeping destinations with; they are not the user's. */
     static final String ADVISORY_PREFIX = "ActiveMQ.Advisory.";
 
+    private static final String BLOCKED = "activemq.blocked";
+    private static final String SLOW = "activemq.slow";
     private static final String CLIENT_ID_VIEW = "clientId";
 
     private ListRows() {}
@@ -165,7 +167,7 @@ public final class ListRows {
                     StandardAttributes.CREATED_AT,
                     Instant.ofEpochMilli(a.get("ConnectedTimestamp").asLong()));
         }
-        out.putRaw("activemq.blocked", flag(a, "Blocked")).putRaw("activemq.slow", flag(a, "Slow"));
+        out.putRaw(BLOCKED, flag(a, "Blocked")).putRaw(SLOW, flag(a, "Slow"));
         out.put(MetricKeys.CONSUMER_COUNT, MetricValue.exact(size(a, "Consumers")));
         out.put(MetricKeys.PRODUCER_COUNT, MetricValue.exact(size(a, "Producers")));
         return ResourcePath.of(name);
@@ -176,6 +178,9 @@ public final class ListRows {
         String client = keys.get("clientId");
         String id = keys.get(idKey);
         String destination = text(a, "DestinationName");
+        if (consumer && a.has("Active") && !flag(a, "Active")) {
+            return null; // an offline durable subscription is a subscription, not a consumer
+        }
         if (client == null || id == null || (destination != null && destination.startsWith(ADVISORY_PREFIX))) {
             return null;
         }

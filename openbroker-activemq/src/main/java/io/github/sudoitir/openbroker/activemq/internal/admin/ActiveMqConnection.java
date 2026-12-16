@@ -10,6 +10,7 @@ import io.github.sudoitir.openbroker.activemq.ActiveMqManagement;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.MessagingPlane;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
+import io.github.sudoitir.openbroker.activemq.internal.jolokia.NodeJolokia;
 import io.github.sudoitir.openbroker.messaging.Messages;
 import io.github.sudoitir.openbroker.messaging.Transport;
 import io.github.sudoitir.openbroker.model.NodeDescription;
@@ -101,8 +102,8 @@ public final class ActiveMqConnection implements ClusterConnection {
     @Override
     public <T> Optional<T> unwrap(Class<T> type) {
         if (type == ActiveMqManagement.class) {
-            ActiveMqManagement management =
-                    node -> cluster.jolokia(cluster.context().node(node), Deadlines.current(cluster.options()));
+            ActiveMqManagement management = node -> new NodeJolokia(
+                    cluster.jolokia(cluster.context().node(node)), () -> Deadlines.current(cluster.options()));
             return Optional.of(type.cast(management));
         }
         return Optional.empty();
@@ -110,6 +111,7 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public void close() {
+        notifications.closeAll();
         messaging.close();
     }
 

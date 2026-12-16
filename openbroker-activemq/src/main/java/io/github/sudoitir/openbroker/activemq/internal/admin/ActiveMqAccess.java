@@ -23,8 +23,6 @@ import java.util.Optional;
  */
 public final class ActiveMqAccess implements Access {
 
-    private static final String UNREAD = "Not assessed: management reads are not available.";
-
     private final Cluster cluster;
     private final MessagingPlane messaging;
 
@@ -51,7 +49,8 @@ public final class ActiveMqAccess implements Access {
                         "A management write is never tried to find out. The Jolokia policy can allow single"
                                 + " operations; the next write settles it.",
                         Optional.of(ActiveMqRemedies.JOLOKIA_OPERATIONS))
-                : Assessment.unknown(UNREAD);
+                : Assessment.unavailable(
+                        "Management writes go through the console, which is not available.", read.remedy());
         out.put(Capability.MANAGEMENT_WRITE, write);
         out.put(
                 Capability.NOTIFICATIONS,

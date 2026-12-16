@@ -193,4 +193,18 @@ class ListRowsTest {
         assertThat(rows.getFirst().attributes().get(StandardAttributes.DESTINATION))
                 .contains(ResourceId.of("activemq.topic", "t1"));
     }
+
+    @Test
+    void anOfflineDurableSubscriptionIsASubscriptionAndNotAConsumer() {
+        JsonNode attributes = json("""
+                {"Active":false,"DispatchedQueueSize":0,"DestinationName":"t1","PendingQueueSize":0,"ClientId":"c1",\
+                "Durable":false,"SubscriptionName":"consumer-1","DequeueCounter":0,"EnqueueCounter":0,"Selector":null}\
+                """);
+        String name = B
+                + ",destinationType=Topic,destinationName=t1,endpoint=Consumer,clientId=c1,consumerId=Durable(c1_consumer-1)";
+
+        assertThat(parse("activemq.consumer", Map.of(name, attributes))).isEmpty();
+        assertThat(parse("activemq.durable-subscription", Map.of(name, attributes)))
+                .hasSize(1);
+    }
 }

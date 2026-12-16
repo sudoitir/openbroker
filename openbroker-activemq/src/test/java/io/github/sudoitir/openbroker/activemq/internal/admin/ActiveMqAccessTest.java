@@ -81,6 +81,9 @@ class ActiveMqAccessTest {
             assertThat(read.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
             assertThat(read.remedy()).contains(ActiveMqRemedies.JETTY_REMOTE_ACCESS);
             assertThat(snapshot.of(Capability.NOTIFICATIONS).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
+            assertThat(snapshot.of(Capability.MANAGEMENT_WRITE).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
+            assertThat(snapshot.of(Capability.MANAGEMENT_WRITE).remedy())
+                    .contains(ActiveMqRemedies.JETTY_REMOTE_ACCESS);
             assertThat(snapshot.of(Capability.MOVE_MESSAGES).remedy()).contains(ActiveMqRemedies.JETTY_REMOTE_ACCESS);
         }
     }
