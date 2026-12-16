@@ -30,7 +30,7 @@
 - [x] 8.1 J: `ActiveMqTckIT`, `ActiveMqManagementLockedIT`, `ActiveMqTlsIT`, `ActiveMqSurfaceTest`
 - [x] 8.2 K: `ChaosBroker` and `ActiveMqChaosIT` (OpenWire lane); compiled, not run locally: the CI chaos leg runs it
 - [x] 8.3 L: polling notifications (Jolokia lane)
-- [ ] 8.4 M: advisory notifications (slips first). Deferred: not built, polling is the only stream (design.md, As built)
+Deferred out of this change: M, advisory push notifications (slips first). Polling is the only stream; see design.md, As built.
 
 ## 9. N: docs and release
 - [x] 9.1 ADR-0046, ADR-0047, ADR-0048 (supersedes ADR-0009), ADR index
