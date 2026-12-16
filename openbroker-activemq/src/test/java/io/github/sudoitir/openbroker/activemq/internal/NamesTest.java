@@ -17,7 +17,7 @@ class NamesTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"a,b", "orders?consumer.exclusive=true", "queue://other", " "})
+    @ValueSource(strings = {"a,b", "orders?consumer.exclusive=true", "queue://other", " ", "a.*", ">", "a.>.b"})
     void namesThatChangeWhatTheBrokerDoesAreRefused(String name) {
         assertThatThrownBy(() -> Names.requireSimple("queue", name))
                 .isInstanceOfSatisfying(

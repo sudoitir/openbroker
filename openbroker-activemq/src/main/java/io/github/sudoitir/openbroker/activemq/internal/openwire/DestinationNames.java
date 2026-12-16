@@ -47,13 +47,6 @@ public final class DestinationNames {
 
     /** {@code name}, when it is one destination and no wildcard. */
     static String plain(String what, String name) {
-        Names.requireSimple(what, name);
-        for (String segment : name.split("\\.", -1)) {
-            if (segment.equals("*") || segment.equals(">")) {
-                throw Refusals.invalid("A " + what + " name cannot have a '*' or '>' segment: ActiveMQ Classic reads it"
-                        + " as a wildcard over several destinations.");
-            }
-        }
-        return name;
+        return Names.requireSimple(what, name);
     }
 }

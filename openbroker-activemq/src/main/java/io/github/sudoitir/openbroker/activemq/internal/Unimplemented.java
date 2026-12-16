@@ -16,11 +16,6 @@ public final class Unimplemented {
         return failure("ActiveMQ Classic cannot " + what + ".");
     }
 
-    /** What this driver does not do yet; for the parts of the driver still being written. */
-    public static BrokerException notYet(String what) {
-        return failure("The ActiveMQ Classic driver does not " + what + " yet.");
-    }
-
     private static BrokerException failure(String message) {
         return new BrokerException(
                 Status.UNIMPLEMENTED, ErrorInfo.of(ErrorReasons.NOT_SUPPORTED), Dispatch.NOT_SENT, null, message);
