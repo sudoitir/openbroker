@@ -58,6 +58,7 @@ final class ChaosBroker {
     static ChaosBroker start(NodeId id, Optional<String> volume, boolean serving) {
         int openwirePort = freePort();
         int consolePort = freePort();
+        int tlsPort = freePort();
         String xml = read("activemq/activemq.xml")
                 .replace("@JETTY_IMPORT@", TestBroker.isFive(TestBroker.image()) ? "jetty.xml" : "jetty-spring.xml")
                 .replace(
@@ -68,7 +69,10 @@ final class ChaosBroker {
                     var host = cmd.getHostConfig()
                             .withPortBindings(
                                     new PortBinding(Ports.Binding.bindPort(openwirePort), new ExposedPort(OPENWIRE)),
-                                    new PortBinding(Ports.Binding.bindPort(consolePort), new ExposedPort(CONSOLE)));
+                                    new PortBinding(Ports.Binding.bindPort(consolePort), new ExposedPort(CONSOLE)),
+                                    // Testcontainers waits until every exposed port is bound, the TLS one too.
+                                    new PortBinding(
+                                            Ports.Binding.bindPort(tlsPort), new ExposedPort(TestBroker.OPENWIRE_TLS)));
                     volume.ifPresent(name -> host.withBinds(new Bind(name, new Volume(SHARED))));
                 })
                 .waitingFor(new AbstractWaitStrategy() {
