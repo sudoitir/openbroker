@@ -45,6 +45,12 @@ final class FakeBroker {
         broker.put("BrokerId", "ID:fake-1");
         broker.put("TotalConnectionsCount", 4);
         broker.put("UptimeMillis", 405588);
+        broker.put("MemoryLimit", 1_000_000L);
+        broker.put("MemoryPercentUsage", 42);
+        broker.put("StoreLimit", 2_000_000L);
+        broker.put("StorePercentUsage", 91);
+        broker.put("TempLimit", 0L);
+        broker.put("TempPercentUsage", 0);
         broker.put("Queues", List.of());
         broker.put("Topics", List.of());
         broker.put("DurableTopicSubscribers", List.of());
