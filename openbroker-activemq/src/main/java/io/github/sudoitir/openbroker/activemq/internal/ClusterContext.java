@@ -20,6 +20,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * What every facet of one connection shares: the declared nodes, which are one shared-store group, the node that
@@ -31,22 +32,22 @@ public final class ClusterContext {
     private final CredentialSource credentials;
     private final DriverContext context;
     private final ServingNode serving = new ServingNode();
-    private volatile State state;
+    private final AtomicReference<State> state;
 
     private record State(ClusterSpec spec, Map<NodeId, NodeHandle> nodes, Duration watchInterval) {}
 
     public ClusterContext(ClusterSpec spec, CredentialSource credentials, DriverContext context) {
         this.credentials = credentials;
         this.context = context;
-        this.state = index(spec);
+        this.state = new AtomicReference<>(index(spec));
     }
 
     public void reconfigure(ClusterSpec spec) {
-        this.state = index(spec);
+        this.state.set(index(spec));
     }
 
     public ClusterSpec spec() {
-        return state.spec();
+        return state.get().spec();
     }
 
     public CredentialSource credentials() {
@@ -68,12 +69,12 @@ public final class ClusterContext {
 
     /** How often the watch polls. */
     public Duration watchInterval() {
-        return state.watchInterval();
+        return state.get().watchInterval();
     }
 
     /** Every declared node, in the order the caller gave them. */
     public List<NodeHandle> nodes() {
-        return List.copyOf(state.nodes().values());
+        return List.copyOf(state.get().nodes().values());
     }
 
     /** The nodes a scope names, in the order the caller gave them. */
@@ -99,7 +100,7 @@ public final class ClusterContext {
      * @throws BrokerException {@code NOT_FOUND}, request not sent, when this connection has no such node
      */
     public NodeHandle node(NodeId id) {
-        NodeHandle handle = state.nodes().get(id);
+        NodeHandle handle = state.get().nodes().get(id);
         if (handle == null) {
             throw new BrokerException(
                     Status.NOT_FOUND,

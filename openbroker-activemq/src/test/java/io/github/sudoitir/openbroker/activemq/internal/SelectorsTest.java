@@ -45,6 +45,14 @@ class SelectorsTest {
     }
 
     @Test
+    void aVeryLongLiteralIsScannedWithoutRecursion() {
+        String literal = "it''s xpath ".repeat(100_000);
+        String selector = "kind = '" + literal + "'";
+
+        assertThat(Selectors.expression(selector)).isEqualTo(selector);
+    }
+
+    @Test
     void aPortableFilterBecomesTheSelectorThatMatchesTheSame() {
         String selector = Selectors.of(MessageFilter.portable("header.type = 'a''b' AND property.region ^= 'eu_'"));
         assertThat(selector).isEqualTo("JMSType = 'a''b' AND region LIKE 'eu!_%' ESCAPE '!'");

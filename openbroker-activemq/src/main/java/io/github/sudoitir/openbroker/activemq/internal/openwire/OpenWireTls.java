@@ -48,9 +48,13 @@ public final class OpenWireTls {
 
     /** A factory for {@code uri} that dials with {@code material}'s context, or the JVM's defaults without material. */
     static ActiveMQConnectionFactory factory(String uri, Optional<TlsMaterial> material) {
-        return material.isEmpty()
+        ActiveMQConnectionFactory factory = material.isEmpty()
                 ? new ActiveMQConnectionFactory(uri)
                 : new MaterialFactory(uri, material.get().context());
+        // Message bodies are never deserialized: no package is trusted, whichever factory dials.
+        factory.setTrustedPackages(List.of());
+        factory.setTrustAllPackages(false);
+        return factory;
     }
 
     /** A factory whose transports use one fixed context. */

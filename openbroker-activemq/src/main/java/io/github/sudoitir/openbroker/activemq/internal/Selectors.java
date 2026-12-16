@@ -26,7 +26,7 @@ public final class Selectors {
     /** XPath and XQuery selectors evaluate documents inside the broker; the driver does not send them. */
     private static final Pattern XML_SELECTOR = Pattern.compile("\\b(XPATH|XQUERY)\\b");
 
-    private static final Pattern LITERAL = Pattern.compile("'(?:[^']|'')*'");
+    private static final Pattern LITERAL = Pattern.compile("'[^']*+(?:''[^']*+)*+'");
 
     private Selectors() {}
 

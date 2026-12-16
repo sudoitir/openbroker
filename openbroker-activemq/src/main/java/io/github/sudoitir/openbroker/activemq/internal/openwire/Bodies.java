@@ -157,7 +157,7 @@ public final class Bodies {
             return held.get().toByteArray();
         }
         try (InputStream in = body.openStream()) {
-            return in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, ceiling));
+            return in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, ceiling));
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }

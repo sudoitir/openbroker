@@ -323,6 +323,7 @@ public final class JolokiaClient {
             brokerNames.forget(endpoint);
             throw transportFailure(e);
         } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
             throw Deadlines.cancelled(node, e);
         }
         return read(response);
@@ -332,7 +333,7 @@ public final class JolokiaClient {
         int status = response.statusCode();
         byte[] bytes;
         try (InputStream in = response.body()) {
-            bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8, maxResponseBytes + 1));
+            bytes = in.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, maxResponseBytes + 1));
         } catch (IOException e) {
             brokerNames.forget(endpoint);
             throw JolokiaErrors.unreachable(

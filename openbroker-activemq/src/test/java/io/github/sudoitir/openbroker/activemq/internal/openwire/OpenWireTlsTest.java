@@ -48,4 +48,14 @@ class OpenWireTlsTest {
         assertThat(OpenWireTls.factory("ssl://localhost:61617", Optional.empty()))
                 .isNotInstanceOf(OpenWireTls.MaterialFactory.class);
     }
+
+    @Test
+    void noPackageIsTrustedOnEitherPath() throws Exception {
+        for (Optional<TlsMaterial> material : List.of(Optional.<TlsMaterial>empty(), Optional.of(material(true)))) {
+            ActiveMQConnectionFactory factory = OpenWireTls.factory("ssl://localhost:61617", material);
+
+            assertThat(factory.getTrustedPackages()).isEmpty();
+            assertThat(factory.isTrustAllPackages()).isFalse();
+        }
+    }
 }

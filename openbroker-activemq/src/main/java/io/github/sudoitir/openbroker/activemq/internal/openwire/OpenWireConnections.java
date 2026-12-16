@@ -89,8 +89,6 @@ public final class OpenWireConnections {
             Endpoints.Endpoint endpoint, Optional<TlsMaterial> tls, ConnectOptions options, int queuePrefetch) {
         ActiveMQConnectionFactory factory = OpenWireTls.factory(
                 uri(endpoint, tls, options.timeouts().connect()), endpoint.tls() ? tls : Optional.empty());
-        factory.setTrustedPackages(List.of());
-        factory.setTrustAllPackages(false);
         factory.setWatchTopicAdvisories(false);
         factory.setOptimizeAcknowledge(false);
         factory.setUseAsyncSend(false);

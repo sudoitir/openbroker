@@ -46,6 +46,7 @@ import java.util.Optional;
 import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import org.apache.activemq.ActiveMQMessageConsumer;
 import org.apache.activemq.ActiveMQSession;
@@ -82,8 +83,8 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
 
     /** What a link attaches to its session: a consumer, or a browser for a receiver that only reads. */
     static final class Source {
-        volatile @Nullable MessageConsumer consumer;
-        volatile @Nullable Enumeration<?> rows;
+        final AtomicReference<@Nullable MessageConsumer> consumer = new AtomicReference<>();
+        final AtomicReference<@Nullable Enumeration<?>> rows = new AtomicReference<>();
     }
 
     private record Held(jakarta.jms.Message jms, Message message, int generation) {}
@@ -173,9 +174,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         String filter = selector.isEmpty() ? null : selector;
         if (browse) {
             QueueBrowser browser = session.createBrowser(queue, filter);
-            source.rows = browser.getEnumeration();
+            source.rows.set(browser.getEnumeration());
         } else {
-            source.consumer = session.createConsumer(queue, filter);
+            source.consumer.set(session.createConsumer(queue, filter));
         }
         return source;
     }
@@ -279,11 +280,11 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
     private jakarta.jms.@Nullable Message poll(OpenWireSession.Attached<Source> attached, long millis)
             throws JMSException {
         Source source = attached.value();
-        Enumeration<?> rows = source.rows;
+        Enumeration<?> rows = source.rows.get();
         if (rows != null) {
             return rows.hasMoreElements() ? (jakarta.jms.Message) rows.nextElement() : null;
         }
-        MessageConsumer consumer = source.consumer;
+        MessageConsumer consumer = source.consumer.get();
         return millis == 0 ? consumer.receiveNoWait() : consumer.receive(millis);
     }
 
@@ -406,11 +407,11 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
      */
     private void reopenConsumer(OpenWireSession.Attached<Source> attached) throws JMSException {
         Source source = attached.value();
-        MessageConsumer old = source.consumer;
+        MessageConsumer old = source.consumer.get();
         if (old != null) {
             old.close();
         }
-        source.consumer = attached.session().createConsumer(queue, selector.isEmpty() ? null : selector);
+        source.consumer.set(attached.session().createConsumer(queue, selector.isEmpty() ? null : selector));
         clear();
     }
 
@@ -428,7 +429,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             return;
         }
         if (!(held.jms() instanceof ActiveMQMessage active)
-                || !(attached.value().consumer instanceof ActiveMQMessageConsumer consumer)
+                || !(attached.value().consumer.get() instanceof ActiveMQMessageConsumer consumer)
                 || !(attached.session() instanceof ActiveMQSession session)) {
             throw Unimplemented.of("dead-letter a message without a dead-letter target on this connection");
         }
