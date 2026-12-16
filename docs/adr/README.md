@@ -50,3 +50,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0046](0046-the-activemq-classic-mapping-jolokia-openwire-and-a-declared-shared-store-group.md) The ActiveMQ Classic mapping: Jolokia, OpenWire and a declared shared-store group
 - [0047](0047-a-browse-page-says-when-the-system-bounded-it.md) A browse page says when the system bounded it
 - [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009)
+- [0049](0049-a-node-reports-its-message-store-quota-apart-from-its-disk.md) A node reports its message store quota apart from its disk

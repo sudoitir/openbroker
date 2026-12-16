@@ -131,6 +131,8 @@ public abstract class OpenBrokerTck {
     private static final List<AttributeKey<MetricValue>> NODE_MEASURES = List.of(
             MetricKeys.NODE_MEMORY_USED,
             MetricKeys.NODE_MEMORY_LIMIT,
+            MetricKeys.NODE_STORE_USED,
+            MetricKeys.NODE_STORE_LIMIT,
             MetricKeys.NODE_DISK_FREE,
             MetricKeys.NODE_DISK_FREE_LIMIT,
             MetricKeys.NODE_DISK_USAGE,

@@ -5,11 +5,13 @@ import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.activemq.ActiveMqMetricKeys;
 import io.github.sudoitir.openbroker.activemq.ActiveMqOptions;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
 import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.ServingNode;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
+import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.Condition;
@@ -44,7 +46,18 @@ public final class ActiveMqNodes implements Nodes {
     public static final String GROUP = "shared-store";
 
     private static final String[] ATTRIBUTES = {
-        "Slave", "BrokerName", "BrokerId", "BrokerVersion", "TotalConnectionsCount", "UptimeMillis"
+        "Slave",
+        "BrokerName",
+        "BrokerId",
+        "BrokerVersion",
+        "TotalConnectionsCount",
+        "UptimeMillis",
+        "MemoryLimit",
+        "MemoryPercentUsage",
+        "StoreLimit",
+        "StorePercentUsage",
+        "TempLimit",
+        "TempPercentUsage"
     };
 
     private final Cluster cluster;
@@ -103,6 +116,9 @@ public final class ActiveMqNodes implements Nodes {
         if (uptime >= 0) {
             attributes.put(MetricKeys.NODE_UPTIME, MetricValue.exact(uptime / 1000.0));
         }
+        usage(attributes, value, "Memory", MetricKeys.NODE_MEMORY_USED, MetricKeys.NODE_MEMORY_LIMIT);
+        usage(attributes, value, "Store", MetricKeys.NODE_STORE_USED, MetricKeys.NODE_STORE_LIMIT);
+        usage(attributes, value, "Temp", ActiveMqMetricKeys.TEMP_STORE_USED, ActiveMqMetricKeys.TEMP_STORE_LIMIT);
         List<Endpoint> endpoints = new ArrayList<>();
         node.jolokia()
                 .ifPresent(
@@ -124,6 +140,27 @@ public final class ActiveMqNodes implements Nodes {
                         Optional.empty())),
                 attributes.build(),
                 Optional.ofNullable(response.timestamp()).map(Instant::ofEpochSecond));
+    }
+
+    /**
+     * A usage the broker reports as a limit in bytes and a whole percentage of it. The bytes used are derived, so they
+     * are an estimate to within one percent of the limit. A limit of zero or less means none, and leaves both out.
+     */
+    private static void usage(
+            Attributes.Builder attributes,
+            @Nullable JsonNode value,
+            String prefix,
+            AttributeKey<MetricValue> usedKey,
+            AttributeKey<MetricValue> limitKey) {
+        long limit = number(value, prefix + "Limit");
+        long percent = number(value, prefix + "PercentUsage");
+        if (limit <= 0) {
+            return;
+        }
+        attributes.put(limitKey, MetricValue.exact(limit));
+        if (percent >= 0) {
+            attributes.put(usedKey, MetricValue.estimate(limit * (percent / 100.0)));
+        }
     }
 
     private static @Nullable Boolean bool(@Nullable JsonNode value, String field) {

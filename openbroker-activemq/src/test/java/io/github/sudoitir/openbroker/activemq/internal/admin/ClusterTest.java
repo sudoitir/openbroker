@@ -10,9 +10,12 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeOutcome;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.activemq.ActiveMqMetricKeys;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.Designation;
+import io.github.sudoitir.openbroker.model.MetricKeys;
+import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.NodeDescription;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Serving;
@@ -104,6 +107,24 @@ class ClusterTest {
             assertThat(live.version()).contains("6.4.0");
             assertThat(live.nativeId()).isEqualTo("localhost");
             assertThat(h.context.serving().last()).contains(NodeId.of("node-2"));
+        }
+    }
+
+    @Test
+    void describeReportsMemoryAndStoreAgainstTheirLimitsAndLeavesOutANoLimit() {
+        try (Harness h = Harness.of(false)) {
+            NodeDescription node =
+                    new ActiveMqNodes(h.cluster).describe(Scope.whole()).value().get(0);
+
+            assertThat(node.attributes().get(MetricKeys.NODE_MEMORY_LIMIT)).contains(MetricValue.exact(1_000_000));
+            assertThat(node.attributes().get(MetricKeys.NODE_MEMORY_USED)).contains(MetricValue.estimate(420_000));
+            assertThat(node.attributes().get(MetricKeys.NODE_STORE_LIMIT)).contains(MetricValue.exact(2_000_000));
+            assertThat(node.attributes().get(MetricKeys.NODE_STORE_USED)).contains(MetricValue.estimate(1_820_000));
+            // A temporary store with no limit is left out, never reported as zero.
+            assertThat(node.attributes().get(ActiveMqMetricKeys.TEMP_STORE_LIMIT))
+                    .isEmpty();
+            assertThat(node.attributes().get(ActiveMqMetricKeys.TEMP_STORE_USED))
+                    .isEmpty();
         }
     }
 
