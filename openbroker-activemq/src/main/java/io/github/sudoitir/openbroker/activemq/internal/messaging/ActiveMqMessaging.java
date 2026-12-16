@@ -43,6 +43,10 @@ public final class ActiveMqMessaging implements MessagingPlane {
 
     @Override
     public void close() {
-        transport.close();
+        try {
+            transport.close();
+        } finally {
+            messages.close();
+        }
     }
 }

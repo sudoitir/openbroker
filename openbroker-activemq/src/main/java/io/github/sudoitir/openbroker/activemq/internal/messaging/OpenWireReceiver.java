@@ -204,8 +204,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
                 return List.of();
             }
         }
+        // A delayed message is still unsettled, so it holds a place; it is handed out again without taking another.
         int room = preAcknowledged ? max : Math.min(max, options.flow().maxUnsettled() - unsettled.size());
-        if (room <= 0) {
+        if (room <= 0 && delayed.isEmpty()) {
             return List.of();
         }
         MessagingObserver observer = links.cluster().options().observer();
@@ -214,7 +215,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         BrokerException failure = null;
         OpenWireSession.Attached<Source> attached = serving.get();
         try {
-            collect(attached, room, timeout, out);
+            collect(attached, max, Math.max(room, 0), timeout, out);
         } catch (JMSException e) {
             if (LinkErrors.linkLevel(e)) {
                 core.lost(
@@ -236,11 +237,12 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
     }
 
     /** Waits up to {@code timeout} for a first message, then takes what is already there, up to {@code room}. */
-    private void collect(OpenWireSession.Attached<Source> attached, int room, Duration timeout, List<Message> out)
+    private void collect(
+            OpenWireSession.Attached<Source> attached, int max, int fresh, Duration timeout, List<Message> out)
             throws JMSException, IOException {
         long until = System.nanoTime() + timeout.toNanos();
         while (out.isEmpty()) {
-            dueDelayed(room, out);
+            dueDelayed(max, out);
             if (!out.isEmpty()) {
                 break;
             }
@@ -260,7 +262,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
                 return;
             }
         }
-        while (out.size() < room) {
+        while (out.size() < fresh) {
             jakarta.jms.Message next = poll(attached, 0);
             if (next == null) {
                 break;
