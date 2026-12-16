@@ -31,6 +31,7 @@ public final class ActiveMqConnection implements ClusterConnection {
     private final ActiveMqNodes nodes;
     private final ActiveMqResources resources;
     private final ActiveMqOperations operations;
+    private final ActiveMqNotifications notifications;
     private final MessagingPlane messaging;
     private final ActiveMqAccess access;
 
@@ -41,6 +42,7 @@ public final class ActiveMqConnection implements ClusterConnection {
         this.nodes = new ActiveMqNodes(cluster);
         this.resources = new ActiveMqResources(cluster);
         this.operations = new ActiveMqOperations(cluster);
+        this.notifications = new ActiveMqNotifications(cluster, resources);
         this.messaging = messaging.apply(new ActiveMqAdmin(cluster));
         this.access = new ActiveMqAccess(cluster, this.messaging);
     }
@@ -83,7 +85,7 @@ public final class ActiveMqConnection implements ClusterConnection {
 
     @Override
     public Optional<Notifications> notifications() {
-        return Optional.empty();
+        return Optional.of(notifications);
     }
 
     @Override
