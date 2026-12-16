@@ -102,7 +102,7 @@ Base package: `io.github.sudoitir.openbroker.activemq` (written `activemq` below
 
 | Owner | Files |
 |---|---|
-| Foundation and integration | `activemq.ActiveMqDriver`, `ActiveMqKinds`, `ActiveMqOptions`, `ActiveMqRemedies`, `ActiveMqFilters`, `package-info`; the root `activemq.internal` package (`NodeHandle`, `ClusterContext`, `ServingNode`, `QueueAdmin`, `MessagingPlane`, `Names`, `Refusals`, `Unimplemented`, `package-info`); test fixtures `TestBroker`, `TestPki`, `ActiveMqFixtureIT` and `src/test/resources/activemq/**`; the integration tests `ActiveMqTckIT`, `ActiveMqManagementLockedIT`, `ActiveMqTlsIT`, `ActiveMqSurfaceTest`, `ActiveMqDriverTest`; poms, CI and docs |
+| Foundation and integration | `activemq.ActiveMqDriver`, `ActiveMqKinds`, `ActiveMqOptions`, `ActiveMqRemedies`, `ActiveMqFilters`, `package-info`; the root `activemq.internal` package (`NodeHandle`, `ClusterContext`, `ServingNode`, `QueueAdmin`, `MessagingPlane`, `Names`, `Refusals`, `Unimplemented`, `package-info`); test fixtures `TestBroker`, `TestPki`, `ActiveMqFixtureIT` and `src/test/resources/activemq/**`; the tests `ActiveMqDriverTest`, `NamesTest`, `ServingNodeTest`; the integration tests `ActiveMqTckIT`, `ActiveMqManagementLockedIT`, `ActiveMqTlsIT`, `ActiveMqSurfaceTest`; poms, CI and docs |
 | Jolokia lane (management) | public `activemq.JolokiaRequest`, `JolokiaResponse`, `ActiveMqManagement`, `ActiveMqJolokia`; `activemq/internal/jolokia/**` and `activemq/internal/admin/**` with their tests (`JolokiaClientTest`, `FixtureServer`, `ActiveMqAccessTest`, `ClusterTest`, `ListRowsTest`, `ActiveMqOperationsTest`, ...) |
 | OpenWire lane (messaging) | `activemq/internal/openwire/**` and `activemq/internal/messaging/**` with their tests (`BodiesTest`, `EndpointsTest`, `OpenWireTlsTest`, `BrowseWindowTest`, `ActiveMqTransportCapabilitiesTest`, `ActiveMqMessagingTckIT`, `ActiveMqBrowseIT`); the chaos fixture `ChaosBroker` and `ActiveMqChaosIT` in the test root package |
 | API lane | `openbroker-api` `BrowsePage`, `BrowseBound`, `BrowsePageTest` (done by the foundation in this change) |
@@ -148,6 +148,16 @@ goes into a constant of the lane's own package first. Integration moves it to th
 - `Refusals.invalid(String message)`: `INVALID_ARGUMENT`, not sent. `Unimplemented.of(String what)`:
   `UNIMPLEMENTED`/`NOT_SUPPORTED`, not sent, for what Classic cannot do. `Unimplemented.notYet(String what)`
   is for the stubs only and is gone when integration ends.
+
+### Test fixture
+
+`TestBroker` (test root package) starts the image the build names (`-Dactivemq.image`, default
+`apache/activemq:6.4.0`) with the files in `src/test/resources/activemq`: `admin`/`admin` may do everything and
+is a console administrator; `restricted`/`restricted` may use only `tck.>` and, on 6.x, is refused by Jolokia
+(403). Jolokia admits any `Origin` but requires one, and allows every operation on `org.apache.activemq:*`.
+OpenWire listens on 61616 and over TLS on 61617 with the certificate `TestPki` makes (`localhost`,
+`127.0.0.1`, `activemq-1`, `activemq-2`). Helpers: `container(pki)`, `request`, `dataOnly`, `tls`,
+`material`, `node`, `jolokiaUrl`. `ActiveMqFixtureIT` proves the fixture on both images.
 
 ### Constructor shapes
 

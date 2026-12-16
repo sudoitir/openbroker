@@ -1,16 +1,16 @@
 ## 1. Decisions and baseline
 - [x] 1.1 Proposal, design (with the seam), specs
-- [ ] 1.2 Baseline: every module at `0.18.0-SNAPSHOT`, `openbroker.previous.version` 0.17.0, rabbitmq's stale `japicmp.skip` removed
+- [x] 1.2 Baseline: every module at `0.18.0-SNAPSHOT`, `openbroker.previous.version` 0.17.0, rabbitmq's stale `japicmp.skip` removed
 
 ## 2. A: module skeleton (foundation)
-- [ ] 2.1 `openbroker-activemq` pom, root pom (module, `activemq.version`, Sonar paths), BOM entry
-- [ ] 2.2 `ActiveMqDriver`, `ActiveMqKinds`, `ActiveMqOptions`, `ActiveMqRemedies`, `ActiveMqFilters`, ServiceLoader file
-- [ ] 2.3 The seam: root `internal` types and the lane stubs with their final constructors
-- [ ] 2.4 `TestBroker` and `TestPki`: opened Jetty, an admin and a restricted account, a TLS acceptor
+- [x] 2.1 `openbroker-activemq` pom, root pom (module, `activemq.version`, Sonar paths), BOM entry
+- [x] 2.2 `ActiveMqDriver`, `ActiveMqKinds`, `ActiveMqOptions`, `ActiveMqRemedies`, `ActiveMqFilters`, ServiceLoader file
+- [x] 2.3 The seam: root `internal` types and the lane stubs with their final constructors
+- [x] 2.4 `TestBroker` and `TestPki`: opened Jetty, an admin and a restricted account, a TLS acceptor
 - [ ] 2.5 CI: verify and chaos legs on `apache/activemq:5.18.7` and `6.4.0`, coverage upload
 
 ## 3. D: API (foundation)
-- [ ] 3.1 `BrowsePage.bound` and `BrowseBound`, `BrowsePageTest`
+- [x] 3.1 `BrowsePage.bound` and `BrowseBound`, `BrowsePageTest`
 
 ## 4. B: Jolokia client (Jolokia lane)
 - [ ] 4.1 `internal.jolokia`, `JolokiaRequest`, `JolokiaResponse`, `FixtureServer`, `JolokiaClientTest`
