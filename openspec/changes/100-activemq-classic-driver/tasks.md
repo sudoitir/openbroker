@@ -7,7 +7,7 @@
 - [x] 2.2 `ActiveMqDriver`, `ActiveMqKinds`, `ActiveMqOptions`, `ActiveMqRemedies`, `ActiveMqFilters`, ServiceLoader file
 - [x] 2.3 The seam: root `internal` types and the lane stubs with their final constructors
 - [x] 2.4 `TestBroker` and `TestPki`: opened Jetty, an admin and a restricted account, a TLS acceptor
-- [ ] 2.5 CI: verify and chaos legs on `apache/activemq:5.18.7` and `6.4.0`, coverage upload
+- [x] 2.5 CI: verify and chaos legs on `apache/activemq:5.18.7` and `6.4.0`, coverage upload
 
 ## 3. D: API (foundation)
 - [x] 3.1 `BrowsePage.bound` and `BrowseBound`, `BrowsePageTest`
