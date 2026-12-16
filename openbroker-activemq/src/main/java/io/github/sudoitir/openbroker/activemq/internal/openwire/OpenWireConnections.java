@@ -36,6 +36,9 @@ import org.apache.activemq.RedeliveryPolicy;
  */
 public final class OpenWireConnections {
 
+    /** How long a connection may stay silent before it is declared lost; each side sends a keep-alive at half of it. */
+    private static final Duration INACTIVITY = Duration.ofSeconds(10);
+
     private OpenWireConnections() {}
 
     /** The connection to {@code node}, started, for the account of the data plane. */
@@ -112,6 +115,10 @@ public final class OpenWireConnections {
     static String uri(Endpoints.Endpoint endpoint, Optional<TlsMaterial> tls, Duration connectTimeout) {
         List<String> query = new ArrayList<>();
         query.add("connectionTimeout=" + Math.max(1, connectTimeout.toMillis()));
+        // A silent link (a cut, not a refusal) is found by the client's inactivity monitor: the default of thirty
+        // seconds leaves it up to a minute to report the loss, so the link supervisor starts late.
+        query.add("wireFormat.maxInactivityDuration=" + INACTIVITY.toMillis());
+        query.add("wireFormat.maxInactivityDurationInitalDelay=" + INACTIVITY.toMillis());
         query.addAll(OpenWireTls.uriOptions(endpoint.tls(), tls));
         return endpoint.address() + "?" + String.join("&", query);
     }

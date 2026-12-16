@@ -56,7 +56,9 @@ class OpenWireConnectionsTest {
     void theUriCarriesNoReconnectionOrFailover() throws Exception {
         TlsMaterial off = new TlsMaterial("m", SSLContext.getDefault(), false, List.of(), List.of());
         String uri = OpenWireConnections.uri(Endpoints.parse("ssl://h:61617"), Optional.of(off), Duration.ofSeconds(3));
-        assertThat(uri).isEqualTo("ssl://h:61617?connectionTimeout=3000&socket.verifyHostName=false");
+        assertThat(uri)
+                .isEqualTo("ssl://h:61617?connectionTimeout=3000&wireFormat.maxInactivityDuration=10000"
+                        + "&wireFormat.maxInactivityDurationInitalDelay=10000&socket.verifyHostName=false");
         assertThat(OpenWireConnections.uri(Endpoints.parse("tcp://h:61616"), Optional.empty(), Duration.ofSeconds(3)))
                 .doesNotContain("failover")
                 .doesNotContain("verifyHostName");
