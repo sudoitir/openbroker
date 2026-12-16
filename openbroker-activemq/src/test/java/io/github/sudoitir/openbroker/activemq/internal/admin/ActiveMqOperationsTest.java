@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeOutcome;
@@ -25,6 +26,8 @@ import io.github.sudoitir.openbroker.operation.Preview;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 class ActiveMqOperationsTest {
 
@@ -293,6 +296,28 @@ class ActiveMqOperationsTest {
             assertThat(broker.calls().getLast())
                     .startsWith("destroyDurableSubscriber")
                     .contains("[\"c9\",\"s9\"]");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"XPATH '//a'", "a=1) OR (1=1"})
+    void aDurableSubscriptionWhoseSelectorIsNotOneCompleteExpressionIsRefusedBeforeAnyCall(String selector) {
+        try (Harness h = Harness.of(false)) {
+            ResourceId sub = ResourceId.of("activemq.durable-subscription", "t1", "c9", "s9");
+            Attributes attributes = Attributes.builder()
+                    .put(StandardAttributes.FILTER, selector)
+                    .build();
+
+            BrokerException e = catchThrowableOfType(
+                    BrokerException.class,
+                    () -> operations(h).execute(sub, new Operation.Create(attributes), Scope.whole()));
+
+            assertThat(e).isNotNull();
+            assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(e.reason()).isEqualTo(ErrorReasons.INVALID_FILTER);
+            assertThat(e.dispatch()).isEqualTo(Dispatch.NOT_SENT);
+            assertThat(e.getMessage()).doesNotContain(selector);
+            assertThat(h.brokers.getFirst().calls()).noneMatch(c -> c.startsWith("createDurableSubscriber"));
         }
     }
 

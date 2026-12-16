@@ -3,6 +3,7 @@ package io.github.sudoitir.openbroker.activemq.internal.messaging;
 import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
+import io.github.sudoitir.openbroker.activemq.internal.Selectors;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.messaging.LinkListener;

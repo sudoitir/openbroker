@@ -15,6 +15,7 @@ import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
 import io.github.sudoitir.openbroker.activemq.internal.Names;
 import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
+import io.github.sudoitir.openbroker.activemq.internal.Selectors;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.MBeans;
@@ -173,7 +174,11 @@ public final class ActiveMqOperations implements Operations {
                 return OperationResult.already();
             }
             List<String> path = resource.path().segments();
-            String selector = create.attributes().get(StandardAttributes.FILTER).orElse(null);
+            String selector = create.attributes()
+                    .get(StandardAttributes.FILTER)
+                    .map(Selectors::expression)
+                    .filter(s -> !s.isEmpty())
+                    .orElse(null);
             call(
                     jolokia,
                     JolokiaRequest.exec(
@@ -203,6 +208,7 @@ public final class ActiveMqOperations implements Operations {
                         "A durable subscription is named by its topic, client id and subscription name: " + resource);
             }
             resource.path().segments().forEach(s -> Names.requireSimple("durable subscription", s));
+            create.attributes().get(StandardAttributes.FILTER).ifPresent(Selectors::expression);
             return;
         }
         requireOnly(create.attributes(), Set.of(StandardAttributes.DURABLE.name()), "a destination");

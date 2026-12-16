@@ -1,4 +1,4 @@
-package io.github.sudoitir.openbroker.activemq.internal.messaging;
+package io.github.sudoitir.openbroker.activemq.internal;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Dispatch;
@@ -21,7 +21,7 @@ import org.apache.activemq.selector.SelectorParser;
  * one complete expression: {@code a=1) OR (1=1} closes a parenthesis itself, so composing it into {@code (<filter>)
  * AND <bound>} would escape the bound. A filter is never echoed in a refusal: it can carry sensitive literals.
  */
-final class Selectors {
+public final class Selectors {
 
     /** XPath and XQuery selectors evaluate documents inside the broker; the driver does not send them. */
     private static final Pattern XML_SELECTOR = Pattern.compile("\\b(XPATH|XQUERY)\\b");
@@ -31,11 +31,11 @@ final class Selectors {
     private Selectors() {}
 
     /** The selector of a filter, validated; empty for no filter. */
-    static String of(Optional<MessageFilter> filter) {
+    public static String of(Optional<MessageFilter> filter) {
         return filter.map(Selectors::of).orElse("");
     }
 
-    static String of(MessageFilter filter) {
+    public static String of(MessageFilter filter) {
         if (filter.dialect().equals(MessageFilter.PORTABLE)) {
             return parsed(translate(PortableFilter.parse(filter)));
         }
@@ -43,17 +43,22 @@ final class Selectors {
             throw invalid("ActiveMQ Classic filters in its own dialect, " + ActiveMqFilters.DIALECT
                     + ", or the portable one.");
         }
-        String expression = filter.expression().strip();
-        return expression.isEmpty() ? "" : parsed(expression);
+        return expression(filter.expression());
     }
 
     /** The filter bounded to messages produced at or before {@code bound}, when there is one. */
-    static String bounded(String selector, Optional<Instant> bound) {
+    public static String bounded(String selector, Optional<Instant> bound) {
         if (bound.isEmpty()) {
             return selector;
         }
         String frozen = "JMSTimestamp <= " + bound.get().toEpochMilli();
         return selector.isEmpty() ? frozen : "(" + selector + ") AND " + frozen;
+    }
+
+    /** A selector in the driver's own dialect, validated; empty for a blank one. */
+    public static String expression(String selector) {
+        String expression = selector.strip();
+        return expression.isEmpty() ? "" : parsed(expression);
     }
 
     private static String parsed(String expression) {

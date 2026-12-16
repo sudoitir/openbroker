@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
+import io.github.sudoitir.openbroker.activemq.internal.Selectors;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
 import io.github.sudoitir.openbroker.activemq.internal.openwire.DestinationNames;
 import io.github.sudoitir.openbroker.activemq.internal.openwire.LinkErrors;

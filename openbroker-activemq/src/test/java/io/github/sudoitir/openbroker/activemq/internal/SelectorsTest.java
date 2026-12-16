@@ -1,4 +1,4 @@
-package io.github.sudoitir.openbroker.activemq.internal.messaging;
+package io.github.sudoitir.openbroker.activemq.internal;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
