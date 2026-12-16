@@ -148,6 +148,15 @@ final class OpenWireSender implements Sender, OpenWireSession.Hooks<MessageProdu
                     Optional.of(attached.served().id()),
                     false));
         } catch (JMSException e) {
+            if (options.guarantee() == Guarantee.AT_LEAST_ONCE && LinkErrors.linkLevel(e)) {
+                // The send is synchronous: the link broke after the message went out and before the broker's answer
+                // came, so it may be stored. Reporting "not sent" would have the pipeline send it again as a first
+                // send; leaving it unconfirmed has the recovery send it again and say so in the receipt.
+                core.lost(
+                        attached.generation(),
+                        LinkErrors.down(attached.served().id(), "The link was lost: " + e.getMessage(), e));
+                return;
+            }
             throw fail(attached, e);
         }
     }

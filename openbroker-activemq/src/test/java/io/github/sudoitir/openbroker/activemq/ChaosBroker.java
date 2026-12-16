@@ -13,7 +13,9 @@ import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.HttpURLConnection;
 import java.net.ServerSocket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -80,6 +82,7 @@ final class ChaosBroker {
                     protected void waitUntilReady() {
                         if (serving) {
                             awaitServing(openwirePort, Duration.ofSeconds(120));
+                            awaitConsole(consolePort, Duration.ofSeconds(120));
                         } else {
                             // A standby opens no connector until it holds the lock: there is nothing to probe.
                             sleep(10_000);
@@ -155,6 +158,7 @@ final class ChaosBroker {
                 .exec();
         if (serving) {
             awaitServing(openwirePort, Duration.ofSeconds(120));
+            awaitConsole(consolePort, Duration.ofSeconds(120));
         } else {
             sleep(10_000);
         }
@@ -199,6 +203,33 @@ final class ChaosBroker {
                 }
                 sleep(500);
             }
+        }
+    }
+
+    /** Waits until the console answers on {@code port}: it starts after the transport, and Jolokia lives in it. */
+    private static void awaitConsole(int port, Duration timeout) {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            try {
+                HttpURLConnection http = (HttpURLConnection) URI.create("http://localhost:" + port + "/api/jolokia/")
+                        .toURL()
+                        .openConnection();
+                http.setConnectTimeout(2000);
+                http.setReadTimeout(2000);
+                try {
+                    // Unauthenticated, the console answers 401 once Jolokia is deployed.
+                    if (http.getResponseCode() == 401) {
+                        return;
+                    }
+                } finally {
+                    http.disconnect();
+                }
+            } catch (IOException e) {
+                if (System.nanoTime() > deadline) {
+                    throw new IllegalStateException("The console did not answer on port " + port, e);
+                }
+            }
+            sleep(500);
         }
     }
 
