@@ -202,7 +202,25 @@ class ActiveMqOperationsTest {
     }
 
     @Test
-    void anEtagIsRefusedAfterTheBacklogGrew() {
+    void aDeleteEtagIsRefusedAfterTheBacklogGrew() {
+        try (Harness h = harness()) {
+            FakeBroker broker = h.brokers.getFirst();
+            broker.queue("q1", Map.of("QueueSize", 4));
+            Operation delete = new Operation.Delete(false, true);
+            Preview preview = operations(h).preview(Q1, delete, Scope.whole());
+            broker.attributes(FakeBroker.queueName("q1")).put("QueueSize", 5);
+
+            Partial<OperationResult> result =
+                    operations(h).execute(Q1, delete, Scope.whole(), Precondition.ifMatch(preview.etag()));
+
+            assertThat(result.failures().get(NODE).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+            assertThat(result.outcomes()).containsEntry(NODE, NodeOutcome.FAILED);
+            assertThat(broker.calls()).noneMatch(c -> c.startsWith("removeQueue"));
+        }
+    }
+
+    @Test
+    void aPurgeEtagHoldsWhenTheBacklogGrew() {
         try (Harness h = harness()) {
             FakeBroker broker = h.brokers.getFirst();
             broker.queue("q1", Map.of("QueueSize", 4));
@@ -213,9 +231,8 @@ class ActiveMqOperationsTest {
             Partial<OperationResult> result =
                     operations(h).execute(Q1, Operation.purge(), Scope.whole(), Precondition.ifMatch(preview.etag()));
 
-            assertThat(result.failures().get(NODE).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
-            assertThat(result.outcomes()).containsEntry(NODE, NodeOutcome.FAILED);
-            assertThat(broker.calls()).noneMatch(c -> c.startsWith("removeMatchingMessages"));
+            assertThat(result.failures()).isEmpty();
+            assertThat(result.value().affected()).hasValue(5L);
         }
     }
 

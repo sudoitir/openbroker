@@ -1,13 +1,12 @@
 package io.github.sudoitir.openbroker.activemq.internal.openwire;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.sudoitir.openbroker.TlsMaterial;
 import java.util.List;
 import java.util.Optional;
 import javax.net.ssl.SSLContext;
-import org.apache.activemq.broker.SslContext;
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.junit.jupiter.api.Test;
 
 class OpenWireTlsTest {
@@ -37,23 +36,16 @@ class OpenWireTlsTest {
     }
 
     @Test
-    void theClientSeesTheCallersContextDuringTheDialAndTheOldOneAfter() throws Exception {
+    void aSecureAddressDialsWithTheCallersContextAndAPlainOneNeedsNone() throws Exception {
         SSLContext context = SSLContext.getDefault();
-        SslContext before = SslContext.getCurrentSslContext();
-        SSLContext seen = OpenWireTls.dialing(
-                Optional.of(material(true)),
-                () -> SslContext.getCurrentSslContext().getSSLContext());
-        assertThat(seen).isSameAs(context);
-        assertThat(SslContext.getCurrentSslContext()).isSameAs(before);
-    }
 
-    @Test
-    void theOldContextIsRestoredWhenTheDialFails() throws Exception {
-        SslContext before = SslContext.getCurrentSslContext();
-        assertThatThrownBy(() -> OpenWireTls.dialing(Optional.of(material(true)), () -> {
-                    throw new IllegalStateException("down");
-                }))
-                .isInstanceOf(IllegalStateException.class);
-        assertThat(SslContext.getCurrentSslContext()).isSameAs(before);
+        ActiveMQConnectionFactory secure = OpenWireTls.factory("ssl://localhost:61617", Optional.of(material(true)));
+
+        assertThat(secure)
+                .isInstanceOfSatisfying(
+                        OpenWireTls.MaterialFactory.class,
+                        f -> assertThat(f.context()).isSameAs(context));
+        assertThat(OpenWireTls.factory("ssl://localhost:61617", Optional.empty()))
+                .isNotInstanceOf(OpenWireTls.MaterialFactory.class);
     }
 }

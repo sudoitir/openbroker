@@ -35,6 +35,7 @@ import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Total;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Shard;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageProducer;
 import jakarta.jms.Queue;
@@ -179,6 +180,7 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
                     case Position.Earliest e -> 0L;
                     case Position.After a -> BrowseWindow.skip(a.cursor());
                     case Position.Latest l -> Long.MAX_VALUE;
+                    case Position.AtOffsets o -> offset(o);
                     default -> throw Unimplemented.of("browse a queue from " + request.position());
                 };
         long maxBody = Math.min(request.maxBodyBytes(), cluster.options().maxResponseBytes());
@@ -217,6 +219,16 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
                 sized.failure(),
                 () -> unfilteredWindow(subscription, queue)));
         return new BrowsePage(scanned.page(), report.next(), report.total(), report.bound());
+    }
+
+    /** The offset of the node that answers: how many messages of the queue's browse order to pass over. */
+    private long offset(Position.AtOffsets position) {
+        Long offset = position.offsets().get(Shard.node(served().getFirst()));
+        if (offset == null || offset < 0) {
+            throw Refusals.invalid("A browse from offsets needs a non-negative offset for the node that answers, "
+                    + served().getFirst() + ".");
+        }
+        return offset;
     }
 
     private record Scanned(

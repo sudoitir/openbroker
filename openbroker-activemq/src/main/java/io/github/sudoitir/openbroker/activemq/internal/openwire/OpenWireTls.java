@@ -1,31 +1,30 @@
 package io.github.sudoitir.openbroker.activemq.internal.openwire;
 
 import io.github.sudoitir.openbroker.TlsMaterial;
+import jakarta.jms.JMSException;
+import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
-import java.util.concurrent.locks.ReentrantLock;
 import javax.net.ssl.SSLContext;
+import org.apache.activemq.ActiveMQConnectionFactory;
 import org.apache.activemq.broker.SslContext;
+import org.apache.activemq.transport.Transport;
+import org.apache.activemq.transport.TransportFactory;
+import org.apache.activemq.util.JMSExceptionSupport;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Gives an OpenWire connection the TLS material its caller supplied. The ActiveMQ client finds its context in one
- * JVM-wide slot, read while a transport is created, so a dial sets the slot, creates its connection and restores the
- * slot under one lock: two clusters with different material never see each other's. There is no trust-all path: the
- * client verifies the server's host name unless the material says it must not.
+ * Gives an OpenWire connection the TLS material its caller supplied. The client takes its context from the factory
+ * that dials, so each connection has its own and two clusters with different material never see each other's; the
+ * driver touches no JVM-wide setting. There is no trust-all path: the client verifies the server's host name unless
+ * the material says it must not.
  */
 public final class OpenWireTls {
 
-    private static final ReentrantLock DIAL = new ReentrantLock();
-
     private OpenWireTls() {}
-
-    /** One dial, run with the slot holding the caller's context. */
-    @FunctionalInterface
-    public interface Dial<T, E extends Exception> {
-        T run() throws E;
-    }
 
     /** The URI options the material asks for on an {@code ssl://} address; empty for {@code tcp://}. */
     static List<String> uriOptions(boolean tls, Optional<TlsMaterial> material) {
@@ -47,19 +46,34 @@ public final class OpenWireTls {
         return options;
     }
 
-    /** Runs {@code dial} with {@code material}'s context in the client's slot; without material, the JVM's defaults. */
-    public static <T, E extends Exception> T dialing(Optional<TlsMaterial> material, Dial<T, E> dial) throws E {
-        if (material.isEmpty()) {
-            return dial.run();
+    /** A factory for {@code uri} that dials with {@code material}'s context, or the JVM's defaults without material. */
+    static ActiveMQConnectionFactory factory(String uri, Optional<TlsMaterial> material) {
+        return material.isEmpty()
+                ? new ActiveMQConnectionFactory(uri)
+                : new MaterialFactory(uri, material.get().context());
+    }
+
+    /** A factory whose transports use one fixed context. */
+    static final class MaterialFactory extends ActiveMQConnectionFactory {
+
+        private final transient SSLContext context;
+
+        MaterialFactory(String uri, SSLContext context) {
+            super(uri);
+            this.context = context;
         }
-        DIAL.lock();
-        SslContext previous = SslContext.getCurrentSslContext();
-        try {
-            SslContext.setCurrentSslContext(new Fixed(material.get().context()));
-            return dial.run();
-        } finally {
-            SslContext.setCurrentSslContext(previous);
-            DIAL.unlock();
+
+        SSLContext context() {
+            return context;
+        }
+
+        @Override
+        protected Transport createTransport() throws JMSException {
+            try {
+                return TransportFactory.connect(new URI(getBrokerURL()), new Fixed(context));
+            } catch (IOException | URISyntaxException | RuntimeException e) {
+                throw JMSExceptionSupport.create("Could not create Transport. Reason: " + e, e);
+            }
         }
     }
 

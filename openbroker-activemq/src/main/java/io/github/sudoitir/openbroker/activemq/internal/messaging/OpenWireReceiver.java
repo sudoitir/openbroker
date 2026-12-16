@@ -77,6 +77,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
 
     private static final int SPOILED = Integer.MIN_VALUE;
 
+    /** How long a receive waits for each message after the first, so one that is still arriving is not missed. */
+    private static final long FOLLOW_UP_MILLIS = 50;
+
     /** What a link attaches to its session: a consumer, or a browser for a receiver that only reads. */
     static final class Source {
         volatile @Nullable MessageConsumer consumer;
@@ -263,7 +266,8 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             }
         }
         while (out.size() < fresh) {
-            jakarta.jms.Message next = poll(attached, 0);
+            // A pulling consumer's no-wait receive can answer empty while a large message is still on its way.
+            jakarta.jms.Message next = poll(attached, FOLLOW_UP_MILLIS);
             if (next == null) {
                 break;
             }

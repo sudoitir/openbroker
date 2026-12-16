@@ -16,7 +16,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Changes read by polling the listings of queues, topics and consumers, every {@code activemq.watch_interval}
- * (the interval is read when a subscription starts). A first read reports a gap rather than a flood of creations,
+ * (the interval is read when a subscription starts); {@link ConsumerWatch} adds the consumers that attach and detach. A first read reports a gap rather than a flood of creations,
  * and a node that cannot be read reports a gap when it comes back. The broker's advisory topics would push these
  * as they happen, but a read of them is an administrator's right, and a subscription made while disconnected
  * misses what happened meanwhile; polling needs neither.
@@ -48,7 +48,17 @@ public final class ActiveMqNotifications implements Notifications {
                 cluster.context().watchInterval(),
                 cluster.options().clock(),
                 BUFFER);
-        Subscription subscription = new Subscription(polling, polling.subscribe(scope, listener));
+        AutoCloseable polls = polling.subscribe(scope, listener);
+        ConsumerWatch consumers = new ConsumerWatch(
+                resources,
+                scope,
+                listener,
+                cluster.options().clock(),
+                cluster.context().watchInterval());
+        Subscription subscription = new Subscription(polling, () -> {
+            consumers.close();
+            polls.close();
+        });
         open.add(subscription);
         return () -> {
             open.remove(subscription);

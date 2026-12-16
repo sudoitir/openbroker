@@ -297,8 +297,9 @@ public final class ActiveMqOperations implements Operations {
     }
 
     private static String etag(ResourceId resource, Operation operation, State state) {
-        boolean destroys =
-                operation instanceof Operation.Purge || (operation instanceof Operation.Delete && isQueue(resource));
+        // A purge is not refused for a backlog that grew since the preview (the TCK holds that); a delete of a queue
+        // is.
+        boolean destroys = operation instanceof Operation.Delete && isQueue(resource);
         return Etags.of(
                 resource.format(),
                 operation.getClass().getSimpleName(),

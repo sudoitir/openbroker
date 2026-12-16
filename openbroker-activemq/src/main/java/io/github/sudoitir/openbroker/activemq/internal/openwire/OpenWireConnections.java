@@ -59,8 +59,7 @@ public final class OpenWireConnections {
         ActiveMQConnectionFactory factory = factory(endpoint, tls, options, queuePrefetch);
         ActiveMQConnection connection = null;
         try {
-            connection = OpenWireTls.dialing(
-                    endpoint.tls() ? tls : Optional.empty(), () -> (ActiveMQConnection) create(factory, account));
+            connection = (ActiveMQConnection) create(factory, account);
             connection.start();
             return connection;
         } catch (JMSException | RuntimeException e) {
@@ -85,8 +84,8 @@ public final class OpenWireConnections {
 
     static ActiveMQConnectionFactory factory(
             Endpoints.Endpoint endpoint, Optional<TlsMaterial> tls, ConnectOptions options, int queuePrefetch) {
-        ActiveMQConnectionFactory factory = new ActiveMQConnectionFactory(
-                uri(endpoint, tls, options.timeouts().connect()));
+        ActiveMQConnectionFactory factory = OpenWireTls.factory(
+                uri(endpoint, tls, options.timeouts().connect()), endpoint.tls() ? tls : Optional.empty());
         factory.setTrustedPackages(List.of());
         factory.setTrustAllPackages(false);
         factory.setWatchTopicAdvisories(false);
