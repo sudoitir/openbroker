@@ -36,7 +36,7 @@ and it tests the SDK once more: what the SDK cannot say about Classic is fixed i
 
 ## Out of scope
 - Networks of brokers, virtual topics and composite destinations, editing `activemq.xml`, store administration.
-- Advisory-topic notifications if the work overruns (polling covers both notification cases of the TCK).
+- Advisory-topic notifications (not built; polling covers the notification cases of the TCK).
 - Deduplication `SESSION`, which Classic keeps only across its own failover transport.
 - Spring Boot support for the new driver.
 

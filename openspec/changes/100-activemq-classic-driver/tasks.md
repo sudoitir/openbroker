@@ -13,24 +13,24 @@
 - [x] 3.1 `BrowsePage.bound` and `BrowseBound`, `BrowsePageTest`
 
 ## 4. B: Jolokia client (Jolokia lane)
-- [ ] 4.1 `internal.jolokia`, `JolokiaRequest`, `JolokiaResponse`, `FixtureServer`, `JolokiaClientTest`
+- [x] 4.1 `internal.jolokia`, `JolokiaRequest`, `JolokiaResponse`, `FixtureServer`, `JolokiaClientTest`
 
 ## 5. C: OpenWire plumbing (OpenWire lane)
-- [ ] 5.1 `internal.openwire`: `Endpoints`, `OpenWireTls`, `Bodies`, `MessageCodec`, `LinkErrors`, with `BodiesTest`, `EndpointsTest`, `OpenWireTlsTest`
+- [x] 5.1 `internal.openwire`: `Endpoints`, `OpenWireTls`, `Bodies`, `MessageCodec`, `LinkErrors`, with `BodiesTest`, `EndpointsTest`, `OpenWireTlsTest`
 
 ## 6. F and G: nodes, access, resources, operations (Jolokia lane)
-- [ ] 6.1 F: nodes, access and cluster, `ActiveMqAccessTest`, `ClusterTest`
-- [ ] 6.2 G: resources and operations, `QueueAdmin`, `ListRowsTest`, `ActiveMqOperationsTest`
+- [x] 6.1 F: nodes, access and cluster, `ActiveMqAccessTest`, `ClusterTest`
+- [x] 6.2 G: resources and operations, `QueueAdmin`, `ListRowsTest`, `ActiveMqOperationsTest`
 
 ## 7. H and I: messaging (OpenWire lane)
-- [ ] 7.1 H: transport, sender, receiver and lanes, `ActiveMqTransportCapabilitiesTest`, `ActiveMqMessagingTckIT`
-- [ ] 7.2 I: browse, count and bulk, `BrowseWindowTest`, `ActiveMqBrowseIT`
+- [x] 7.1 H: transport, sender, receiver and lanes, `ActiveMqTransportCapabilitiesTest`, `ActiveMqMessagingTckIT`
+- [x] 7.2 I: browse, count and bulk, `BrowseWindowTest`, `ActiveMqBrowseIT`
 
 ## 8. J, K, L: integration
-- [ ] 8.1 J: `ActiveMqTckIT`, `ActiveMqManagementLockedIT`, `ActiveMqTlsIT`, `ActiveMqSurfaceTest`
-- [ ] 8.2 K: `ChaosBroker` and `ActiveMqChaosIT` (OpenWire lane)
-- [ ] 8.3 L: polling notifications (Jolokia lane)
-- [ ] 8.4 M: advisory notifications (slips first)
+- [x] 8.1 J: `ActiveMqTckIT`, `ActiveMqManagementLockedIT`, `ActiveMqTlsIT`, `ActiveMqSurfaceTest`
+- [x] 8.2 K: `ChaosBroker` and `ActiveMqChaosIT` (OpenWire lane); compiled, not run locally: the CI chaos leg runs it
+- [x] 8.3 L: polling notifications (Jolokia lane)
+- [ ] 8.4 M: advisory notifications (slips first). Deferred: not built, polling is the only stream (design.md, As built)
 
 ## 9. N: docs and release
 - [x] 9.1 ADR-0046, ADR-0047, ADR-0048 (supersedes ADR-0009), ADR index

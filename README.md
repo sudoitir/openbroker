@@ -313,7 +313,7 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
   receiving and browsing still work over OpenWire.
 - **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
   copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
-  producers are listed. Etags do not name an incarnation (ADR-0034).
+  producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
 - **Failover is the driver's.** The driver dials the node that served last, then the others, and names the serving
   node on every link event; the client's `failover:` transport is not used, and two nodes serving at once are
   refused (ADR-0046).
@@ -328,7 +328,8 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
 - **Security.** TLS hostname verification stays on unless the TLS material turns it off; there is no trust-all
   path. Object message bodies are returned as bytes and never deserialized, and an object send is refused.
   Composite and option-carrying destination names are refused.
-- **Events** come from polling the queue, topic and consumer listings. Advisory topics are not read.
+- **Events** come from polling the queue, topic and consumer listings, which also reports consumers attaching and
+  detaching. Advisory topics are not read.
 
 ## Spring Boot
 

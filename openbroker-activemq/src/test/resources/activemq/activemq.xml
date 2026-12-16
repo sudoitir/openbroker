@@ -29,12 +29,14 @@
                 <map>
                     <authorizationMap>
                         <authorizationEntries>
+                            <!-- The entries a destination matches are combined, so the restricted account's rights
+                                 are patterns of at most two segments after tck: tck.denied.x.* is not among them. -->
                             <authorizationEntry queue=">" read="admins" write="admins" admin="admins"/>
                             <authorizationEntry topic=">" read="admins" write="admins" admin="admins"/>
-                            <authorizationEntry queue="tck.>" read="admins,users" write="admins,users" admin="admins,users"/>
-                            <authorizationEntry topic="tck.>" read="admins,users" write="admins,users" admin="admins,users"/>
-                            <authorizationEntry queue="tck.denied.>" read="admins" write="admins" admin="admins"/>
-                            <authorizationEntry topic="tck.denied.>" read="admins" write="admins" admin="admins"/>
+                            <authorizationEntry queue="tck.*" read="admins,users" write="admins,users" admin="admins,users"/>
+                            <authorizationEntry queue="tck.*.*" read="admins,users" write="admins,users" admin="admins,users"/>
+                            <authorizationEntry topic="tck.*" read="admins,users" write="admins,users" admin="admins,users"/>
+                            <authorizationEntry topic="tck.*.*" read="admins,users" write="admins,users" admin="admins,users"/>
                             <authorizationEntry topic="ActiveMQ.Advisory.>" read="admins,users" write="admins,users" admin="admins,users"/>
                         </authorizationEntries>
                     </authorizationMap>
