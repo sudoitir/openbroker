@@ -9,6 +9,7 @@ import io.github.sudoitir.openbroker.Outcome;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Permit;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
@@ -424,6 +425,19 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
                     Dispatch.NOT_SENT,
                     null,
                     "Only a dead-letter queue has messages to retry, and " + queue.name() + " is not one.");
+        }
+    }
+
+    /**
+     * Whether the data endpoint takes the account: judged from a connection alone, with no management. Which
+     * destinations the account may use is known only when it uses them.
+     */
+    public Assessment assessData() {
+        try {
+            connection();
+            return Assessment.available("The serving node accepted the account on its OpenWire endpoint.");
+        } catch (BrokerException e) {
+            return Assessment.unavailable(String.valueOf(e.getMessage()), Optional.empty());
         }
     }
 

@@ -36,7 +36,7 @@ public final class ActiveMqMessaging implements MessagingPlane {
         if (capability.equals(Capability.BROWSE)
                 || capability.equals(Capability.SEND)
                 || capability.equals(Capability.RECEIVE)) {
-            return Optional.of(Assessment.unknown("The ActiveMQ Classic driver does not judge messaging access yet."));
+            return Optional.of(messages.assessData());
         }
         return Optional.empty();
     }
