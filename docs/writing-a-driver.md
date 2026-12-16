@@ -1,7 +1,7 @@
 # Writing a driver
 
 A driver teaches OpenBroker one system. It is a class that implements the driver SPI, a registration file, and a test
-class that runs the TCK against a real broker. The Artemis, Kafka and RabbitMQ drivers are the worked examples.
+class that runs the TCK against a real broker. The Artemis, Kafka, RabbitMQ and ActiveMQ Classic drivers are the worked examples.
 
 ## The SPI
 

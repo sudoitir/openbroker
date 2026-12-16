@@ -33,6 +33,6 @@
 - [ ] 8.4 M: advisory notifications (slips first)
 
 ## 9. N: docs and release
-- [ ] 9.1 ADR-0046, ADR-0047, ADR-0048 (supersedes ADR-0009), ADR index
-- [ ] 9.2 README systems table and Classic section, `CLAUDE.md`, `docs/writing-a-driver.md`, `release.yml` comment
+- [x] 9.1 ADR-0046, ADR-0047, ADR-0048 (supersedes ADR-0009), ADR index
+- [x] 9.2 README systems table and Classic section, `CLAUDE.md`, `docs/writing-a-driver.md`, `release.yml` comment
 - [ ] 9.3 CI green on every leg, review, archive, release 0.18.0
