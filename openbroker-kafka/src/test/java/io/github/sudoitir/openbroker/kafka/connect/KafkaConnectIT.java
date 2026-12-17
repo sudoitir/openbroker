@@ -228,6 +228,17 @@ class KafkaConnectIT {
     }
 
     @Test
+    void aCreateOfAClassTheWorkerDoesNotHaveIsInvalidAndLeaksNothing() {
+        assertThatThrownBy(() -> catalog.previewCreate(
+                        unique("nope"),
+                        Map.of("connector.class", "no.such.Connector", "db.token", SECRET, "topics", "t")))
+                .isInstanceOfSatisfying(BrokerException.class, e -> {
+                    assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+                    assertThat(e.getMessage()).contains("no.such.Connector").doesNotContain(SECRET);
+                });
+    }
+
+    @Test
     void aSettingThePluginTypesAsAPasswordIsMaskedEvenWhenItsNameSaysNothing() {
         // ssl.keystore.key is typed PASSWORD by the mirror connector; no word in its name says so.
         assertThat(Sensitivity.sensitiveName("ssl.keystore.key")).isFalse();

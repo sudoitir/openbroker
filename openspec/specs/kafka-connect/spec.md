@@ -60,7 +60,7 @@ The driver SHALL list connectors, failed ones first and then by name, bounded by
 
 ### Requirement: Secrets never leave the driver
 
-The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. A failed validation call SHALL NOT echo any value of its request, in the exception or in the log, because which of them are secrets is what that call finds out. If the worker does not have the plugin, the name rule SHALL still apply. If the plugin cannot be asked its types for any other reason, the read SHALL fail with `UNAVAILABLE` and no value, rather than return a secret as plain or hash it into an etag.
+The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. A failed validation call SHALL NOT echo any value of its request, in the exception or in the log, because which of them are secrets is what that call finds out. Whether the worker has the plugin SHALL be read from its plugin list, not inferred from a validation failure, since a worker answers a missing plugin's validation with a 400 (an older one with a 500). If it does not have the plugin (an orphaned connector), only the name rule SHALL apply, which suffices to list, read, delete, pause, resume and restart the connector, and a create or a settings change of that plugin SHALL be refused with `INVALID_ARGUMENT` saying the cluster has no such plugin. If the worker has the plugin and it cannot be asked its types, the read SHALL fail with `UNAVAILABLE` and no value, rather than return a secret as plain or hash it into an etag.
 
 #### Scenario: A named secret
 
@@ -76,6 +76,16 @@ The driver SHALL mask a setting on every path a value leaves by, because Connect
 
 - **WHEN** the worker fails a validation and its message repeats a value of the request that the plugin types as a password under an innocent name
 - **THEN** the value is in neither the exception message nor the log line
+
+#### Scenario: An orphaned connector
+
+- **WHEN** a connector is listed whose plugin is no longer installed, and the worker answers that plugin's validation with 400
+- **THEN** the list, the read, a delete and a pause of it work with its secrets masked by name, no other connector is hidden, and a settings change or a create of that class is `INVALID_ARGUMENT` without any value
+
+#### Scenario: A create of a class the worker does not have
+
+- **WHEN** a caller previews a create with a connector class the worker does not have
+- **THEN** the call fails with `INVALID_ARGUMENT` naming the class and no value of the request
 
 #### Scenario: The plugin cannot be asked
 

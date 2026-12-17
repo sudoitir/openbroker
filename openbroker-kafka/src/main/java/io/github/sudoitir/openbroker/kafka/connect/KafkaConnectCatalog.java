@@ -39,6 +39,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.Collectors;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -54,6 +56,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     private static final Duration PROBE = Duration.ofSeconds(2);
     private static final int TRACE_CAP = 8192;
+    private static final Duration INSTALLED_FOR = Duration.ofSeconds(2);
     private static final int READ_BACK_TRIES = 3;
     private static final Duration READ_BACK_PAUSE = Duration.ofMillis(200);
     private static final String NAME = "name";
@@ -77,6 +80,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     private final KafkaCluster cluster;
     private final CappedHttp http = new CappedHttp();
+    private final AtomicReference<Installed> installed = new AtomicReference<>();
 
     public KafkaConnectCatalog(KafkaCluster cluster) {
         this.cluster = cluster;
@@ -270,6 +274,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         String connector = required(name);
         Map<String, String> body = createConfig(connector, config);
         String plugin = body.get(CONNECTOR_CLASS);
+        requireInstalled(plugin);
         Validation validation = validate(plugin, body);
         List<ConfigError> errors = new ArrayList<>(validation.errors());
         if (exists(connector)) {
@@ -300,6 +305,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         String connector = required(name);
         Objects.requireNonNull(condition, "condition");
         Map<String, String> body = createConfig(connector, config);
+        requireInstalled(body.get(CONNECTOR_CLASS));
         Optional<Current> now = currentOrAbsent(connector);
         requireMatch(
                 condition, now.map(c -> c.etag(typed(c.plugin()))).orElseGet(() -> ConnectEtags.absent(connector)));
@@ -327,6 +333,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Objects.requireNonNull(edit, "edit");
         Current current = current(required(name));
         Map<String, String> merged = merged(current, edit);
+        requireInstalled(current.plugin());
         Validation validation = validate(current.plugin(), withName(current.name(), merged));
         // The etag is the one connector(), update() and delete() compute, so it is taken with the same typing; the
         // masking also covers what the merged settings are typed as.
@@ -364,6 +371,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Objects.requireNonNull(edit, "edit");
         Objects.requireNonNull(condition, "condition");
         Current current = current(required(name));
+        requireInstalled(current.plugin());
         Sensitivity sensitivity = typed(current.plugin());
         requireMatch(condition, current.etag(sensitivity));
         Map<String, String> merged = merged(current, edit);
@@ -683,14 +691,15 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     // ---- typing and validation ----
 
-    private record Validation(Set<String> passwords, List<ConfigError> errors, boolean pluginMissing) {}
+    private record Validation(Set<String> passwords, List<ConfigError> errors) {}
 
     /**
-     * What the plugin types as a password. A plugin the worker does not have leaves only the name rule. Any other
-     * failure to ask fails the read: a secret typed as one must not be returned as plain or hashed into an etag.
+     * What the plugin types as a password. A plugin the worker does not have (an orphaned connector's) cannot be asked, so
+     * only the name rule applies; that is enough to read, delete and control it. For a plugin the worker has, any failure
+     * to ask fails the read: a secret typed as one must not be returned as plain or hashed into an etag.
      */
     private Sensitivity typed(String plugin) {
-        if (plugin.isEmpty()) {
+        if (plugin.isEmpty() || !installed(plugin)) {
             return new Sensitivity(Set.of());
         }
         Map<String, String> probe = new TreeMap<>();
@@ -698,6 +707,34 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         probe.put(NAME, "openbroker-typing");
         return new Sensitivity(validate(plugin, probe).passwords());
     }
+
+    /**
+     * Whether the worker has {@code plugin}. A worker answers a missing plugin's validation with a 400 (an older one with
+     * a 500), which cannot be told from any other failure, so the plugin list is what says. It is kept for a moment, since
+     * one call asks several times, and a worker's plugins change only when it restarts.
+     */
+    private boolean installed(String plugin) {
+        long now = System.nanoTime();
+        Installed known = installed.get();
+        if (known == null || now - known.at() > INSTALLED_FOR.toNanos()) {
+            known = new Installed(
+                    plugins().stream().map(ConnectorPlugin::className).collect(Collectors.toSet()), now);
+            installed.set(known);
+        }
+        return known.classes().contains(plugin);
+    }
+
+    /** Refuses a change to a plugin the worker does not have, in words, before any value is sent. */
+    private void requireInstalled(String plugin) {
+        if (!installed(plugin)) {
+            throw refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    "The Connect cluster has no plugin " + plugin + ".");
+        }
+    }
+
+    private record Installed(Set<String> classes, long at) {}
 
     private Validation validate(String plugin, Map<String, String> config) {
         // Which of these values are secrets is what this call finds out, so none that is not plainly a plain setting
@@ -717,12 +754,6 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 JSON.writeValueAsBytes(config),
                 false,
                 secrets);
-        if (reply.status() == 404) {
-            return new Validation(
-                    Set.of(),
-                    List.of(new ConfigError(CONNECTOR_CLASS, "The Connect cluster has no plugin " + plugin + ".")),
-                    true);
-        }
         JsonNode body = json(ok(reply, false, secrets));
         Set<String> passwords = new HashSet<>();
         for (JsonNode item : body.path("configs")) {
@@ -738,7 +769,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 errors.add(new ConfigError(key, redactor().apply(Sensitivity.scrub(error.asString(), hidden))));
             }
         }
-        return new Validation(passwords, errors, false);
+        return new Validation(passwords, errors);
     }
 
     // ---- HTTP ----

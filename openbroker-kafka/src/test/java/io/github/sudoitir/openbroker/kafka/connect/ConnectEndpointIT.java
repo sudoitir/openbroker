@@ -187,6 +187,8 @@ class ConnectEndpointIT {
                         "{\"name\":\"p.Sink\",\"error_count\":0,\"configs\":[{\"definition\":{\"name\":\"x.pin\",\"type\":\""
                                 + (lastBody.contains("\"mode\":\"secure\"") ? "PASSWORD" : "STRING")
                                 + "\"},\"value\":{\"name\":\"x.pin\",\"errors\":[]}}]}");
+            case "/connector-plugins" ->
+                new Answer(200, "[{\"class\":\"p.Sink\",\"type\":\"sink\",\"version\":\"1\"}]");
             default -> new Answer(200, "[]");
         };
     }
@@ -360,19 +362,64 @@ class ConnectEndpointIT {
         }
     }
 
-    @Test
-    void aPluginTheWorkerDoesNotHaveLeavesTheNameRule() {
-        script = (method, path) -> path.equals("/connectors/c/config")
-                ? new Answer(
+    private static final String ORPHAN_CONFIG =
+            "{\"connector.class\":\"gone.Sink\",\"topics\":\"t\",\"name\":\"o\",\"x.secret\":\"orphan-value-77\"}";
+
+    /** A worker where connector o's plugin is gone: it is not in the plugin list and validation answers 400. */
+    private static Answer withOrphan(String method, String path) {
+        return switch (path) {
+            case "/connectors?expand=status&expand=info" ->
+                new Answer(
                         200,
-                        "{\"connector.class\":\"gone.Sink\",\"topics\":\"t\",\"name\":\"c\",\"x.secret\":\"1234\"}")
-                : path.startsWith("/connector-plugins/")
-                        ? new Answer(404, "{\"error_code\":404,\"message\":\"not found\"}")
-                        : running(method, path);
+                        "{\"c\":{\"info\":{\"name\":\"c\",\"config\":{\"connector.class\":\"p.Sink\",\"name\":\"c\",\"topics\":\"t\"},\"type\":\"sink\"},"
+                                + "\"status\":{\"name\":\"c\",\"connector\":{\"state\":\"RUNNING\",\"worker_id\":\"w\"},\"tasks\":[],\"type\":\"sink\"}},"
+                                + "\"o\":{\"info\":{\"name\":\"o\",\"config\":" + ORPHAN_CONFIG + ",\"type\":\"sink\"},"
+                                + "\"status\":{\"name\":\"o\",\"connector\":{\"state\":\"FAILED\",\"worker_id\":\"w\",\"trace\":\"no plugin gone.Sink\"},\"tasks\":[],\"type\":\"sink\"}}}");
+            case "/connectors/o/config" -> new Answer(200, ORPHAN_CONFIG);
+            case "/connectors/o/status" ->
+                new Answer(
+                        200,
+                        "{\"name\":\"o\",\"connector\":{\"state\":\"FAILED\",\"worker_id\":\"w\"},\"tasks\":[],\"type\":\"sink\"}");
+            case "/connector-plugins/gone.Sink/config/validate" ->
+                new Answer(
+                        400,
+                        "{\"error_code\":400,\"message\":\"Failed to find any class that implements Connector and which name matches gone.Sink\"}");
+            default -> running(method, path);
+        };
+    }
+
+    @Test
+    void anOrphanedConnectorWhosePluginIsGoneIsReadAndRemovedWithTheNameRuleAndHidesNoOther() {
+        script = ConnectEndpointIT::withOrphan;
         try (ClusterConnection connection = connection(Map.of())) {
-            Connector connector = catalog(connection).connector("c");
-            assertThat(connector.config()).containsEntry("x.secret", new ConfigValue.Masked());
-            assertThat(connector.toString()).doesNotContain("1234");
+            ConnectCatalog catalog = catalog(connection);
+            Connectors all = catalog.connectors(10);
+            assertThat(all.items()).extracting(Connector::name).containsExactly("o", "c");
+            assertThat(all.items().get(0).config()).containsEntry("x.secret", new ConfigValue.Masked());
+            Connector orphan = catalog.connector("o");
+            assertThat(orphan.state()).isEqualTo(ConnectorState.FAILED);
+            assertThat(orphan.config()).containsEntry("x.secret", new ConfigValue.Masked());
+            assertThat(orphan.toString()).doesNotContain("orphan-value-77");
+            assertThat(catalog.previewDelete("o").valid()).isTrue();
+            assertThat(catalog.previewControl("o", new ConnectorControl.Pause()).valid())
+                    .isTrue();
+            catalog.delete("o", Precondition.none());
+        }
+    }
+
+    @Test
+    void aChangeToAConnectorWhosePluginIsGoneIsRefusedAsInvalidWithoutALeak() {
+        script = ConnectEndpointIT::withOrphan;
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            BrokerException update =
+                    failure(() -> catalog.previewUpdate("o", ConfigEdit.set(Map.of("x.secret", TYPED))));
+            assertThat(update.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(update.getMessage()).contains("no plugin gone.Sink").doesNotContain(TYPED);
+            BrokerException create = failure(
+                    () -> catalog.previewCreate("n", Map.of("connector.class", "gone.Sink", "x.secret", TYPED)));
+            assertThat(create.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(create.getMessage()).doesNotContain(TYPED);
         }
     }
 
