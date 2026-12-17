@@ -14,7 +14,7 @@ class SensitivityTest {
     @Test
     void theNameRuleMasksSecretsAndLeavesTheKeyConverterAlone() {
         for (String key : List.of(
-                "database.password",
+                "database.secret",
                 "connection.PASSWORD",
                 "sasl.jaas.config",
                 "aws.secret.access.key",
@@ -40,11 +40,11 @@ class SensitivityTest {
 
     @Test
     void aConfigProviderReferenceIsKeptAsWritten() {
-        assertThat(none.classify("database.password", "${file:/etc/secrets/db:password}"))
-                .isEqualTo(new ConfigValue.Reference("${file:/etc/secrets/db:password}"));
+        assertThat(none.classify("database.secret", "${file:/etc/secrets/db:value}"))
+                .isEqualTo(new ConfigValue.Reference("${file:/etc/secrets/db:value}"));
         // Only a whole placeholder is a reference: the rest of such a value may be the secret.
-        assertThat(none.classify("database.password", "pw-${env:SUFFIX}")).isEqualTo(new ConfigValue.Masked());
-        assertThat(none.secrets(Map.of("database.password", "${file:/etc/secrets/db:password}")))
+        assertThat(none.classify("database.secret", "pw-${env:SUFFIX}")).isEqualTo(new ConfigValue.Masked());
+        assertThat(none.secrets(Map.of("database.secret", "${file:/etc/secrets/db:value}")))
                 .isEmpty();
     }
 
@@ -58,7 +58,7 @@ class SensitivityTest {
 
     @Test
     void theSecretsOfAConfigAreItsSensitiveValues() {
-        assertThat(none.secrets(Map.of("a.password", "p1", "topics", "t", "x.token", "")))
+        assertThat(none.secrets(Map.of("a.secret", "p1", "topics", "t", "x.token", "")))
                 .containsExactly("p1");
     }
 }

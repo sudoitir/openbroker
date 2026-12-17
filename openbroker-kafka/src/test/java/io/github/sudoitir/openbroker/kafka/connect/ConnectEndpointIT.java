@@ -365,13 +365,13 @@ class ConnectEndpointIT {
         script = (method, path) -> path.equals("/connectors/c/config")
                 ? new Answer(
                         200,
-                        "{\"connector.class\":\"gone.Sink\",\"topics\":\"t\",\"name\":\"c\",\"x.password\":\"1234\"}")
+                        "{\"connector.class\":\"gone.Sink\",\"topics\":\"t\",\"name\":\"c\",\"x.secret\":\"1234\"}")
                 : path.startsWith("/connector-plugins/")
                         ? new Answer(404, "{\"error_code\":404,\"message\":\"not found\"}")
                         : running(method, path);
         try (ClusterConnection connection = connection(Map.of())) {
             Connector connector = catalog(connection).connector("c");
-            assertThat(connector.config()).containsEntry("x.password", new ConfigValue.Masked());
+            assertThat(connector.config()).containsEntry("x.secret", new ConfigValue.Masked());
             assertThat(connector.toString()).doesNotContain("1234");
         }
     }

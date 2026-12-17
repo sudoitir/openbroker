@@ -18,11 +18,11 @@ class ConnectEtagsTest {
 
     @Test
     void aSecretsValueIsNotPartOfTheEtagButItsNameIs() {
-        String first = etag(Map.of("topics", "t", "db.password", "one"), ConnectorState.RUNNING);
-        assertThat(etag(Map.of("topics", "t", "db.password", "two"), ConnectorState.RUNNING))
+        String first = etag(Map.of("topics", "t", "db.token", "one"), ConnectorState.RUNNING);
+        assertThat(etag(Map.of("topics", "t", "db.token", "two"), ConnectorState.RUNNING))
                 .isEqualTo(first);
         assertThat(etag(Map.of("topics", "t"), ConnectorState.RUNNING)).isNotEqualTo(first);
-        assertThat(etag(Map.of("topics", "t", "other.password", "one"), ConnectorState.RUNNING))
+        assertThat(etag(Map.of("topics", "t", "other.token", "one"), ConnectorState.RUNNING))
                 .isNotEqualTo(first);
     }
 
@@ -36,8 +36,8 @@ class ConnectEtagsTest {
 
     @Test
     void aReferenceIsPlainTextToTheEtagBecauseItIsNotTheSecret() {
-        assertThat(etag(Map.of("db.password", "${file:/a:b}"), ConnectorState.RUNNING))
-                .isNotEqualTo(etag(Map.of("db.password", "${file:/a:c}"), ConnectorState.RUNNING));
+        assertThat(etag(Map.of("db.token", "${file:/a:b}"), ConnectorState.RUNNING))
+                .isNotEqualTo(etag(Map.of("db.token", "${file:/a:c}"), ConnectorState.RUNNING));
     }
 
     @Test
