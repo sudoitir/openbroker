@@ -61,7 +61,8 @@ public final class CappedHttp implements AutoCloseable {
 
         @Override
         public String toString() {
-            return "Reply[status=" + status + ", body=" + Arrays.toString(body) + "]";
+            // A body may hold a credential or a secret setting, so it is never printed.
+            return "Reply[status=" + status + ", bytes=" + body.length + "]";
         }
     }
 

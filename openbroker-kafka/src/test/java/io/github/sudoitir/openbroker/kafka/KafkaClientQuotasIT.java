@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.kafka;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assumptions.assumeThat;
 
 import io.github.sudoitir.openbroker.BrokerDrivers;
 import io.github.sudoitir.openbroker.BrokerException;
@@ -62,6 +63,11 @@ class KafkaClientQuotasIT {
                 .findFirst();
     }
 
+    /** The entity's quota once the broker asked has caught up with the write: brokers serve metadata from their own copies. */
+    private static Optional<ClientQuota> found(QuotaEntity entity, boolean present) {
+        return Kafka.eventually(() -> find(entity), quota -> quota.isPresent() == present);
+    }
+
     @Test
     void theClusterServesQuotas() {
         Assessment assessment = quotas.capability();
@@ -86,10 +92,10 @@ class KafkaClientQuotasIT {
                 set(PRODUCE, 1_000_000),
                 Precondition.ifMatch(preview.preview().etag()));
         assertThat(written.limits()).containsEntry(PRODUCE, 1_000_000.0);
-        assertThat(find(entity)).map(ClientQuota::limits).contains(Map.of(PRODUCE, 1_000_000.0));
+        assertThat(found(entity, true)).map(ClientQuota::limits).contains(Map.of(PRODUCE, 1_000_000.0));
 
         quotas.apply(entity, Map.of(PRODUCE, Optional.empty()), Precondition.none());
-        assertThat(find(entity)).isEmpty();
+        assertThat(found(entity, false)).isEmpty();
     }
 
     @Test
@@ -124,6 +130,7 @@ class KafkaClientQuotasIT {
         String etag = quotas.preview(entity, set(PRODUCE, 5.0)).preview().etag();
         QuotaEntity other = user(Kafka.unique("other"));
         quotas.apply(other, set(PRODUCE, 9.0), Precondition.none());
+        assertThat(found(other, true)).isPresent();
         try {
             assertThatThrownBy(() -> quotas.apply(entity, set(PRODUCE, 5.0), Precondition.ifMatch(etag)))
                     .isInstanceOfSatisfying(BrokerException.class, e -> {
@@ -146,6 +153,9 @@ class KafkaClientQuotasIT {
 
     @Test
     void anIpQuotaIsHeldByItsOwnRow() {
+        assumeThat(quotas.capability().reason())
+                .as("the brokers take IP quotas")
+                .contains("IP quotas included");
         QuotaEntity ip = QuotaEntity.of(Part.named(QuotaEntityType.IP, "203.0.113.7"));
         quotas.apply(ip, set("connection_creation_rate", 5.0), Precondition.none());
         try {
@@ -163,9 +173,11 @@ class KafkaClientQuotasIT {
         QuotaEntity entity = user(name);
         quotas.apply(entity, set(PRODUCE, 3.0), Precondition.none());
         try {
-            List<QuotaEntity> byName = quotas.list(QuotaFilter.of(QuotaEntityType.USER, name)).stream()
-                    .map(ClientQuota::entity)
-                    .toList();
+            List<QuotaEntity> byName = Kafka.eventually(
+                    () -> quotas.list(QuotaFilter.of(QuotaEntityType.USER, name)).stream()
+                            .map(ClientQuota::entity)
+                            .toList(),
+                    list -> !list.isEmpty());
             assertThat(byName).containsExactly(entity);
             assertThat(quotas.list(QuotaFilter.of(QuotaEntityType.CLIENT_ID)))
                     .noneMatch(quota -> quota.entity().equals(entity));

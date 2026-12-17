@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.connect;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,6 +25,13 @@ final class Sensitivity {
     /** @param typed the keys the plugin types as passwords */
     Sensitivity(Set<String> typed) {
         this.typed = Set.copyOf(typed);
+    }
+
+    /** These typed keys and {@code more}. */
+    Sensitivity and(Set<String> more) {
+        Set<String> all = new HashSet<>(typed);
+        all.addAll(more);
+        return new Sensitivity(all);
     }
 
     static boolean sensitiveName(String key) {

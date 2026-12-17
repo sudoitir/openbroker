@@ -47,6 +47,7 @@ class ConnectEndpointIT {
     private static BrokerDrivers drivers;
     private static HttpServer server;
     private static volatile BiFunction<String, String, Answer> script = (method, path) -> new Answer(200, "{}");
+    private static volatile String lastBody = "";
     private static final List<String> authorizations = new CopyOnWriteArrayList<>();
 
     @BeforeAll
@@ -59,7 +60,7 @@ class ConnectEndpointIT {
             if (header != null) {
                 authorizations.add(header);
             }
-            exchange.getRequestBody().readAllBytes();
+            lastBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             String path = exchange.getRequestURI().getPath()
                     + (exchange.getRequestURI().getQuery() == null
                             ? ""
@@ -160,15 +161,69 @@ class ConnectEndpointIT {
     private static Answer running(String method, String path) {
         return switch (path) {
             case "/connectors/c/config" ->
-                new Answer(200, "{\"connector.class\":\"p.Sink\",\"topics\":\"t\",\"name\":\"c\"}");
+                new Answer(200, "{\"connector.class\":\"p.Sink\",\"topics\":\"t\",\"name\":\"c\",\"x.pin\":\"1234\"}");
             case "/connectors/c/status" ->
                 new Answer(
                         200,
                         "{\"name\":\"c\",\"connector\":{\"state\":\"RUNNING\",\"worker_id\":\"w\"},\"tasks\":[],\"type\":\"sink\"}");
+            // The plugin types x.pin as a password only when it is asked about a connector in secure mode.
             case "/connector-plugins/p.Sink/config/validate" ->
-                new Answer(200, "{\"name\":\"p.Sink\",\"error_count\":0,\"configs\":[]}");
+                new Answer(
+                        200,
+                        "{\"name\":\"p.Sink\",\"error_count\":0,\"configs\":[{\"definition\":{\"name\":\"x.pin\",\"type\":\""
+                                + (lastBody.contains("\"mode\":\"secure\"") ? "PASSWORD" : "STRING")
+                                + "\"},\"value\":{\"name\":\"x.pin\",\"errors\":[]}}]}");
             default -> new Answer(200, "[]");
         };
+    }
+
+    @Test
+    void anUpdateIsNotRefusedAsStaleWhenTheMergedSettingsAreTypedDifferently() {
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            script = (method, path) -> running(method, path);
+            ConfigEdit edit = ConfigEdit.set(Map.of("mode", "secure"));
+            ConnectorPreview preview = catalog.previewUpdate("c", edit);
+            assertThat(preview.valid()).isTrue();
+            // The preview's etag is the one a read of the connector shows, whatever the merged settings are typed as.
+            assertThat(preview.preview().etag())
+                    .isEqualTo(catalog.connector("c").etag());
+            assertThat(catalog.update(
+                                    "c",
+                                    edit,
+                                    Precondition.ifMatch(preview.preview().etag()))
+                            .name())
+                    .isEqualTo("c");
+        }
+    }
+
+    @Test
+    void aTraceIsScrubbedOfTheEndpointCredentialToo() {
+        script = (method, path) -> path.equals("/connectors/c/status")
+                ? new Answer(
+                        200,
+                        "{\"name\":\"c\",\"connector\":{\"state\":\"FAILED\",\"worker_id\":\"w\",\"trace\":\"auth failed for ops:"
+                                + PASSWORD
+                                + "\"},\"tasks\":[{\"id\":0,\"state\":\"FAILED\",\"worker_id\":\"w\",\"trace\":\"login "
+                                + PASSWORD + " refused\"}],\"type\":\"sink\"}")
+                : running(method, path);
+        try (ClusterConnection connection = connection(Map.of(KafkaOptions.CONNECT_CREDENTIALS, "ops:" + PASSWORD))) {
+            Connector connector = catalog(connection).connector("c");
+            assertThat(connector.trace()).isPresent();
+            assertThat(connector.trace().get().text()).doesNotContain(PASSWORD);
+            assertThat(connector.tasks().get(0).trace().orElseThrow().text()).doesNotContain(PASSWORD);
+            assertThat(connector.toString()).doesNotContain(PASSWORD);
+        }
+    }
+
+    @Test
+    void aRedirectIsRefusedAndNotFollowed() {
+        script = (method, path) -> new Answer(302, "{}");
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection).connectors(5));
+            assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
+            assertThat(e.info().reason()).isEqualTo(ErrorReasons.ENDPOINT_NOT_FOUND);
+        }
     }
 
     @Test

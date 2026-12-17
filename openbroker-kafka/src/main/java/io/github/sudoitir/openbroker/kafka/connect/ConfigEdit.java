@@ -25,6 +25,12 @@ public record ConfigEdit(Map<String, String> set, Set<String> remove) {
         }
     }
 
+    /** The keys only: the values of an edit may be secrets. */
+    @Override
+    public String toString() {
+        return "ConfigEdit[set=" + set.keySet() + ", remove=" + remove + "]";
+    }
+
     public static ConfigEdit set(Map<String, String> set) {
         return new ConfigEdit(set, Set.of());
     }

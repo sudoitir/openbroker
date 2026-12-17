@@ -228,7 +228,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 ConnectEtags.of(name, type, plugin, raw, sensitivity, connectorState));
     }
 
-    private static List<ConnectorTask> tasks(JsonNode nodes, List<String> secrets) {
+    private List<ConnectorTask> tasks(JsonNode nodes, List<String> secrets) {
         List<ConnectorTask> out = new ArrayList<>();
         for (JsonNode node : nodes) {
             out.add(new ConnectorTask(
@@ -241,12 +241,12 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         return out;
     }
 
-    private static Optional<Trace> trace(JsonNode node, List<String> secrets) {
+    private Optional<Trace> trace(JsonNode node, List<String> secrets) {
         String text = node.asString();
         if (text.isEmpty()) {
             return Optional.empty();
         }
-        String scrubbed = Sensitivity.scrub(text, secrets);
+        String scrubbed = redactor().apply(Sensitivity.scrub(text, secrets));
         boolean cut = scrubbed.length() > TRACE_CAP;
         return Optional.of(new Trace(cut ? scrubbed.substring(0, TRACE_CAP) : scrubbed, cut));
     }
@@ -306,7 +306,10 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Current current = current(required(name));
         Map<String, String> merged = merged(current, edit);
         Validation validation = validate(current.plugin(), withName(current.name(), merged));
-        Sensitivity sensitivity = new Sensitivity(validation.passwords());
+        // The etag is the one connector(), update() and delete() compute, so it is taken with the same typing; the
+        // masking also covers what the merged settings are typed as.
+        Sensitivity typing = typed(current.plugin());
+        Sensitivity sensitivity = typing.and(validation.passwords());
         List<ConfigChange> changes = new ArrayList<>();
         Set<String> keys = new TreeSet<>(edit.set().keySet());
         keys.addAll(edit.remove());
@@ -320,7 +323,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 ? List.of("Changes nothing: the settings are as they are.")
                 : List.of("Restarts the connector's " + current.tasks().size() + " tasks with the new settings.");
         return new ConnectorPreview(
-                preview(changes, new Estimate(Count.exact(current.tasks().size()), "task"), current.etag(sensitivity)),
+                preview(changes, new Estimate(Count.exact(current.tasks().size()), "task"), current.etag(typing)),
                 changes,
                 validation.errors(),
                 validation.errors().isEmpty(),
@@ -656,7 +659,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         for (JsonNode item : body.path("configs")) {
             String key = item.path("definition").path(NAME).asString();
             for (JsonNode error : item.path("value").path("errors")) {
-                errors.add(new ConfigError(key, Sensitivity.scrub(error.asString(), hidden)));
+                errors.add(new ConfigError(key, redactor().apply(Sensitivity.scrub(error.asString(), hidden))));
             }
         }
         return new Validation(passwords, errors);
