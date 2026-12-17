@@ -290,10 +290,12 @@ class KafkaConnectIT {
                 assertThat(change.before()).contains(new ConfigValue.Masked());
                 assertThat(change.after()).contains(new ConfigValue.Masked());
             });
+            // A secret in the edit is changed whatever it is set to: comparing it would tell a caller whether a guess
+            // is right.
             ConnectorPreview same = catalog.previewUpdate(name, ConfigEdit.set(Map.of("db.password", SECRET)));
             assertThat(same.changes())
                     .singleElement()
-                    .satisfies(change -> assertThat(change.kind()).isEqualTo(ConfigChange.Kind.UNCHANGED));
+                    .satisfies(change -> assertThat(change.kind()).isEqualTo(ConfigChange.Kind.CHANGED));
             assertThat(rotate.toString()).doesNotContain(SECRET);
         } finally {
             remove(name);

@@ -54,6 +54,8 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     private static final Duration PROBE = Duration.ofSeconds(2);
     private static final int TRACE_CAP = 8192;
+    private static final int READ_BACK_TRIES = 3;
+    private static final Duration READ_BACK_PAUSE = Duration.ofMillis(200);
     private static final String NAME = "name";
     private static final String CONNECTOR_CLASS = "connector.class";
     private static final String CONNECTORS = "/connectors/";
@@ -63,6 +65,12 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
     private static final Remedy CREDENTIALS = new Remedy(
             "Give the connection the Connect cluster's credential as user:password.",
             "connect.credentials=user:password\n",
+            "text/x-java-properties");
+
+    private static final Remedy ENDPOINT = new Remedy(
+            "Set connect.url to the Connect cluster's http or https URL without user information, and connect.credentials"
+                    + " as user:password.",
+            "connect.url=https://connect.example:8083\nconnect.credentials=user:password\n",
             "text/x-java-properties");
 
     private static final ObjectMapper JSON = JsonMapper.builder().build();
@@ -108,6 +116,10 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
             }
             return Assessment.available("The Connect cluster answered and serves this Kafka cluster.");
         } catch (BrokerException e) {
+            if (e.status() == Status.INVALID_ARGUMENT) {
+                // The connection's own settings are wrong, which waiting does not fix.
+                return Assessment.unavailable(e.getMessage(), Optional.of(ENDPOINT));
+            }
             return Assessment.unknown(e.getMessage());
         }
     }
@@ -265,7 +277,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         }
         Sensitivity sensitivity = new Sensitivity(validation.passwords());
         List<ConfigChange> changes = new ArrayList<>();
-        new TreeMap<>(config).forEach((key, value) -> changes.add(change(sensitivity, key, null, value)));
+        new TreeMap<>(config).forEach((key, value) -> changes.add(change(sensitivity, key, null, value, false)));
         ConnectorType type = pluginType(plugin);
         List<String> effects = List.of("Creates the " + type.name().toLowerCase(Locale.ROOT) + " connector " + connector
                 + " (" + plugin + ") and starts its tasks.");
@@ -296,8 +308,18 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         request.put(NAME, connector);
         request.put("config", body);
         List<String> secrets = sensitivity.secrets(body);
-        ok(send("POST", "/connectors", JSON.writeValueAsBytes(request), true, secrets), true, secrets, true);
-        return connector(connector);
+        CappedHttp.Reply reply = send("POST", "/connectors", JSON.writeValueAsBytes(request), true, secrets);
+        if (reply.status() == 409 && !exists(connector)) {
+            // A conflict that is not the name being taken: a rebalance or a concurrent change. Nothing was applied.
+            throw failure(
+                    Status.UNAVAILABLE,
+                    ErrorReasons.UNEXPECTED_SYSTEM,
+                    Dispatch.REJECTED,
+                    message(reply, secrets),
+                    Map.of("connect.rebalancing", "true"));
+        }
+        ok(reply, true, secrets, true);
+        return readBack(connector);
     }
 
     @Override
@@ -314,7 +336,12 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Set<String> keys = new TreeSet<>(edit.set().keySet());
         keys.addAll(edit.remove());
         for (String key : keys) {
-            changes.add(change(sensitivity, key, current.raw().get(key), merged.get(key)));
+            changes.add(change(
+                    sensitivity,
+                    key,
+                    current.raw().get(key),
+                    merged.get(key),
+                    edit.set().containsKey(key)));
         }
         long touched = changes.stream()
                 .filter(c -> c.kind() != ConfigChange.Kind.UNCHANGED)
@@ -350,7 +377,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                         secrets),
                 true,
                 secrets);
-        return connector(current.name());
+        return readBack(current.name());
     }
 
     @Override
@@ -358,7 +385,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Current current = current(required(name));
         Sensitivity sensitivity = typed(current.plugin());
         List<ConfigChange> changes = new ArrayList<>();
-        new TreeMap<>(current.raw()).forEach((key, value) -> changes.add(change(sensitivity, key, value, null)));
+        new TreeMap<>(current.raw()).forEach((key, value) -> changes.add(change(sensitivity, key, value, null, false)));
         List<String> effects = List.of("Stops the connector and its "
                 + current.tasks().size() + " tasks and removes its settings. Connect keeps the offsets it stored.");
         return new ConnectorPreview(
@@ -445,7 +472,40 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                                 secrets);
                 };
         ok(reply, true, secrets);
-        return connector(current.name());
+        return readBack(current.name());
+    }
+
+    /**
+     * The connector after an accepted write. Connect may not show it for a moment, so a miss is tried again briefly. A
+     * failure after the write was accepted is never "not sent": the change is in, only the answer is missing.
+     */
+    private Connector readBack(String name) {
+        BrokerException last = null;
+        for (int attempt = 0; attempt < READ_BACK_TRIES; attempt++) {
+            try {
+                return connector(name);
+            } catch (BrokerException e) {
+                last = e;
+                if (e.status() != Status.NOT_FOUND) {
+                    break;
+                }
+                pause();
+            }
+        }
+        throw new BrokerException(
+                last.status(),
+                last.info(),
+                Dispatch.IN_DOUBT,
+                null,
+                "The change was accepted, but the connector could not be read back: " + last.getMessage());
+    }
+
+    private static void pause() {
+        try {
+            Thread.sleep(READ_BACK_PAUSE.toMillis());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     // ---- state ----
@@ -562,7 +622,12 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         return out;
     }
 
-    private static ConfigChange change(Sensitivity sensitivity, String key, String before, String after) {
+    /**
+     * @param edited the caller sent {@code after} in an edit. A secret that is sent reads as changed whatever it is
+     *     compared with: showing it as unchanged would tell a caller whether a guess is the current value.
+     */
+    private static ConfigChange change(
+            Sensitivity sensitivity, String key, String before, String after, boolean edited) {
         ConfigChange.Kind kind;
         if (before == null && after == null) {
             kind = ConfigChange.Kind.UNCHANGED;
@@ -571,7 +636,8 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         } else if (after == null) {
             kind = ConfigChange.Kind.REMOVED;
         } else {
-            kind = before.equals(after) ? ConfigChange.Kind.UNCHANGED : ConfigChange.Kind.CHANGED;
+            boolean secret = edited && sensitivity.classify(key, after) instanceof ConfigValue.Masked;
+            kind = !secret && before.equals(after) ? ConfigChange.Kind.UNCHANGED : ConfigChange.Kind.CHANGED;
         }
         return new ConfigChange(
                 key,
@@ -617,25 +683,34 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     // ---- typing and validation ----
 
-    private record Validation(Set<String> passwords, List<ConfigError> errors) {}
+    private record Validation(Set<String> passwords, List<ConfigError> errors, boolean pluginMissing) {}
 
-    /** What the plugin types as a password. A plugin that cannot be asked leaves only the name rule. */
+    /**
+     * What the plugin types as a password. A plugin the worker does not have leaves only the name rule. Any other
+     * failure to ask fails the read: a secret typed as one must not be returned as plain or hashed into an etag.
+     */
     private Sensitivity typed(String plugin) {
         if (plugin.isEmpty()) {
             return new Sensitivity(Set.of());
         }
-        try {
-            Map<String, String> probe = new TreeMap<>();
-            probe.put(CONNECTOR_CLASS, plugin);
-            probe.put(NAME, "openbroker-typing");
-            return new Sensitivity(validate(plugin, probe).passwords());
-        } catch (BrokerException _) {
-            return new Sensitivity(Set.of());
-        }
+        Map<String, String> probe = new TreeMap<>();
+        probe.put(CONNECTOR_CLASS, plugin);
+        probe.put(NAME, "openbroker-typing");
+        return new Sensitivity(validate(plugin, probe).passwords());
     }
 
     private Validation validate(String plugin, Map<String, String> config) {
-        List<String> secrets = new Sensitivity(Set.of()).secrets(config);
+        // Which of these values are secrets is what this call finds out, so none that is not plainly a plain setting
+        // may appear in a failure: every value goes into the scrub list, except the class and the name.
+        List<String> secrets = new ArrayList<>();
+        config.forEach((key, value) -> {
+            if (!key.equals(CONNECTOR_CLASS)
+                    && !key.equals(NAME)
+                    && !value.isEmpty()
+                    && !Sensitivity.isReference(value)) {
+                secrets.add(value);
+            }
+        });
         CappedHttp.Reply reply = send(
                 "PUT",
                 "/connector-plugins/" + enc(plugin) + "/config/validate",
@@ -645,7 +720,8 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         if (reply.status() == 404) {
             return new Validation(
                     Set.of(),
-                    List.of(new ConfigError(CONNECTOR_CLASS, "The Connect cluster has no plugin " + plugin + ".")));
+                    List.of(new ConfigError(CONNECTOR_CLASS, "The Connect cluster has no plugin " + plugin + ".")),
+                    true);
         }
         JsonNode body = json(ok(reply, false, secrets));
         Set<String> passwords = new HashSet<>();
@@ -662,7 +738,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 errors.add(new ConfigError(key, redactor().apply(Sensitivity.scrub(error.asString(), hidden))));
             }
         }
-        return new Validation(passwords, errors);
+        return new Validation(passwords, errors, false);
     }
 
     // ---- HTTP ----

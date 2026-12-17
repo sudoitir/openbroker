@@ -17,6 +17,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.KafkaDriver;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
 import io.github.sudoitir.openbroker.kafka.KafkaTestCluster;
+import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp;
 import io.github.sudoitir.openbroker.operation.Precondition;
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -27,7 +28,12 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import java.util.logging.Handler;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -81,6 +87,14 @@ class ConnectEndpointIT {
     static void stop() {
         server.stop(0);
         drivers.close();
+    }
+
+    private static ClusterConnection connectionWith(Map<String, String> options) {
+        return drivers.connect(new ConnectRequest(
+                KafkaDriver.SYSTEM,
+                kafka.spec().withOptions(options),
+                CredentialSource.none(),
+                ConnectOptions.defaults()));
     }
 
     private static ClusterConnection connection(Map<String, String> extra) {
@@ -265,6 +279,216 @@ class ConnectEndpointIT {
             assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
             assertThat(e.info().reason()).isEqualTo(ErrorReasons.INVALID_ARGUMENT);
             assertThat(e.getMessage()).contains("invalid");
+        }
+    }
+
+    private static final String TYPED = "typed-secret-value-9f3";
+
+    /** A worker with connector c, whose validation (PUT) answers as {@code validate} says. */
+    private static BiFunction<String, String, Answer> withValidate(Answer validate) {
+        return (method, path) ->
+                path.equals("/connector-plugins/p.Sink/config/validate") ? validate : running(method, path);
+    }
+
+    /** Validation that fails, echoing the request's value, only for a request that carries {@code value}. */
+    private static BiFunction<String, String, Answer> failingWhenCarrying(String value, Answer failure) {
+        return (method, path) -> path.equals("/connector-plugins/p.Sink/config/validate")
+                ? (lastBody.contains(value)
+                        ? failure
+                        : new Answer(200, "{\"name\":\"p.Sink\",\"error_count\":0,\"configs\":[]}"))
+                : running(method, path);
+    }
+
+    private static List<String> capturedLog(Runnable call) {
+        List<String> lines = new ArrayList<>();
+        Logger logger = Logger.getLogger(CappedHttp.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                lines.add(record.getMessage());
+            }
+
+            @Override
+            public void flush() {
+                // A captured line is already in the list.
+            }
+
+            @Override
+            public void close() {
+                // The test removes the handler.
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            call.run();
+        } finally {
+            logger.removeHandler(handler);
+        }
+        return lines;
+    }
+
+    @Test
+    void aFailedValidationNeverEchoesAValueOfTheRequestInTheMessageOrTheLog() {
+        // The plugin types x.other as a password; no word in its name says so, so only the request's values tell.
+        script = failingWhenCarrying(
+                TYPED,
+                new Answer(500, "{\"error_code\":500,\"message\":\"cannot validate x.other=" + TYPED + " now\"}"));
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            List<BrokerException> failures = new ArrayList<>();
+            List<String> lines = capturedLog(() ->
+                    failures.add(failure(() -> catalog.previewUpdate("c", ConfigEdit.set(Map.of("x.other", TYPED))))));
+            assertThat(failures.get(0).getMessage()).doesNotContain(TYPED);
+            assertThat(lines).isNotEmpty().noneMatch(line -> line.contains(TYPED));
+        }
+        script = failingWhenCarrying(
+                TYPED, new Answer(400, "{\"error_code\":400,\"message\":\"bad value " + TYPED + " for x.other\"}"));
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            BrokerException e = failure(() -> catalog.previewUpdate("c", ConfigEdit.set(Map.of("x.other", TYPED))));
+            assertThat(e.getMessage()).doesNotContain(TYPED);
+        }
+    }
+
+    @Test
+    void aReadFailsWhenThePluginCannotBeAskedItsTypesRatherThanTreatingSecretsAsPlain() {
+        script = withValidate(new Answer(500, "{\"error_code\":500,\"message\":\"boom\"}"));
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection).connector("c"));
+            assertThat(e.status()).isEqualTo(Status.UNAVAILABLE);
+            assertThat(e.getMessage()).doesNotContain("1234");
+        }
+    }
+
+    @Test
+    void aPluginTheWorkerDoesNotHaveLeavesTheNameRule() {
+        script = (method, path) -> path.equals("/connectors/c/config")
+                ? new Answer(
+                        200,
+                        "{\"connector.class\":\"gone.Sink\",\"topics\":\"t\",\"name\":\"c\",\"x.password\":\"1234\"}")
+                : path.startsWith("/connector-plugins/")
+                        ? new Answer(404, "{\"error_code\":404,\"message\":\"not found\"}")
+                        : running(method, path);
+        try (ClusterConnection connection = connection(Map.of())) {
+            Connector connector = catalog(connection).connector("c");
+            assertThat(connector.config()).containsEntry("x.password", new ConfigValue.Masked());
+            assertThat(connector.toString()).doesNotContain("1234");
+        }
+    }
+
+    @Test
+    void aMalformedEndpointIsUnavailableWithARemedyNotUnknown() {
+        for (Map<String, String> options : List.of(
+                Map.of(KafkaOptions.CONNECT_URL, "ftp://connect.example:8083"),
+                Map.of(KafkaOptions.CONNECT_URL, "http://user:pw@connect.example:8083"),
+                Map.of(
+                        KafkaOptions.CONNECT_URL,
+                        "http://127.0.0.1:" + server.getAddress().getPort(),
+                        KafkaOptions.CONNECT_CREDENTIALS,
+                        "nocolon"))) {
+            try (ClusterConnection connection = connectionWith(options)) {
+                Assessment assessment = catalog(connection).capability();
+                assertThat(assessment.status()).as(options.toString()).isEqualTo(Assessment.Status.UNAVAILABLE);
+                assertThat(assessment.remedy()).isPresent();
+                assertThat(assessment.reason()).doesNotContain("pw@");
+            }
+        }
+    }
+
+    @Test
+    void aWriteThatWasAcceptedIsNeverReportedAsNotSentWhenTheReadBackFails() {
+        AtomicBoolean written = new AtomicBoolean();
+        script = (method, path) -> {
+            if (method.equals("PUT") && path.equals("/connectors/c/config")) {
+                written.set(true);
+                return new Answer(200, "{}");
+            }
+            return written.get() && path.equals("/connectors/c/config")
+                    ? new Answer(404, "{\"error_code\":404,\"message\":\"Connector c not found\"}")
+                    : running(method, path);
+        };
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(
+                    () -> catalog(connection).update("c", ConfigEdit.set(Map.of("topics", "u")), Precondition.none()));
+            assertThat(e.dispatch()).isEqualTo(Dispatch.IN_DOUBT);
+        }
+    }
+
+    @Test
+    void aReadBackThatCatchesUpWithinAMomentIsReturned() {
+        AtomicBoolean written = new AtomicBoolean();
+        AtomicInteger misses = new AtomicInteger();
+        script = (method, path) -> {
+            if (method.equals("PUT") && path.equals("/connectors/c/config")) {
+                written.set(true);
+                return new Answer(200, "{}");
+            }
+            return written.get() && path.equals("/connectors/c/config") && misses.getAndIncrement() < 2
+                    ? new Answer(404, "{\"error_code\":404,\"message\":\"Connector c not found\"}")
+                    : running(method, path);
+        };
+        try (ClusterConnection connection = connection(Map.of())) {
+            assertThat(catalog(connection)
+                            .update("c", ConfigEdit.set(Map.of("topics", "u")), Precondition.none())
+                            .name())
+                    .isEqualTo("c");
+        }
+    }
+
+    @Test
+    void aCreateConflictIsAlreadyExistsOnlyWhenTheNameIsThere() {
+        AtomicBoolean posted = new AtomicBoolean();
+        script = (method, path) -> {
+            if (method.equals("POST") && path.equals("/connectors")) {
+                posted.set(true);
+                return new Answer(409, "{\"error_code\":409,\"message\":\"Cannot complete request momentarily\"}");
+            }
+            return path.equals("/connectors/c/config") && !posted.get()
+                    ? new Answer(404, "{\"error_code\":404,\"message\":\"Connector c not found\"}")
+                    : path.equals("/connectors/c/config")
+                            ? new Answer(404, "{\"error_code\":404,\"message\":\"Connector c not found\"}")
+                            : running(method, path);
+        };
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection)
+                    .create("c", Map.of("connector.class", "p.Sink", "topics", "t"), Precondition.none()));
+            assertThat(e.status()).isEqualTo(Status.UNAVAILABLE);
+            assertThat(e.info().metadata()).containsEntry("connect.rebalancing", "true");
+        }
+        AtomicBoolean posted2 = new AtomicBoolean();
+        script = (method, path) -> {
+            if (method.equals("POST") && path.equals("/connectors")) {
+                posted2.set(true);
+                return new Answer(409, "{\"error_code\":409,\"message\":\"Connector c already exists\"}");
+            }
+            return path.equals("/connectors/c/config") && !posted2.get()
+                    ? new Answer(404, "{\"error_code\":404,\"message\":\"Connector c not found\"}")
+                    : running(method, path);
+        };
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection)
+                    .create("c", Map.of("connector.class", "p.Sink", "topics", "t"), Precondition.none()));
+            assertThat(e.status()).isEqualTo(Status.ALREADY_EXISTS);
+        }
+    }
+
+    @Test
+    void anEditedSecretIsAlwaysChangedNeverComparedWithTheCurrentValue() {
+        script = withValidate(
+                new Answer(
+                        200,
+                        "{\"name\":\"p.Sink\",\"error_count\":0,\"configs\":[{\"definition\":{\"name\":\"x.pin\",\"type\":\"PASSWORD\"},\"value\":{\"name\":\"x.pin\",\"errors\":[]}}]}"));
+        try (ClusterConnection connection = connection(Map.of())) {
+            // x.pin is 1234 now; setting it to the same value must read exactly as setting it to another.
+            for (String value : List.of("1234", "9999")) {
+                ConnectorPreview preview =
+                        catalog(connection).previewUpdate("c", ConfigEdit.set(Map.of("x.pin", value)));
+                assertThat(preview.changes()).singleElement().satisfies(change -> {
+                    assertThat(change.kind()).isEqualTo(ConfigChange.Kind.CHANGED);
+                    assertThat(change.before()).contains(new ConfigValue.Masked());
+                    assertThat(change.after()).contains(new ConfigValue.Masked());
+                });
+            }
         }
     }
 }

@@ -7,7 +7,7 @@ Defines the Kafka Connect facet of the Apache Kafka driver: listing connectors, 
 
 ### Requirement: A connection can name one Connect cluster
 
-The driver SHALL accept `connect.url` and `connect.credentials` (`user:password`, sensitive) on a Kafka connection. The URL SHALL be http or https and SHALL NOT carry credentials. Redirects SHALL NOT be followed, and a response past its bound SHALL be refused. The capability `kafka.connect` SHALL be unavailable without a URL, unavailable when the cluster id the worker reports is another Kafka cluster's, naming both, unavailable with the credential as the remedy when the worker refuses it, and unknown when the worker cannot be reached or answers with a server error. The credential SHALL NOT appear in an exception message or a log line.
+The driver SHALL accept `connect.url` and `connect.credentials` (`user:password`, sensitive) on a Kafka connection. The URL SHALL be http or https and SHALL NOT carry credentials. Redirects SHALL NOT be followed, and a response past its bound SHALL be refused. The capability `kafka.connect` SHALL be unavailable without a URL, unavailable when the cluster id the worker reports is another Kafka cluster's, naming both, unavailable with the credential as the remedy when the worker refuses it, unavailable with a remedy when the URL or the credential is malformed (a scheme other than http or https, user information in the URL, a credential without a colon), and unknown when the worker cannot be reached or answers with a server error. The credential SHALL NOT appear in an exception message or a log line.
 
 #### Scenario: A worker of this cluster
 
@@ -23,6 +23,11 @@ The driver SHALL accept `connect.url` and `connect.credentials` (`user:password`
 
 - **WHEN** a connection has no `connect.url`
 - **THEN** the capability is unavailable, and a call is refused with `INVALID_ARGUMENT`
+
+#### Scenario: A malformed endpoint
+
+- **WHEN** the URL has user information, or the credential has no colon
+- **THEN** the capability is unavailable with a remedy, not unknown
 
 #### Scenario: A worker that cannot be reached
 
@@ -55,7 +60,7 @@ The driver SHALL list connectors, failed ones first and then by name, bounded by
 
 ### Requirement: Secrets never leave the driver
 
-The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. If the plugin cannot be asked its types, the name rule SHALL still apply.
+The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. A failed validation call SHALL NOT echo any value of its request, in the exception or in the log, because which of them are secrets is what that call finds out. If the worker does not have the plugin, the name rule SHALL still apply. If the plugin cannot be asked its types for any other reason, the read SHALL fail with `UNAVAILABLE` and no value, rather than return a secret as plain or hash it into an etag.
 
 #### Scenario: A named secret
 
@@ -66,6 +71,16 @@ The driver SHALL mask a setting on every path a value leaves by, because Connect
 
 - **WHEN** a mirror connector is previewed with `ssl.keystore.key`
 - **THEN** it is masked, though no word in its name says so
+
+#### Scenario: A failed validation
+
+- **WHEN** the worker fails a validation and its message repeats a value of the request that the plugin types as a password under an innocent name
+- **THEN** the value is in neither the exception message nor the log line
+
+#### Scenario: The plugin cannot be asked
+
+- **WHEN** the worker answers the plugin's validation with a server error
+- **THEN** the read fails with `UNAVAILABLE`, and no setting is returned as plain
 
 #### Scenario: The key converter is not a secret
 
@@ -101,10 +116,10 @@ The driver SHALL preview a create, a settings change, a delete and a control (pa
 - **WHEN** a caller previews `tasks.max` set to a word
 - **THEN** the preview is not valid with an error on `tasks.max`
 
-#### Scenario: A secret that is rotated
+#### Scenario: A secret in the edit
 
-- **WHEN** a caller previews a new value for a secret setting
-- **THEN** the change reads changed with both sides masked, and an unchanged value reads unchanged
+- **WHEN** a caller previews an edit that sets a secret setting, to a new value or to the value it already has
+- **THEN** the change reads changed with both sides masked, because the driver never compares an edited secret with the current one; a secret that is not being changed is simply not in the edit
 
 #### Scenario: The secret's value is not in the etag
 
@@ -113,7 +128,7 @@ The driver SHALL preview a create, a settings change, a delete and a control (pa
 
 ### Requirement: A connector change is applied on its etag
 
-The driver SHALL apply a change only while the connector's etag matches the preview, and a stale one SHALL be refused with `FAILED_PRECONDITION` and `PRECONDITION_FAILED` and write nothing. A create SHALL use POST and SHALL NOT replace a connector: a name that exists SHALL be `ALREADY_EXISTS`. An update SHALL merge the edit into the current settings and send them whole, so a secret that is not in the edit is kept. A delete, a pause, a resume and a restart SHALL return or leave the connector as it then reads. Connect's statuses SHALL map to the SDK's: 404 `NOT_FOUND`; 409 on a create `ALREADY_EXISTS`; another 409 `UNAVAILABLE` marked `connect.rebalancing` and not applied; 400 and 422 `INVALID_ARGUMENT` with a redacted message; 401 `UNAUTHENTICATED`; 403 `PERMISSION_DENIED`; a server error `UNAVAILABLE`, and `IN_DOUBT` on a write, as is a timeout.
+The driver SHALL apply a change only while the connector's etag matches the preview, and a stale one SHALL be refused with `FAILED_PRECONDITION` and `PRECONDITION_FAILED` and write nothing. A create SHALL use POST and SHALL NOT replace a connector: a name that exists SHALL be `ALREADY_EXISTS`. An update SHALL merge the edit into the current settings and send them whole, so a secret that is not in the edit is kept. A delete, a pause, a resume and a restart SHALL return or leave the connector as it then reads. After an accepted write the connector SHALL be read back, a miss tried again briefly, and a failure of the read-back SHALL be reported as in doubt, never as not sent. Connect's statuses SHALL map to the SDK's: 404 `NOT_FOUND`; 409 on a create `ALREADY_EXISTS` when the name is there on a re-read, and `UNAVAILABLE` marked `connect.rebalancing` when it is not; another 409 `UNAVAILABLE` marked `connect.rebalancing` and not applied; 400 and 422 `INVALID_ARGUMENT` with a redacted message; 401 `UNAUTHENTICATED`; 403 `PERMISSION_DENIED`; a server error `UNAVAILABLE`, and `IN_DOUBT` on a write, as is a timeout.
 
 #### Scenario: Create on the preview
 
