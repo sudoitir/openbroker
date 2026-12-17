@@ -559,6 +559,8 @@
                                     <exclude>io.github.sudoitir.openbroker.artemis.internal</exclude>
                                     <exclude>io.github.sudoitir.openbroker.activemq.internal</exclude>
                                     <exclude>io.github.sudoitir.openbroker.activemq.internal.*</exclude>
+                                    <exclude>io.github.sudoitir.openbroker.kafka.internal</exclude>
+                                    <exclude>io.github.sudoitir.openbroker.kafka.internal.*</exclude>
                                 </excludes>
                                 <breakBuildBasedOnSemanticVersioning>true</breakBuildBasedOnSemanticVersioning>
                                 <breakBuildBasedOnSemanticVersioningForMajorVersionZero>${openbroker.api.strictZero}</breakBuildBasedOnSemanticVersioningForMajorVersionZero>

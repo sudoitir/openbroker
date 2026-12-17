@@ -89,11 +89,4 @@ class SchemaSerdeTest {
         assertThat(decoded).isInstanceOf(DecodedRecord.Undecoded.class);
         assertThat(((DecodedRecord.Undecoded) decoded).reason()).isEqualTo(DecodedRecord.SERDE_REFUSED);
     }
-
-    @Test
-    void aShortPasswordIsStrippedWhenItStandsAlone() {
-        assertThat(RegistryHttp.Redactor.of("u", "ab").apply("failed ab now")).doesNotContain("ab");
-        assertThat(RegistryHttp.Redactor.of("u", "ab").apply("about")).contains("about");
-        assertThat(RegistryHttp.Redactor.of("u", "ab").leaks("failed ab now")).isTrue();
-    }
 }

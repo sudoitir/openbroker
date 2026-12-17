@@ -15,7 +15,11 @@ import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Access;
+import io.github.sudoitir.openbroker.kafka.connect.ConnectCatalog;
+import io.github.sudoitir.openbroker.kafka.connect.KafkaConnectCatalog;
 import io.github.sudoitir.openbroker.kafka.messaging.KafkaTransport;
+import io.github.sudoitir.openbroker.kafka.quota.ClientQuotas;
+import io.github.sudoitir.openbroker.kafka.quota.KafkaClientQuotas;
 import io.github.sudoitir.openbroker.kafka.schema.SchemaCatalog;
 import io.github.sudoitir.openbroker.kafka.schema.SchemaCatalogs;
 import io.github.sudoitir.openbroker.messaging.Messages;
@@ -58,6 +62,8 @@ public final class KafkaConnection implements ClusterConnection {
     private final KafkaAccess access;
     private final KafkaTransport transport;
     private final SchemaCatalog catalog;
+    private final ClientQuotas quotas;
+    private final KafkaConnectCatalog connect;
 
     public KafkaConnection(BrokerSystem system, ClusterSpec spec, CredentialSource credentials, DriverContext context) {
         this(system, new KafkaCluster(spec, credentials, context), context);
@@ -77,6 +83,8 @@ public final class KafkaConnection implements ClusterConnection {
         this.notifications = new KafkaNotifications(cluster, resources, handlers);
         this.transport = new KafkaTransport(cluster);
         this.catalog = SchemaCatalogs.open(cluster);
+        this.quotas = new KafkaClientQuotas(cluster);
+        this.connect = new KafkaConnectCatalog(cluster);
     }
 
     /**
@@ -228,8 +236,8 @@ public final class KafkaConnection implements ClusterConnection {
     }
 
     /**
-     * Kafka's own {@link Admin} client, or the {@link SchemaCatalog} this connection was configured with.
-     * The connection owns both: closing the returned view does nothing, each follows a {@link #reconfigure},
+     * Kafka's own {@link Admin} client, the {@link SchemaCatalog} this connection was configured with, its
+     * {@link ClientQuotas}, or its {@link ConnectCatalog}. The connection owns all four: closing the returned view does nothing, each follows a {@link #reconfigure},
      * and its calls are not admitted by the {@code CallInterceptor}. Any other type is absent.
      */
     @Override
@@ -240,6 +248,12 @@ public final class KafkaConnection implements ClusterConnection {
         if (type.equals(SchemaCatalog.class)) {
             return Optional.of(type.cast(catalog));
         }
+        if (type.equals(ClientQuotas.class)) {
+            return Optional.of(type.cast(quotas));
+        }
+        if (type.equals(ConnectCatalog.class)) {
+            return Optional.of(type.cast(connect));
+        }
         return Optional.empty();
     }
 
@@ -249,6 +263,7 @@ public final class KafkaConnection implements ClusterConnection {
         transport.close();
         messages.close();
         catalog.close();
+        connect.close();
         cluster.close();
     }
 }

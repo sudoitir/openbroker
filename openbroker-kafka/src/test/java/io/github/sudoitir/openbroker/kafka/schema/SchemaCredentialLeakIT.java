@@ -6,6 +6,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp;
+import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp.Redactor;
 import io.github.sudoitir.openbroker.messaging.Cursor;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +32,7 @@ class SchemaCredentialLeakIT {
     @Test
     void theSecretIsAbsentFromResponsesExceptionsAndLogs() {
         List<String> lines = new ArrayList<>();
-        Logger logger = Logger.getLogger(RegistryHttp.class.getName());
+        Logger logger = Logger.getLogger(CappedHttp.class.getName());
         Handler handler = new Handler() {
             @Override
             public void publish(LogRecord record) {
@@ -75,7 +77,7 @@ class SchemaCredentialLeakIT {
             }
             assertThat(lines).isNotEmpty();
             assertThat(lines).noneMatch(line -> line.contains(SECRET));
-            assertThat(RegistryHttp.Redactor.of("user", SECRET).apply("failed " + SECRET + " token"))
+            assertThat(Redactor.of("user", SECRET).apply("failed " + SECRET + " token"))
                     .doesNotContain(SECRET);
         } finally {
             logger.removeHandler(handler);

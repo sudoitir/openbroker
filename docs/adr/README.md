@@ -51,3 +51,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0047](0047-a-browse-page-says-when-the-system-bounded-it.md) A browse page says when the system bounded it
 - [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009)
 - [0049](0049-a-node-reports-its-message-store-quota-apart-from-its-disk.md) A node reports its message store quota apart from its disk
+- [0050](0050-client-quotas-and-kafka-connect-are-kafka-facets.md) Client quotas and Kafka Connect are Kafka facets

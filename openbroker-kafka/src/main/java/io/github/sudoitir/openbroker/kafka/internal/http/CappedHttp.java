@@ -1,4 +1,4 @@
-package io.github.sudoitir.openbroker.kafka.schema;
+package io.github.sudoitir.openbroker.kafka.internal.http;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Dispatch;
@@ -19,23 +19,26 @@ import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
 
 /**
- * The HTTP call a Confluent-compatible registry speaks. Hostname verification stays on, redirects are never followed,
- * and a body past {@link #CAP} bytes is aborted rather than buffered.
+ * The HTTP call a management endpoint outside the cluster speaks (a schema registry, a Connect cluster). Hostname
+ * verification stays on, redirects are never followed, and a body past {@link #CAP} bytes is aborted rather than
+ * buffered. A {@link Target} says what the endpoint is, so messages and logs name it.
  */
-final class RegistryHttp implements AutoCloseable {
+public final class CappedHttp implements AutoCloseable {
 
-    static final int CAP = 1024 * 1024;
+    public static final int CAP = 1024 * 1024;
 
-    static final Duration CONNECT = Duration.ofSeconds(5);
-    static final Duration REQUEST = Duration.ofSeconds(15);
+    public static final Duration CONNECT = Duration.ofSeconds(5);
+    public static final Duration REQUEST = Duration.ofSeconds(15);
 
-    private static final System.Logger LOG = System.getLogger(RegistryHttp.class.getName());
+    private static final System.Logger LOG = System.getLogger(CappedHttp.class.getName());
 
     private final HttpClient http = HttpClient.newBuilder()
             .followRedirects(HttpClient.Redirect.NEVER)
@@ -43,7 +46,7 @@ final class RegistryHttp implements AutoCloseable {
             .build();
 
     /** One answer. The body is at most {@link #CAP} bytes and has already been read. */
-    record Reply(int status, byte[] body) {
+    public record Reply(int status, byte[] body) {
         @Override
         public boolean equals(Object other) {
             return other instanceof Reply(int status, byte[] body)
@@ -58,16 +61,31 @@ final class RegistryHttp implements AutoCloseable {
 
         @Override
         public String toString() {
-            return "Reply[status=" + status + ", body=" + Arrays.toString(body) + "]";
+            // A body may hold a credential or a secret setting, so it is never printed.
+            return "Reply[status=" + status + ", bytes=" + body.length + "]";
         }
     }
 
-    Reply exchange(String method, URI uri, byte[] body, Redactor redactor, boolean write, Duration timeout) {
-        HttpRequest.Builder request = HttpRequest.newBuilder(uri)
-                .timeout(timeout)
-                .header("Accept", "application/vnd.schemaregistry.v1+json, application/json");
+    /** What the endpoint is called in a message, and the media types it speaks. */
+    public record Target(String what, String accept, String contentType) {
+        public Target {
+            Objects.requireNonNull(what, "what");
+            Objects.requireNonNull(accept, "accept");
+            Objects.requireNonNull(contentType, "contentType");
+        }
+
+        /** {@code what} with a capital, for the start of a sentence. */
+        String capitalised() {
+            return what.substring(0, 1).toUpperCase(Locale.ROOT) + what.substring(1);
+        }
+    }
+
+    public Reply exchange(
+            Target target, String method, URI uri, byte[] body, Redactor redactor, boolean write, Duration timeout) {
+        HttpRequest.Builder request =
+                HttpRequest.newBuilder(uri).timeout(timeout).header("Accept", target.accept());
         if (body != null) {
-            request.header("Content-Type", "application/vnd.schemaregistry.v1+json");
+            request.header("Content-Type", target.contentType());
         }
         redactor.authorization().ifPresent(header -> request.header("Authorization", header));
         request.method(
@@ -79,7 +97,7 @@ final class RegistryHttp implements AutoCloseable {
         } catch (HttpTimeoutException _) {
             throw Deadlines.exceeded(null, write ? Dispatch.IN_DOUBT : Dispatch.NOT_SENT);
         } catch (IOException e) {
-            throw transport(e, redactor, write);
+            throw transport(target, e, redactor, write);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw Deadlines.cancelled(null, e);
@@ -89,11 +107,11 @@ final class RegistryHttp implements AutoCloseable {
                     ErrorReasons.RESPONSE_TOO_LARGE,
                     write ? Dispatch.IN_DOUBT : Dispatch.REJECTED,
                     redactor,
-                    "The registry's response was larger than " + CAP + " bytes.");
+                    target.capitalised() + "'s response was larger than " + CAP + " bytes.");
         }
     }
 
-    private static BrokerException transport(IOException failure, Redactor redactor, boolean write) {
+    private static BrokerException transport(Target target, IOException failure, Redactor redactor, boolean write) {
         Throwable cause = failure;
         if (failure.getCause() instanceof ResponseTooLarge) {
             throw failed(
@@ -101,10 +119,10 @@ final class RegistryHttp implements AutoCloseable {
                     ErrorReasons.RESPONSE_TOO_LARGE,
                     write ? Dispatch.IN_DOUBT : Dispatch.REJECTED,
                     redactor,
-                    "The registry's response was larger than " + CAP + " bytes.");
+                    target.capitalised() + "'s response was larger than " + CAP + " bytes.");
         }
         String detail = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
-        String message = redactor.apply("Could not reach the schema registry: " + detail);
+        String message = redactor.apply("Could not reach " + target.what() + ": " + detail);
         if (redactor.leaks(String.valueOf(failure))) {
             cause = null;
         }
@@ -117,13 +135,14 @@ final class RegistryHttp implements AutoCloseable {
                 cause);
     }
 
-    static BrokerException failed(Status status, String reason, Dispatch dispatch, Redactor redactor, String message) {
+    public static BrokerException failed(
+            Status status, String reason, Dispatch dispatch, Redactor redactor, String message) {
         return new BrokerException(status, ErrorInfo.of(reason), dispatch, null, redactor.apply(message));
     }
 
     /** Logs a failure. The line is redacted before it reaches the logger. */
-    static void logFailure(Redactor redactor, String detail) {
-        LOG.log(System.Logger.Level.WARNING, "Schema registry call failed: " + redactor.apply(detail));
+    public static void logFailure(Target target, Redactor redactor, String detail) {
+        LOG.log(System.Logger.Level.WARNING, target.capitalised() + " call failed: " + redactor.apply(detail));
     }
 
     @Override
@@ -131,8 +150,8 @@ final class RegistryHttp implements AutoCloseable {
         http.close();
     }
 
-    /** Strips a registry credential from a message. A password is stripped where it stands as its own token, at any length. */
-    static final class Redactor {
+    /** Strips an endpoint credential from a message. A password is stripped where it stands as its own token, at any length. */
+    public static final class Redactor {
 
         private final String pair;
         private final String password;
@@ -144,22 +163,22 @@ final class RegistryHttp implements AutoCloseable {
             this.token = token;
         }
 
-        static Redactor none() {
+        public static Redactor none() {
             return new Redactor("", "", "");
         }
 
         /** {@code user:password}. A value with no colon is refused by the caller before this is built. */
-        static Redactor of(String user, String password) {
+        public static Redactor of(String user, String password) {
             String pair = user + ":" + password;
             String token = Base64.getEncoder().encodeToString(pair.getBytes(StandardCharsets.UTF_8));
             return new Redactor(pair, password, token);
         }
 
-        Optional<String> authorization() {
+        public Optional<String> authorization() {
             return token.isEmpty() ? Optional.empty() : Optional.of("Basic " + token);
         }
 
-        String apply(String message) {
+        public String apply(String message) {
             if (message == null) {
                 return "";
             }
@@ -174,7 +193,7 @@ final class RegistryHttp implements AutoCloseable {
             return out;
         }
 
-        boolean leaks(String message) {
+        public boolean leaks(String message) {
             if (message == null) {
                 return false;
             }

@@ -21,7 +21,7 @@ class KafkaDriverTest {
     }
 
     @Test
-    void theSchemaDescribesTheConnectionAndTheSchemaRegistry() {
+    void theSchemaDescribesTheConnectionTheSchemaRegistryAndTheConnectCluster() {
         assertThat(new KafkaDriver().schema().options())
                 .extracting(OptionSpec::key)
                 .containsExactly(
@@ -32,7 +32,9 @@ class KafkaDriverTest {
                         "setup.grace",
                         "registry.kind",
                         "registry.url",
-                        "registry.credentials");
+                        "registry.credentials",
+                        "connect.url",
+                        "connect.credentials");
         assertThat(new KafkaDriver()
                         .schema()
                         .option("security.protocol")
@@ -41,12 +43,12 @@ class KafkaDriverTest {
                 .containsExactly("PLAINTEXT", "SSL", "SASL_PLAINTEXT", "SASL_SSL");
     }
 
-    /** The registry credential is the one sensitive option: it is never logged, shown or returned. */
+    /** The registry and Connect credentials are the sensitive options: never logged, shown or returned. */
     @Test
-    void onlyTheRegistryCredentialIsSensitive() {
+    void onlyTheEndpointCredentialsAreSensitive() {
         assertThat(new KafkaDriver().schema().options())
                 .filteredOn(OptionSpec::sensitive)
                 .extracting(OptionSpec::key)
-                .containsExactly("registry.credentials");
+                .containsExactly("registry.credentials", "connect.credentials");
     }
 }

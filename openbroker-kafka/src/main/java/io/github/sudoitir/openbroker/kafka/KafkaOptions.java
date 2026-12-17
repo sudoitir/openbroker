@@ -35,6 +35,12 @@ public final class KafkaOptions {
     /** The registry's credential, as {@code user:password}; sensitive, and never echoed. */
     public static final String REGISTRY_CREDENTIALS = "registry.credentials";
 
+    /** The Kafka Connect cluster's REST URL, such as {@code https://connect.example:8083}. */
+    public static final String CONNECT_URL = "connect.url";
+
+    /** The Connect cluster's credential, as {@code user:password}; sensitive, and never echoed. */
+    public static final String CONNECT_CREDENTIALS = "connect.credentials";
+
     public static final String REGISTRY_NONE = "none";
     public static final String REGISTRY_CONFLUENT = "confluent";
 
@@ -135,6 +141,26 @@ public final class KafkaOptions {
                     Optional.empty(),
                     List.of(),
                     "The registry's credential as user:password. Never logged, never shown in an exception,"
+                            + " never returned by a read.",
+                    Optional.empty()),
+            new OptionSpec(
+                    CONNECT_URL,
+                    OptionSpec.Type.URI,
+                    false,
+                    false,
+                    Optional.empty(),
+                    List.of(),
+                    "The REST URL of the Kafka Connect cluster this cluster's connectors are managed through,"
+                            + " including any prefix it is served under. Without it the connector catalog is unavailable.",
+                    Optional.empty()),
+            new OptionSpec(
+                    CONNECT_CREDENTIALS,
+                    OptionSpec.Type.STRING,
+                    false,
+                    true,
+                    Optional.empty(),
+                    List.of(),
+                    "The Connect cluster's credential as user:password. Never logged, never shown in an exception,"
                             + " never returned by a read.",
                     Optional.empty())));
 
