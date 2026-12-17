@@ -7,6 +7,7 @@ import io.github.sudoitir.openbroker.access.AccessSnapshot;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.connect.ConnectCatalog;
 import io.github.sudoitir.openbroker.kafka.quota.ClientQuotas;
 import io.github.sudoitir.openbroker.kafka.schema.SchemaCatalog;
 import io.github.sudoitir.openbroker.model.ResourceId;
@@ -102,6 +103,7 @@ public final class KafkaAccess implements Access {
             out.put(ClientQuotas.CLIENT_QUOTAS, cluster.clientQuotas());
         }
         out.put(SchemaCatalog.SCHEMA_REGISTRY, registry());
+        out.put(ConnectCatalog.CONNECT, connect());
         return new AccessSnapshot(out, cluster.options().clock().instant());
     }
 
@@ -132,6 +134,17 @@ public final class KafkaAccess implements Access {
                     "This driver does not speak a registry kind of " + kind + ".", Optional.empty());
         }
         return Assessment.unknown("A schema registry is named on this connection but has not been reached.");
+    }
+
+    /**
+     * A Connect cluster is independent of what the account may do on the Kafka cluster. Named is not reached: this
+     * probe does not call it, so a named cluster stays unknown until the catalog's own capability does.
+     */
+    private Assessment connect() {
+        if (cluster.option(KafkaOptions.CONNECT_URL, "").isBlank()) {
+            return Assessment.unavailable("connect.url is not set on this connection.", Optional.empty());
+        }
+        return Assessment.unknown("A Connect cluster is named on this connection but has not been reached.");
     }
 
     /** The refusal recorded on this connection, or available until a broker rejects the call. */

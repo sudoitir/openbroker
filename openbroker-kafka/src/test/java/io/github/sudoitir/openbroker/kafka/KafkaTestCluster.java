@@ -181,6 +181,18 @@ public final class KafkaTestCluster implements AutoCloseable {
                 Map.entry("KAFKA_HEAP_OPTS", "-Xms128m -Xmx384m"));
     }
 
+    /** The network the brokers share, for a container that has to reach them. */
+    public Network network() {
+        return network;
+    }
+
+    /** The brokers' addresses as a container on {@link #network()} reaches them (KRaft mode only). */
+    public String internalBootstrapServers() {
+        return IntStream.rangeClosed(1, BROKERS)
+                .mapToObj(id -> host(id) + ":9093")
+                .collect(Collectors.joining(","));
+    }
+
     /** The brokers, node ids 1 to 3 in order. */
     public List<GenericContainer<?>> brokers() {
         return List.copyOf(brokers);
