@@ -30,6 +30,8 @@ Both need the preview vocabulary that already exists (`Preview`, `Precondition.i
 - Another system that grows a comparable facet does not have to fit this one: the vocabulary is Kafka's own (limit keys such as `producer_byte_rate`).
 - The quota API floor is Kafka 2.6, and IP quotas need a broker that takes them; older brokers read unavailable. This differs from the driver's supported floor (ADR-0032) and is not resolved here.
 - The connector etag does not change when only a secret changes, so a preview taken before such a change still applies. That is the price of not putting a digest of a secret into an etag.
+- A quota is read from the one broker the Admin client asks, and a broker serves metadata from its own copy, which trails a change by a moment. An etag taken from a broker that has not yet seen another operator's change does not tell that change apart; that is the window of `CHECKED_BEFORE`. A read straight after a write may need a second look.
+- A Connect worker answers `GET /` before it has joined its group, and a request that needs the herder waits for it, so a call right after the worker starts may take its whole timeout.
 - A listing of connectors asks the plugin of each distinct class for its types, so it costs one validation request per class.
 - A name that re-resolves between a caller's check of `connect.url` and the driver's dial is not defended against here; the caller that checks the endpoint carries that risk.
 - A secret that shows up in a setting no rule can tell (a path that contains it, say) is not masked in that setting. Only the traces and messages are scrubbed of the secret values the driver knows.

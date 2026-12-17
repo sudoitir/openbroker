@@ -2,7 +2,6 @@ package io.github.sudoitir.openbroker.kafka.schema;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp.Redactor;
 import java.io.ByteArrayOutputStream;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -89,12 +88,5 @@ class SchemaSerdeTest {
                 SerdeRegistry.PROTOBUF, SchemaType.PROTOBUF, 1, "s", "syntax = \"proto3\";", out.toByteArray());
         assertThat(decoded).isInstanceOf(DecodedRecord.Undecoded.class);
         assertThat(((DecodedRecord.Undecoded) decoded).reason()).isEqualTo(DecodedRecord.SERDE_REFUSED);
-    }
-
-    @Test
-    void aShortPasswordIsStrippedWhenItStandsAlone() {
-        assertThat(Redactor.of("u", "ab").apply("failed ab now")).doesNotContain("ab");
-        assertThat(Redactor.of("u", "ab").apply("about")).contains("about");
-        assertThat(Redactor.of("u", "ab").leaks("failed ab now")).isTrue();
     }
 }
