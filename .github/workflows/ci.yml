@@ -45,13 +45,13 @@ jobs:
           java-version: "25"
           cache: maven
       - if: matrix.driver == 'artemis'
-        run: ./mvnw -B verify -pl '!openbroker-kafka,!openbroker-coverage,!openbroker-rabbitmq,!openbroker-activemq,!openbroker-benchmarks,!openbroker-spring-boot-autoconfigure,!openbroker-spring-boot-starter' -Dartemis.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl '!openbroker-kafka,!openbroker-coverage,!openbroker-rabbitmq,!openbroker-activemq,!openbroker-benchmarks,!openbroker-spring-boot-autoconfigure,!openbroker-spring-boot-starter' -Dartemis.image=${{ matrix.image }}
       - if: matrix.driver == 'kafka'
-        run: ./mvnw -B verify -pl openbroker-kafka,openbroker-coverage -am ${{ matrix.profile }} -Dkafka.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-kafka,openbroker-coverage -am ${{ matrix.profile }} -Dkafka.image=${{ matrix.image }}
       - if: matrix.driver == 'rabbitmq'
-        run: ./mvnw -B verify -pl openbroker-rabbitmq -am -Drabbitmq.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-rabbitmq -am -Drabbitmq.image=${{ matrix.image }}
       - if: matrix.driver == 'activemq'
-        run: ./mvnw -B verify -pl openbroker-activemq -am -Dactivemq.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-activemq -am -Dactivemq.image=${{ matrix.image }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: matrix.image == 'apache/artemis:2.57.0'
         with:
@@ -116,7 +116,7 @@ jobs:
           java-version: "25"
           cache: maven
       - run: >-
-          ./mvnw -B verify
+          scripts/ci/retry-resolution.sh ./mvnw -B verify
           -pl openbroker-spring-boot-autoconfigure,openbroker-spring-boot-starter -am
           -Dit.test=${{ matrix.it }} -Dit.failIfNoSpecifiedTests=false
           -D${{ matrix.property }}=${{ matrix.image }}
@@ -149,7 +149,7 @@ jobs:
             echo "$previous -> $current raises the minor version: breaking changes are declared."
             strict=false
           fi
-          ./mvnw -B -Papi-check -DskipTests -Dopenbroker.api.strictZero="$strict" verify
+          scripts/ci/retry-resolution.sh ./mvnw -B -Papi-check -DskipTests -Dopenbroker.api.strictZero="$strict" verify
 
   # The chaos TCK: brokers are killed, partitioned and healed. It takes minutes per image, so verify
   # leaves *ChaosIT out and the chaos profile runs it alone.
@@ -177,13 +177,13 @@ jobs:
           java-version: "25"
           cache: maven
       - if: matrix.driver == 'artemis'
-        run: ./mvnw -B -pl openbroker-artemis -am verify -Pchaos -Dit.test=ArtemisChaosIT -Dartemis.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-artemis -am verify -Pchaos -Dit.test=ArtemisChaosIT -Dartemis.image=${{ matrix.image }}
       - if: matrix.driver == 'kafka'
-        run: ./mvnw -B -pl openbroker-kafka -am verify -Pchaos -Dit.test=KafkaChaosIT -Dkafka.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-kafka -am verify -Pchaos -Dit.test=KafkaChaosIT -Dkafka.image=${{ matrix.image }}
       - if: matrix.driver == 'rabbitmq'
-        run: ./mvnw -B -pl openbroker-rabbitmq -am verify -Pchaos -Dit.test=RabbitMqChaosIT -Drabbitmq.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-rabbitmq -am verify -Pchaos -Dit.test=RabbitMqChaosIT -Drabbitmq.image=${{ matrix.image }}
       - if: matrix.driver == 'activemq'
-        run: ./mvnw -B -pl openbroker-activemq -am verify -Pchaos -Dit.test=ActiveMqChaosIT -Dactivemq.image=${{ matrix.image }}
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-activemq -am verify -Pchaos -Dit.test=ActiveMqChaosIT -Dactivemq.image=${{ matrix.image }}
 
   # The messaging client against its performance budgets (allocation per message is a hard gate;
   # throughput and p99 have wide margins). The recorded budgets file is the candidate for new baselines.
@@ -200,7 +200,7 @@ jobs:
           java-version: "25"
           cache: maven
       - name: Package the benchmarks
-        run: ./mvnw -B -pl openbroker-benchmarks -am package -DskipTests
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-benchmarks -am package -DskipTests
       - name: Run the budgets
         run: >-
           java
@@ -263,7 +263,7 @@ jobs:
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: >-
-          ./mvnw -B -DskipTests -Dspotless.apply.skip test-compile
+          scripts/ci/retry-resolution.sh ./mvnw -B -DskipTests -Dspotless.apply.skip test-compile
           org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar
 
   # The one required status check.
