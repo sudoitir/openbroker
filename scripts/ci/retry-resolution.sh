@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs a command and runs it again, at most three times in all, when it failed only because a download from Maven
+# Runs a command and runs it again, at most five times in all, when it failed only because a download from Maven
 # Central did not complete. Any other failure (a test, the format check, the quality
 # gate) ends the run at once, so a real failure is never retried into a pass.
 #
@@ -8,7 +8,7 @@
 # Portable bash 3.2: no mapfile, no ${v,,}.
 set -u
 
-attempts=3
+attempts=5
 # Only Maven's own resolution errors count: a test that fails on a reset connection must still fail.
 pattern='Could not transfer artifact|could not be resolved|Non-resolvable (import|parent) POM|Could not resolve (dependencies|artifact)|HTTP Status: (429|5[0-9][0-9])'
 log=$(mktemp "${TMPDIR:-/tmp}/retry-resolution.XXXXXX")
