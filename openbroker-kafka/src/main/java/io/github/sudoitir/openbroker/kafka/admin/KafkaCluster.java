@@ -177,6 +177,16 @@ public final class KafkaCluster implements AutoCloseable {
                 "The broker's ListOffsets version includes earliest local and latest tiered offsets.");
     }
 
+    /** Whether the brokers run an ACL authorizer, probed once per connection. */
+    public Assessment authorizer() {
+        return FacetProbes.authorizer(this);
+    }
+
+    /** Whether the cluster serves the client quota APIs, probed once per connection. */
+    public Assessment clientQuotas() {
+        return FacetProbes.clientQuotas(this);
+    }
+
     /** What the cluster is and offers, read on first use and kept until the connection is pointed elsewhere. */
     public ClusterFeatures features() {
         ClusterFeatures known = features.get();
@@ -209,7 +219,7 @@ public final class KafkaCluster implements AutoCloseable {
      * and only within the time left: it is the one name such a cluster has (ADR-0032). A probe that gets no answer
      * leaves the cluster unnamed rather than refused, so a quiet broker is not mistaken for an old one.
      */
-    private Supplier<Optional<ApiVersions.Keys>> apiKeys(Deadline deadline) {
+    Supplier<Optional<ApiVersions.Keys>> apiKeys(Deadline deadline) {
         return () -> {
             Duration left = deadline.remaining(options().clock());
             String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
