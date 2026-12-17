@@ -82,7 +82,8 @@ class KafkaClientQuotasIT {
         QuotaPreview preview = quotas.preview(entity, set(PRODUCE, 1_000_000));
 
         assertThat(preview.valid()).isTrue();
-        assertThat(preview.lowers()).isFalse();
+        // A first cap where nothing limited the user is a tighter limit.
+        assertThat(preview.lowers()).isTrue();
         assertThat(preview.preview().diff()).hasSize(1);
         assertThat(preview.preview().estimate().count()).isEqualTo(Count.exact(1));
         assertThat(find(entity)).isEmpty();
