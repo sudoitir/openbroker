@@ -147,7 +147,6 @@ public final class KafkaClientQuotas implements ClientQuotas {
         Map<String, Double> now = rows.getOrDefault(entity, Map.of());
         Map<String, Double> after = QuotaPrecedence.apply(rows, entity, change).getOrDefault(entity, Map.of());
         List<AttributeChange> diff = new ArrayList<>();
-        boolean lowers = false;
         for (String key : new TreeMap<>(change).keySet()) {
             Optional<Double> before = Optional.ofNullable(now.get(key));
             Optional<Double> next = Optional.ofNullable(after.get(key));
@@ -155,8 +154,8 @@ public final class KafkaClientQuotas implements ClientQuotas {
                 continue;
             }
             diff.add(new AttributeChange(key, before.map(Object.class::cast), next.map(Object.class::cast)));
-            lowers |= before.isPresent() && (next.isEmpty() || next.get() < before.get());
         }
+        boolean lowers = QuotaPrecedence.lowers(rows, entity, change);
         List<EffectiveQuotaChange> affected = QuotaPrecedence.affected(rows, entity, change);
         Set<QuotaEntity> reached = new HashSet<>();
         affected.forEach(item -> reached.add(item.entity()));

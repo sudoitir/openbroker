@@ -146,4 +146,30 @@ class QuotaPrecedenceTest {
         assertThat(QuotaPrecedence.affected(rows, user("app"), Map.of(PRODUCE, Optional.of(100.0))))
                 .isEmpty();
     }
+
+    @Test
+    void aUserCappedBelowItsDefaultLowersEvenWithNoRowOfItsOwn() {
+        Map<QuotaEntity, Map<String, Double>> rows = rows(defaultUser(), Map.of(PRODUCE, 1e7));
+        assertThat(QuotaPrecedence.lowers(rows, user("app"), Map.of(PRODUCE, Optional.of(1e6))))
+                .isTrue();
+        assertThat(QuotaPrecedence.lowers(rows, user("app"), Map.of(PRODUCE, Optional.of(2e7))))
+                .isFalse();
+    }
+
+    @Test
+    void cappingAUserThatHadNoLimitLowers() {
+        assertThat(QuotaPrecedence.lowers(rows(), user("app"), Map.of(PRODUCE, Optional.of(1e6))))
+                .isTrue();
+    }
+
+    @Test
+    void removingTheOnlyLimitLowersAndRemovingOneBelowADefaultThatIsHigherDoesNot() {
+        Map<QuotaEntity, Map<String, Double>> own = rows(user("app"), Map.of(PRODUCE, 100.0));
+        assertThat(QuotaPrecedence.lowers(own, user("app"), Map.of(PRODUCE, Optional.empty())))
+                .isTrue();
+        Map<QuotaEntity, Map<String, Double>> withDefault =
+                rows(user("app"), Map.of(PRODUCE, 100.0), defaultUser(), Map.of(PRODUCE, 500.0));
+        assertThat(QuotaPrecedence.lowers(withDefault, user("app"), Map.of(PRODUCE, Optional.empty())))
+                .isFalse();
+    }
 }

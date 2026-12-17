@@ -11,8 +11,8 @@ import java.util.Set;
 
 /**
  * Which quota row holds an entity to a limit. For each limit key the first row that sets it wins, most specific
- * first: user and client id, user, default user with client id, default user and default client id, default user,
- * client id, default client id. An IP quota is held by its own row, then the default IP row. Pure: no cluster.
+ * first (Kafka's documented order): user and client id; user and the default client id; user; default user and
+ * client id; default user and default client id; default user; client id; default client id. An IP quota is held by its own row, then the default IP row. Pure: no cluster.
  */
 final class QuotaPrecedence {
 
@@ -20,6 +20,24 @@ final class QuotaPrecedence {
     record Resolved(double value, QuotaEntity source) {}
 
     private QuotaPrecedence() {}
+
+    /**
+     * Whether {@code change} holds {@code entity} to a tighter limit for any of its keys: the limit that holds it after is
+     * lower than the one before, or there was none (unlimited) and there is one now, or one that held it is gone. Judged
+     * by the entity's effective limit, so a user with no row of its own that is capped below its default is a lowering.
+     */
+    static boolean lowers(
+            Map<QuotaEntity, Map<String, Double>> rows, QuotaEntity entity, Map<String, Optional<Double>> change) {
+        Map<QuotaEntity, Map<String, Double>> after = apply(rows, entity, change);
+        for (String key : change.keySet()) {
+            Optional<Double> before = effective(rows, entity, key).map(Resolved::value);
+            Optional<Double> next = effective(after, entity, key).map(Resolved::value);
+            if (next.isEmpty() ? before.isPresent() : before.isEmpty() || next.get() < before.get()) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /** The rows that can hold {@code subject} to a limit, most specific first. */
     static List<QuotaEntity> candidates(QuotaEntity subject) {

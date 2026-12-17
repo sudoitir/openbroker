@@ -40,7 +40,7 @@ The driver SHALL list the quotas of a cluster as entities with their limits, eac
 
 ### Requirement: A quota change is previewed without writing
 
-The driver SHALL preview setting and removing limits for one entity by asking the cluster to validate the change, and SHALL write nothing. The preview SHALL carry the changed limits before and after, an etag over every quota on the cluster, whether the cluster would accept it, what it refused, and whether any limit is lowered or removed. It SHALL name every entity with a quota of its own whose effective limit changes, with the limit before, the limit after and the entity whose row now supplies it. The first row that sets a key SHALL hold an entity, most specific first: user and client id, user, default user with client id, default user and default client id, default user, client id, default client id. A change that sets nothing SHALL be refused.
+The driver SHALL preview setting and removing limits for one entity by asking the cluster to validate the change, and SHALL write nothing. The preview SHALL carry the changed limits before and after, an etag over every quota on the cluster, whether the cluster would accept it, what it refused, and whether the change holds the entity to a tighter effective limit for any key (a lower one, a cap where there was none, or the loss of the limit that held it), judged by the limit that holds it before and after, not by its own row. It SHALL name every entity with a quota of its own whose effective limit changes, with the limit before, the limit after and the entity whose row now supplies it. The first row that sets a key SHALL hold an entity, most specific first, in Kafka's documented order: user and client id, user and the default client id, user, default user and client id, default user and default client id, default user, client id, default client id. A change that sets nothing SHALL be refused.
 
 #### Scenario: Nothing is written
 
@@ -51,6 +51,16 @@ The driver SHALL preview setting and removing limits for one entity by asking th
 
 - **WHEN** a caller previews a lower `producer_byte_rate` for a user that has one
 - **THEN** the preview says it lowers, and names the user with the limit before and after
+
+#### Scenario: A cap below a default
+
+- **WHEN** a caller previews a user limit below the default user limit, for a user with no quota of its own
+- **THEN** the preview says it lowers
+
+#### Scenario: A cap where there was none
+
+- **WHEN** a caller previews a first limit for a user and no default applies
+- **THEN** the preview says it lowers
 
 #### Scenario: A removed limit
 
