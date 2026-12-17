@@ -39,7 +39,7 @@ import org.junit.jupiter.api.Test;
  */
 class ConnectEndpointIT {
 
-    private static final String PASSWORD = "stub-endpoint-password";
+    private static final String PASSWORD = "hunter2";
 
     private record Answer(int status, String body) {}
 

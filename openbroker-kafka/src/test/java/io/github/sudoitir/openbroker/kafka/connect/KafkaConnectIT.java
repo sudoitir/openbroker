@@ -39,7 +39,7 @@ class KafkaConnectIT {
 
     private static final String SINK = "org.apache.kafka.connect.file.FileStreamSinkConnector";
     private static final String MIRROR = "org.apache.kafka.connect.mirror.MirrorSourceConnector";
-    private static final String SECRET = "hunter2-not-a-real-password";
+    private static final String SECRET = "hunter2";
 
     private static KafkaTestCluster kafka;
     private static ConnectWorker worker;
