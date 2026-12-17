@@ -10,7 +10,8 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaCluster;
-import io.github.sudoitir.openbroker.kafka.schema.RegistryHttp.Redactor;
+import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp;
+import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp.Redactor;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Cursor;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
@@ -64,7 +65,12 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     private static final ObjectMapper JSON = JsonMapper.builder().build();
 
     private final KafkaCluster cluster;
-    private final RegistryHttp http = new RegistryHttp();
+    private static final CappedHttp.Target TARGET = new CappedHttp.Target(
+            "the schema registry",
+            "application/vnd.schemaregistry.v1+json, application/json",
+            "application/vnd.schemaregistry.v1+json");
+
+    private final CappedHttp http = new CappedHttp();
     /** Last body read for a version. A soft-deleted version stays addressable when the registry will not return it again. */
     private final ConcurrentHashMap<String, SubjectVersion> knownVersions = new ConcurrentHashMap<>();
 
@@ -78,7 +84,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
             return Assessment.unavailable("registry.url is not set on this connection.", Optional.empty());
         }
         try {
-            RegistryHttp.Reply reply = get("/subjects");
+            CappedHttp.Reply reply = get("/subjects");
             if (reply.status() >= 200 && reply.status() < 300) {
                 return Assessment.available("The schema registry answered.");
             }
@@ -137,7 +143,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         Objects.requireNonNull(condition, CONDITION);
         State now = state(name).orElseGet(() -> State.absent(name));
         requireMatch(condition, now.etag());
-        RegistryHttp.Reply reply = post(SUBJECTS + enc(name) + VERSIONS, body(kind, text), true);
+        CappedHttp.Reply reply = post(SUBJECTS + enc(name) + VERSIONS, body(kind, text), true);
         if (reply.status() == 409) {
             throw refused(
                     Status.FAILED_PRECONDITION,
@@ -169,7 +175,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         Objects.requireNonNull(condition, CONDITION);
         State now = state(name).orElseGet(() -> State.absent(name));
         requireMatch(condition, now.etag());
-        RegistryHttp.Reply reply = put("/config/" + enc(name), configBody(level), true);
+        CappedHttp.Reply reply = put("/config/" + enc(name), configBody(level), true);
         require2xx(reply, "set compatibility of " + name);
         return level;
     }
@@ -193,7 +199,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         Objects.requireNonNull(condition, CONDITION);
         String current = defaultLevel();
         requireMatch(condition, SchemaEtags.of("", List.of(), current));
-        RegistryHttp.Reply reply = put("/config", configBody(level), true);
+        CappedHttp.Reply reply = put("/config", configBody(level), true);
         require2xx(reply, "set the registry default compatibility");
         return level;
     }
@@ -218,7 +224,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         requireMatch(condition, now.etag());
         String path = SUBJECTS + enc(name);
         // A permanent delete is refused until the subject is soft-deleted. Soft-delete first, then remove it.
-        RegistryHttp.Reply soft = exchange("DELETE", path, null, true);
+        CappedHttp.Reply soft = exchange("DELETE", path, null, true);
         if (soft.status() < 200 || soft.status() >= 300) {
             // Refetch. The state read above is from before this DELETE, so it cannot say whether a 404 means the
             // subject is already off the live list.
@@ -234,7 +240,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         if (!permanent) {
             return;
         }
-        RegistryHttp.Reply hard = exchange("DELETE", path + "?permanent=true", null, true);
+        CappedHttp.Reply hard = exchange("DELETE", path + "?permanent=true", null, true);
         if (hard.status() < 200 || hard.status() >= 300) {
             throw new BrokerException(
                     Status.ABORTED,
@@ -320,7 +326,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     private SubjectVersion registered(String name, EncodeOptions options) {
         String which =
                 options.version().isPresent() ? String.valueOf(options.version().getAsInt()) : "latest";
-        RegistryHttp.Reply reply = get(SUBJECTS + enc(name) + "/versions/" + which);
+        CappedHttp.Reply reply = get(SUBJECTS + enc(name) + "/versions/" + which);
         if (reply.status() == 404) {
             throw refused(
                     Status.NOT_FOUND,
@@ -346,14 +352,14 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private Optional<Stored> schema(int id) {
-        RegistryHttp.Reply reply = get("/schemas/ids/" + id);
+        CappedHttp.Reply reply = get("/schemas/ids/" + id);
         if (reply.status() == 404) {
             return Optional.empty();
         }
         require2xx(reply, "read schema " + id);
         JsonNode node = json(reply);
         String subject = "";
-        RegistryHttp.Reply versions = get("/schemas/ids/" + id + VERSIONS);
+        CappedHttp.Reply versions = get("/schemas/ids/" + id + VERSIONS);
         if (versions.status() == 200) {
             JsonNode listed = json(versions);
             if (listed.isArray() && !listed.isEmpty()) {
@@ -365,7 +371,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private List<String> names() {
-        RegistryHttp.Reply reply = get("/subjects");
+        CappedHttp.Reply reply = get("/subjects");
         require2xx(reply, "list subjects");
         JsonNode node = json(reply);
         if (!node.isArray()) {
@@ -378,8 +384,8 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private Optional<State> state(String name) {
-        RegistryHttp.Reply live = get(SUBJECTS + enc(name) + VERSIONS);
-        RegistryHttp.Reply deleted = get(SUBJECTS + enc(name) + "/versions?deleted=true");
+        CappedHttp.Reply live = get(SUBJECTS + enc(name) + VERSIONS);
+        CappedHttp.Reply deleted = get(SUBJECTS + enc(name) + "/versions?deleted=true");
         boolean liveMissing = live.status() == 404;
         boolean deletedOk = deleted.status() >= 200 && deleted.status() < 300;
         if (liveMissing && !deletedOk) {
@@ -405,7 +411,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
 
     private SubjectVersion version(String name, int number, boolean deleted) {
         String path = SUBJECTS + enc(name) + "/versions/" + number + (deleted ? "?deleted=true" : "");
-        RegistryHttp.Reply reply = get(path);
+        CappedHttp.Reply reply = get(path);
         if ((reply.status() < 200 || reply.status() >= 300) && deleted) {
             SubjectVersion cached = knownVersions.get(name + "\0" + number);
             if (cached != null) {
@@ -430,7 +436,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private Level level(String name) {
-        RegistryHttp.Reply reply = get("/config/" + enc(name));
+        CappedHttp.Reply reply = get("/config/" + enc(name));
         if (reply.status() == 404) {
             return new Level(Optional.empty(), Optional.of("The subject follows the registry default."), "");
         }
@@ -439,7 +445,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private String defaultLevel() {
-        RegistryHttp.Reply reply = get("/config");
+        CappedHttp.Reply reply = get("/config");
         if (reply.status() == 404) {
             return "";
         }
@@ -464,7 +470,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
 
     /** The Confluent lookup. It returns an existing id and registers nothing. */
     private Optional<Integer> lookup(String name, SchemaType type, String schema) {
-        RegistryHttp.Reply reply = post(SUBJECTS + enc(name), body(type, schema), false);
+        CappedHttp.Reply reply = post(SUBJECTS + enc(name), body(type, schema), false);
         if (reply.status() == 404 || reply.status() == 405) {
             return Optional.empty();
         }
@@ -475,7 +481,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private String compatibilityCheck(String name, SchemaType type, String schema) {
-        RegistryHttp.Reply reply =
+        CappedHttp.Reply reply =
                 post("/compatibility/subjects/" + enc(name) + "/versions/latest", body(type, schema), false);
         if (reply.status() == 405 || (reply.status() == 404 && !registryAnswer(reply))) {
             return CHECK_ON_APPLY;
@@ -503,23 +509,23 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
                 .orElseThrow(() -> bad("The registry registered schema id " + id + " but did not list it."));
     }
 
-    private RegistryHttp.Reply get(String path) {
+    private CappedHttp.Reply get(String path) {
         return exchange("GET", path, null, false);
     }
 
-    private RegistryHttp.Reply post(String path, byte[] body, boolean write) {
+    private CappedHttp.Reply post(String path, byte[] body, boolean write) {
         return exchange("POST", path, body, write);
     }
 
-    private RegistryHttp.Reply put(String path, byte[] body, boolean write) {
+    private CappedHttp.Reply put(String path, byte[] body, boolean write) {
         return exchange("PUT", path, body, write);
     }
 
-    private RegistryHttp.Reply exchange(String method, String path, byte[] body, boolean write) {
+    private CappedHttp.Reply exchange(String method, String path, byte[] body, boolean write) {
         Redactor redactor = redactor();
         Duration timeout = timeout();
         try {
-            RegistryHttp.Reply reply = http.exchange(method, uri(path), body, redactor, write, timeout);
+            CappedHttp.Reply reply = http.exchange(TARGET, method, uri(path), body, redactor, write, timeout);
             if (reply.status() >= 300 && reply.status() < 400) {
                 throw refused(
                         Status.FAILED_PRECONDITION,
@@ -535,16 +541,16 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
                         "The registry refused the credentials.");
             }
             if (reply.status() >= 500) {
-                RegistryHttp.logFailure(redactor, reply.status() + " " + registryMessage(reply));
+                CappedHttp.logFailure(TARGET, redactor, reply.status() + " " + registryMessage(reply));
             }
             return reply;
         } catch (BrokerException e) {
-            RegistryHttp.logFailure(redactor, e.getMessage());
+            CappedHttp.logFailure(TARGET, redactor, e.getMessage());
             throw e;
         }
     }
 
-    private void require2xx(RegistryHttp.Reply reply, String what) {
+    private void require2xx(CappedHttp.Reply reply, String what) {
         if (reply.status() == 405) {
             throw refused(
                     Status.UNIMPLEMENTED,
@@ -561,7 +567,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         }
     }
 
-    private boolean registryAnswer(RegistryHttp.Reply reply) {
+    private boolean registryAnswer(CappedHttp.Reply reply) {
         try {
             return json(reply).has("error_code");
         } catch (BrokerException _) {
@@ -569,7 +575,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         }
     }
 
-    private String registryMessage(RegistryHttp.Reply reply) {
+    private String registryMessage(CappedHttp.Reply reply) {
         try {
             JsonNode node = json(reply);
             String message = node.path("message").asString();
@@ -579,7 +585,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
         }
     }
 
-    private JsonNode json(RegistryHttp.Reply reply) {
+    private JsonNode json(CappedHttp.Reply reply) {
         try {
             return JSON.readTree(reply.body());
         } catch (JacksonException _) {
@@ -676,7 +682,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private Duration timeout() {
-        Duration timeout = RegistryHttp.REQUEST;
+        Duration timeout = CappedHttp.REQUEST;
         Optional<Deadline> deadline = CallScope.deadline();
         if (deadline.isPresent()) {
             Duration left = deadline.get().remaining(cluster.options().clock());
@@ -703,7 +709,7 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
     }
 
     private BrokerException refused(Status status, String reason, Dispatch dispatch, String message) {
-        return RegistryHttp.failed(status, reason, dispatch, redactor(), message);
+        return CappedHttp.failed(status, reason, dispatch, redactor(), message);
     }
 
     private BrokerException gone(String name) {

@@ -653,3 +653,17 @@ A share group that names a dead-letter topic SHALL report it as `StandardAttribu
 #### Scenario: A share group with a dead-letter topic
 - **WHEN** a share group sets `errors.deadletterqueue.topic.name` to `payments.dlq`
 - **THEN** the group's attributes name `payments.dlq` as its dead-letter destination
+
+### Requirement: The brokers' authorizer is a capability
+
+The driver SHALL report the capability `kafka.authorizer`, probed once per connection by describing the ACLs that match nothing. An answer, or a refusal for lack of permission, SHALL make it available. A SecurityDisabled refusal SHALL make it unavailable, with the setting that turns an authorizer on as its remedy. A probe that could not tell SHALL be unknown and SHALL be asked again; a definite answer SHALL be kept until the connection is reconfigured.
+
+#### Scenario: A cluster with an authorizer
+
+- **WHEN** a caller probes a cluster whose brokers run an authorizer
+- **THEN** `kafka.authorizer` is available
+
+#### Scenario: A broker without one
+
+- **WHEN** a caller probes a broker that runs no authorizer
+- **THEN** `kafka.authorizer` is unavailable and the remedy names `authorizer.class.name`
