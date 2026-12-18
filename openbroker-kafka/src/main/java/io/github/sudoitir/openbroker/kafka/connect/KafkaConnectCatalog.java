@@ -718,14 +718,19 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         if (plugin.isEmpty()) {
             return new Typing(plugin, Sensitivity.conservative(), false);
         }
-        String ask = PluginNames.match(plugin, installedClasses()).orElse(plugin);
+        Optional<Set<String>> listed = installedClasses();
+        Optional<String> matched = listed.flatMap(classes -> PluginNames.match(plugin, classes));
+        String ask = matched.orElse(plugin);
         Map<String, String> probe = new TreeMap<>();
         probe.put(CONNECTOR_CLASS, ask);
         probe.put(NAME, "openbroker-typing");
         try {
             return new Typing(ask, new Sensitivity(validate(ask, probe).passwords()), true);
         } catch (BrokerException e) {
-            if (noSuchPlugin(e, plugin)) {
+            // Missing only when the list was readable and does not have the class, and Connect says it has none. A
+            // class
+            // the list has, or a list that could not be read, makes any failure a failure, whatever its status says.
+            if (matched.isEmpty() && listed.isPresent() && noSuchPlugin(e, plugin)) {
                 return new Typing(plugin, Sensitivity.conservative(), false);
             }
             throw e;
@@ -742,9 +747,9 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     /**
      * The classes the worker lists, kept for two seconds because one call asks several times, and read by one caller at a
-     * time so concurrent calls make one request. A list that cannot be read is empty, which leaves validation to settle it.
+     * time so concurrent calls make one request. A list that cannot be read is empty, which leaves validation to settle it and never makes a plugin missing.
      */
-    private synchronized Set<String> installedClasses() {
+    private synchronized Optional<Set<String>> installedClasses() {
         long now = System.nanoTime();
         Installed known = installed.get();
         if (known == null || now - known.at() > INSTALLED_FOR.toNanos()) {
@@ -753,10 +758,10 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                         plugins().stream().map(ConnectorPlugin::className).collect(Collectors.toSet()), now);
                 installed.set(known);
             } catch (BrokerException _) {
-                return Set.of();
+                return Optional.empty();
             }
         }
-        return known.classes();
+        return Optional.of(known.classes());
     }
 
     /** Refuses a change to a plugin Connect definitely does not have, in words, before any value is sent. */

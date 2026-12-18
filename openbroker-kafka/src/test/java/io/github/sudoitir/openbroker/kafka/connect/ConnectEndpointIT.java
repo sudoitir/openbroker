@@ -698,4 +698,39 @@ class ConnectEndpointIT {
             assertThat(catalog(connection).connector("a").config()).containsEntry("x.pin", new ConfigValue.Masked());
         }
     }
+
+    @Test
+    void aListedPluginWhoseValidationFailsIsNeverReadAsMissing() {
+        String listed = "x.ListedSinkConnector";
+        String path = "/connector-plugins/" + listed + "/config/validate";
+        List<Answer> failures = List.of(
+                new Answer(404, "{\"error_code\":404,\"message\":\"no route\"}"),
+                new Answer(400, "{\"error_code\":400,\"message\":\"bad request for " + listed + "\"}"),
+                new Answer(409, "{\"error_code\":409,\"message\":\"rebalancing " + listed + "\"}"),
+                new Answer(
+                        500,
+                        "{\"error_code\":500,\"message\":\"Failed to find any class that implements Connector and which name matches "
+                                + listed + "\"}"));
+        for (Answer failure : failures) {
+            script = workerOf(listed, pluginList(listed), Map.of(path, failure));
+            try (ClusterConnection connection = connection(Map.of())) {
+                BrokerException e = failure(() -> catalog(connection).connector("a"));
+                assertThat(e.getMessage()).as(String.valueOf(failure.status())).doesNotContain(PIN);
+                assertThat(e.status())
+                        .as(String.valueOf(failure.status()))
+                        .isIn(Status.UNAVAILABLE, Status.NOT_FOUND, Status.INVALID_ARGUMENT);
+            }
+        }
+    }
+
+    @Test
+    void anUnreadablePluginListNeverMakesAPluginMissing() {
+        Answer broken = new Answer(500, "{\"error_code\":500,\"message\":\"boom\"}");
+        script = workerOf(
+                "gone.Sink", broken, Map.of("/connector-plugins/gone.Sink/config/validate", noSuchPlugin("gone.Sink")));
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection).connector("a"));
+            assertThat(e.getMessage()).doesNotContain(PIN);
+        }
+    }
 }
