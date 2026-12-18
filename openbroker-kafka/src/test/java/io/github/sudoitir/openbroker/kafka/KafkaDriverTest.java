@@ -16,8 +16,8 @@ class KafkaDriverTest {
     }
 
     @Test
-    void theDriverSupportsKafka28AndLater() {
-        assertThat(new KafkaDriver().system().supportedVersions()).isEqualTo("[2.8.0,)");
+    void theDriverSupportsKafka21AndLater() {
+        assertThat(new KafkaDriver().system().supportedVersions()).isEqualTo("[2.1.0,)");
     }
 
     @Test

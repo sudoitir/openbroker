@@ -37,7 +37,7 @@ import org.junit.jupiter.api.Test;
  * broker setting is changed through the same Admin call as any other cluster; a setting only a restart changes stays
  * read-only. Topic create, delete and a partition increase use the same operations as any other cluster.
  */
-class KafkaZooKeeperIT {
+class KafkaPreKRaftIT {
 
     private static final String SETTING = KafkaKinds.CONFIG_PREFIX + "message.max.bytes";
 
@@ -90,6 +90,18 @@ class KafkaZooKeeperIT {
     void aDynamicBrokerSettingChangesAndIsNotReadOnly() {
         assertThat(readOnly("1")).contains("log.dirs").doesNotContain("message.max.bytes");
         ResourceId all = config("*");
+        if (connection.access().probe().of(KafkaAccess.BROKER_CONFIG_WRITE).status() == Assessment.Status.UNAVAILABLE) {
+            // Kafka before 2.3 has no IncrementalAlterConfigs: the change is refused by name, not sent.
+            assertThatThrownBy(() -> connection
+                            .operations()
+                            .execute(all, update(SETTING, "2097152"), Scope.whole())
+                            .orThrow())
+                    .isInstanceOfSatisfying(BrokerException.class, e -> {
+                        assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
+                        assertThat(e.getMessage()).contains("Kafka 2.3 or later");
+                    });
+            return;
+        }
         try {
             connection
                     .operations()
@@ -107,7 +119,7 @@ class KafkaZooKeeperIT {
                     .execute(all, update(SETTING, ""), Scope.whole())
                     .orThrow();
         }
-        Resource cleared = Kafka.eventually(() -> listed(all), KafkaZooKeeperIT::dynamicOverrideCleared);
+        Resource cleared = Kafka.eventually(() -> listed(all), KafkaPreKRaftIT::dynamicOverrideCleared);
         assertThat(cleared.attributes().raw(SETTING)).isNotEqualTo(Optional.of("2097152"));
         assertThat(configSources(cleared)).doesNotContain("message.max.bytes=cluster");
     }

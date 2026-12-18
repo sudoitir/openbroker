@@ -40,9 +40,9 @@ import org.testcontainers.containers.wait.strategy.Wait;
  * A Kafka 2.8 cluster (Confluent Platform 6.2) connects: it reports no {@code metadata.version}, so its release is
  * read from the API keys it serves, and the transaction listing it lacks is declared with its reason while every
  * other capability is read as usual (ADR-0032). Topic create, delete, partition increase and a dynamic broker setting
- * use the same Admin calls. A cluster below 2.8 is still refused; see {@link KafkaBefore28ZooKeeperIT}.
+ * use the same Admin calls. A cluster below 2.1 is refused; see {@link KafkaBelowFloorPreKRaftIT}.
  */
-class Kafka28ZooKeeperIT {
+class Kafka28PreKRaftIT {
 
     private static final String SETTING = KafkaKinds.CONFIG_PREFIX + "message.max.bytes";
 
@@ -209,7 +209,7 @@ class Kafka28ZooKeeperIT {
                         .orThrow();
             }
             Resource cleared =
-                    Kafka.eventually(() -> listed(connection, all), Kafka28ZooKeeperIT::dynamicOverrideCleared);
+                    Kafka.eventually(() -> listed(connection, all), Kafka28PreKRaftIT::dynamicOverrideCleared);
             assertThat(cleared.attributes().raw(SETTING)).isNotEqualTo(Optional.of("2097152"));
             assertThat(configSources(cleared)).doesNotContain("message.max.bytes=cluster");
 

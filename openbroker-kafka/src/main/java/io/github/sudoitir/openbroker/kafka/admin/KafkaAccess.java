@@ -48,6 +48,15 @@ public final class KafkaAccess implements Access {
     /** Partition reassignment. Unavailable, with the broker's reason, when the broker rejects the call. */
     public static final Capability REASSIGNMENT = new Capability("kafka.reassignment");
 
+    /** A dynamic broker setting can be changed (IncrementalAlterConfigs, Kafka 2.3). */
+    public static final Capability BROKER_CONFIG_WRITE = new Capability("kafka.broker-config-write");
+
+    /** A group's committed offsets for a topic can be deleted (OffsetDelete, Kafka 2.4). */
+    public static final Capability GROUP_OFFSET_DELETE = new Capability("kafka.group-offset-delete");
+
+    /** Members can be removed from a classic group (LeaveGroup with member ids, Kafka 2.4). */
+    public static final Capability GROUP_MEMBER_REMOVAL = new Capability("kafka.group-member-removal");
+
     /** The brokers run an ACL authorizer. Without one, every ACL call is refused. */
     public static final Capability AUTHORIZER = new Capability("kafka.authorizer");
 
@@ -95,8 +104,17 @@ public final class KafkaAccess implements Access {
             } catch (BrokerException e) {
                 out.put(TIERED_OFFSETS, Assessment.unknown(e.getMessage()));
             }
-            out.put(PREFERRED_ELECTION, reported(cluster, PREFERRED_ELECTION, "Preferred leader election is sent."));
-            out.put(REASSIGNMENT, reported(cluster, REASSIGNMENT, "Partition reassignment is sent."));
+            try {
+                out.putAll(cluster.versionAssessments());
+            } catch (BrokerException e) {
+                // Without the API table the version-dependent capabilities are unknown, never assumed.
+                for (ApiRequirements.Requirement requirement : ApiRequirements.ALL) {
+                    out.put(
+                            requirement.capability(),
+                            cluster.decided(requirement.capability())
+                                    .orElseGet(() -> Assessment.unknown(e.getMessage())));
+                }
+            }
         }
         if (read.status() == Assessment.Status.AVAILABLE) {
             out.put(AUTHORIZER, cluster.authorizer());
@@ -145,11 +163,6 @@ public final class KafkaAccess implements Access {
             return Assessment.unavailable("connect.url is not set on this connection.", Optional.empty());
         }
         return Assessment.unknown("A Connect cluster is named on this connection but has not been reached.");
-    }
-
-    /** The refusal recorded on this connection, or available until a broker rejects the call. */
-    private static Assessment reported(KafkaCluster cluster, Capability capability, String available) {
-        return cluster.decided(capability).orElseGet(() -> Assessment.available(available));
     }
 
     private Assessment read(Deadline deadline) {

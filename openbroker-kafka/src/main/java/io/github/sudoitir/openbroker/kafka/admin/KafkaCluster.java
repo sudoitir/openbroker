@@ -40,6 +40,7 @@ import java.util.function.Function;
 import java.util.function.Supplier;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import org.apache.kafka.common.config.SaslConfigs;
 import org.apache.kafka.common.config.SslConfigs;
 import org.apache.kafka.common.config.types.Password;
@@ -69,6 +70,8 @@ public final class KafkaCluster implements AutoCloseable {
     private volatile ClusterSpec spec;
     private @Nullable Admin admin;
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
+    /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
+    private final AtomicReference<@Nullable ClusterApis> apiTable = new AtomicReference<>();
     /** A spec the broker refused, or one probe that succeeded. The first decision sticks for this connection. */
     private final Map<Capability, Assessment> decided = new ConcurrentHashMap<>();
 
@@ -120,6 +123,7 @@ public final class KafkaCluster implements AutoCloseable {
     public void reconfigure(ClusterSpec spec) {
         this.spec = spec;
         features.set(null);
+        apiTable.set(null);
         decided.clear();
         closeAdmin();
     }
@@ -215,21 +219,98 @@ public final class KafkaCluster implements AutoCloseable {
     }
 
     /**
-     * The API keys the bootstrap brokers serve, asked for only by a cluster that reports no {@code metadata.version}
-     * and only within the time left: it is the one name such a cluster has (ADR-0032). A probe that gets no answer
-     * leaves the cluster unnamed rather than refused, so a quiet broker is not mistaken for an old one.
+     * The API keys the bootstrap brokers serve together, asked of every address and within the time left. A cluster
+     * below Kafka 3.3 has no other name, and the floor of this driver is read from it before any Admin call (ADR-0051).
+     * A probe that gets no answer leaves the cluster unnamed rather than refused, so a quiet broker is not mistaken
+     * for an old one.
      */
     Supplier<Optional<ApiVersions.Keys>> apiKeys(Deadline deadline) {
         return () -> {
-            Duration left = deadline.remaining(options().clock());
-            String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
-            return ApiVersions.read(
-                    List.of(bootstrapServers().split(",")),
-                    options().tls(),
-                    protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL),
-                    Deadline.after(left, options().clock()),
-                    options().clock());
+            ClusterApis table = probe(List.of(bootstrapServers().split(",")), deadline);
+            return table.any() ? Optional.of(table.keys()) : Optional.empty();
         };
+    }
+
+    private ClusterApis probe(List<String> addresses, Deadline deadline) {
+        Duration left = deadline.remaining(options().clock());
+        String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
+        return ApiVersions.readAll(
+                addresses.stream().map(String::strip).toList(),
+                options().tls(),
+                protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL),
+                Deadline.after(left, options().clock()),
+                options().clock());
+    }
+
+    /**
+     * What every broker serves together: the table of each advertised broker, intersected (ADR-0051). Read once, and
+     * kept when at least one broker answered; a table nobody answered is asked again.
+     */
+    ClusterApis apis(Admin admin, Await await, Deadline deadline) {
+        ClusterApis known = apiTable.get();
+        if (known != null) {
+            return known;
+        }
+        List<String> advertised = advertisedBrokers(admin, await);
+        ClusterApis read = advertised.isEmpty()
+                ? probe(List.of(bootstrapServers().split(",")), deadline)
+                : probe(advertised, deadline);
+        if (!read.any() && !advertised.isEmpty()) {
+            read = probe(List.of(bootstrapServers().split(",")), deadline);
+        }
+        if (read.any()) {
+            apiTable.set(read);
+        }
+        return read;
+    }
+
+    /** The API table, reading it with a call of its own when it is not yet known. */
+    ClusterApis apis() {
+        ClusterApis known = apiTable.get();
+        if (known != null) {
+            return known;
+        }
+        Deadline deadline = Deadlines.current(options());
+        return call("features.apis", Optional.empty(), deadline, (admin, await) -> apis(admin, await, deadline));
+    }
+
+    /** The brokers the cluster advertises, as {@code host:port}; empty when it would not say. */
+    private static List<String> advertisedBrokers(Admin admin, Await await) {
+        try {
+            return await
+                    .get(admin.describeCluster(new DescribeClusterOptions().timeoutMs(await.timeoutMs()))
+                            .nodes())
+                    .stream()
+                    .map(node -> node.host() + ":" + node.port())
+                    .toList();
+        } catch (BrokerException _) {
+            return List.of();
+        }
+    }
+
+    /**
+     * The capabilities the API table decides. A capability whose version the brokers lack is decided here, once, so
+     * every later call refuses it without sending (ADR-0051); one a broker rejected earlier keeps that decision.
+     */
+    Map<Capability, Assessment> versionAssessments() {
+        ClusterApis table = apis();
+        Map<Capability, Assessment> out = new LinkedHashMap<>();
+        for (ApiRequirements.Requirement requirement : ApiRequirements.ALL) {
+            out.put(requirement.capability(), decidedBy(requirement, table));
+        }
+        return out;
+    }
+
+    /** The decision for one capability from the table, kept when it is a lack. */
+    Assessment decidedBy(ApiRequirements.Requirement requirement, ClusterApis table) {
+        Optional<Assessment> known = decided(requirement.capability());
+        if (known.isPresent()) {
+            return known.get();
+        }
+        Assessment assessed = requirement.assess(table);
+        return assessed.status() == Assessment.Status.UNAVAILABLE
+                ? decide(requirement.capability(), assessed)
+                : assessed;
     }
 
     /** The nodes the caller named, as they are known without asking the cluster: the nodes of the spec, else its endpoints. */

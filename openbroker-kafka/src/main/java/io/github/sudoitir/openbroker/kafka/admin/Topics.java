@@ -57,8 +57,10 @@ import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.common.KafkaFuture;
+import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicCollection;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.TopicExistsException;
 
@@ -230,8 +232,11 @@ final class Topics implements Handler {
                                 ? 0L
                                 : (long)
                                         topic.partitions().getFirst().replicas().size())
-                .putRaw(KafkaKinds.TOPIC_ID, String.valueOf(topic.topicId()))
                 .putRaw(KafkaKinds.INTERNAL, topic.isInternal());
+        // A broker before Kafka 2.8 has no topic ids and reports the all-zero one, which names no topic.
+        if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
+            attributes.putRaw(KafkaKinds.TOPIC_ID, String.valueOf(topic.topicId()));
+        }
         if (config != null) {
             for (ConfigEntry entry : config.entries()) {
                 if (!entry.isSensitive() && entry.value() != null) {
@@ -351,6 +356,22 @@ final class Topics implements Handler {
         }
     }
 
+    /**
+     * Without topic ids (Kafka before 2.8) a topic deleted and created again under its name is told apart only by where
+     * its replicas sit, so the assignment joins the etag there. With ids it adds nothing and is left out, so a replica
+     * move does not stale a delete.
+     */
+    private static String assignment(TopicDescription topic) {
+        if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
+            return "";
+        }
+        return topic.partitions().stream()
+                .map(p -> p.partition() + "="
+                        + p.replicas().stream().map(Node::id).toList())
+                .toList()
+                .toString();
+    }
+
     @Override
     public String etag(Context context, ResourceId id, Operation operation, Scope scope) {
         if (operation instanceof Operation.Truncate) {
@@ -358,7 +379,7 @@ final class Topics implements Handler {
         }
         if (operation instanceof Operation.Delete || increases(operation)) {
             TopicDescription topic = described(context, id);
-            return Etags.of(id.format(), topic.topicId(), topic.partitions().size());
+            return Etags.of(id.format(), topic.topicId(), topic.partitions().size(), assignment(topic));
         }
         return Handler.super.etag(context, id, operation, scope);
     }

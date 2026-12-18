@@ -91,6 +91,7 @@ final class ConsumerSubscriptions extends Subscriptions {
         if (partitions.isEmpty()) {
             return;
         }
+        Needs.require(context, KafkaAccess.GROUP_OFFSET_DELETE);
         try {
             context.await()
                     .get(context.admin()

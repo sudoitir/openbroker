@@ -55,7 +55,7 @@ public final class KafkaTestCluster implements AutoCloseable {
             for (int id = 1; id <= BROKERS; id++) {
                 String host = host(id);
                 brokers.add(new ZooKeeperKafkaBroker(image, host)
-                        .withSettings(zookeeperEnvironment(id))
+                        .withSettings(zookeeperEnvironment(id, image))
                         .withNetwork(network)
                         .withNetworkAliases(host)
                         .withCreateContainerCmdModifier(cmd -> cmd.withHostName(host)));
@@ -164,7 +164,7 @@ public final class KafkaTestCluster implements AutoCloseable {
     }
 
     /** The settings of a ZooKeeper-mode broker: the same durability as the KRaft brokers, with ZooKeeper's authorizer. */
-    static Map<String, String> zookeeperEnvironment(int id) {
+    static Map<String, String> zookeeperEnvironment(int id, String image) {
         return Map.ofEntries(
                 Map.entry("KAFKA_BROKER_ID", String.valueOf(id)),
                 Map.entry("KAFKA_ZOOKEEPER_CONNECT", "zookeeper:2181"),
@@ -175,10 +175,24 @@ public final class KafkaTestCluster implements AutoCloseable {
                 Map.entry("KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR", String.valueOf(BROKERS)),
                 Map.entry("KAFKA_TRANSACTION_STATE_LOG_MIN_ISR", "2"),
                 Map.entry("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0"),
-                Map.entry("KAFKA_AUTHORIZER_CLASS_NAME", "kafka.security.authorizer.AclAuthorizer"),
+                Map.entry("KAFKA_AUTHORIZER_CLASS_NAME", authorizer(image)),
                 Map.entry("KAFKA_ALLOW_EVERYONE_IF_NO_ACL_FOUND", "true"),
                 Map.entry("KAFKA_SUPER_USERS", "User:ANONYMOUS"),
                 Map.entry("KAFKA_HEAP_OPTS", "-Xms128m -Xmx384m"));
+    }
+
+    /**
+     * ZooKeeper's authorizer: {@code AclAuthorizer} since Kafka 2.4 (Confluent Platform 5.4), {@code SimpleAclAuthorizer}
+     * before it.
+     */
+    static String authorizer(String image) {
+        String tag = image.substring(image.indexOf(':') + 1);
+        String[] version = tag.split("\\.");
+        boolean before24 = version.length > 1
+                && version[0].equals("5")
+                && version[1].chars().allMatch(Character::isDigit)
+                && Integer.parseInt(version[1]) < 4;
+        return before24 ? "kafka.security.auth.SimpleAclAuthorizer" : "kafka.security.authorizer.AclAuthorizer";
     }
 
     /** The network the brokers share, for a container that has to reach them. */

@@ -23,13 +23,14 @@ import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 
 /**
- * A cluster before Kafka 2.8 (Kafka 2.6 in ZooKeeper mode) is refused at verify, and what it was
- * refused for is named. Kafka 2.8 serves {@code DescribeProducers} and so is supported ({@link Kafka28ZooKeeperIT});
- * this image serves neither it nor {@code ListTransactions}, which is how the probe names a cluster too old.
+ * A cluster before Kafka 2.1 (Kafka 2.0 in ZooKeeper mode) is refused at verify, and what it was
+ * refused for is named, before any Admin call: a 4.x client cannot talk to a broker that old (KIP-896). Kafka 2.0
+ * serves no newer than Produce 6 and Fetch 8, which Kafka 2.1 raised to 7 and 10: that is how the probe names it, as
+ * no API key tells the two apart ({@link Kafka21PreKRaftIT} is the oldest broker the driver supports).
  */
-class KafkaBefore28ZooKeeperIT {
+class KafkaBelowFloorPreKRaftIT {
 
-    private static final String IMAGE = System.getProperty("kafka.before28.image", "confluentinc/cp-kafka:6.0.14");
+    private static final String IMAGE = System.getProperty("kafka.belowfloor.image", "confluentinc/cp-kafka:5.0.4");
 
     private static Network network;
     private static GenericContainer<?> zookeeper;
@@ -62,7 +63,7 @@ class KafkaBefore28ZooKeeperIT {
     }
 
     @Test
-    void verifyRefusesAClusterBeforeKafka28() {
+    void verifyRefusesAClusterBeforeKafka21() {
         ClusterSpec spec = new ClusterSpec(
                 List.of(),
                 List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, broker.getBootstrapServers())),
@@ -74,7 +75,10 @@ class KafkaBefore28ZooKeeperIT {
                     .isInstanceOfSatisfying(BrokerException.class, e -> {
                         assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
                         assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
-                        assertThat(e.getMessage()).contains("before 2.8").contains("[2.8.0,)");
+                        assertThat(e.getMessage())
+                                .contains("before 2.1")
+                                .contains("Produce up to version 6")
+                                .contains("[2.1.0,)");
                     });
         }
     }
