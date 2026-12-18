@@ -61,6 +61,10 @@ it, and is never emulated. This extends ADR-0031's per-feature declaration down 
 the group's generation (KIP-447, Kafka 2.5). The transport declares it only where the brokers serve it, so a cluster
 below 2.5 offers `AT_MOST_ONCE` and `AT_LEAST_ONCE` and nothing promises more than the broker keeps.
 
+**A topic created without sizes takes the broker's defaults.** `CreateTopics` can be sent without a partition count and
+replication factor from Kafka 2.4 (version 4, KIP-464). Before it the driver reads `num.partitions` and
+`default.replication.factor` from a broker and sends them, so the topic gets what the broker would have given it.
+
 **A topic without an id is told apart by its replicas.** A broker before 2.8 reports the all-zero topic id; the topic
 then carries none, and the etag of a delete or an increase includes the replica assignment.
 

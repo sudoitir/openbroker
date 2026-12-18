@@ -65,6 +65,11 @@ final class ApiRequirements {
     static final int ALTER_CLIENT_QUOTAS = 49;
     static final int LEAVE_GROUP = 13;
     static final int TXN_OFFSET_COMMIT = 28;
+
+    /** {@code CreateTopics}, and its version 4, which takes a topic without its partition count and replication factor (KIP-464, 2.4). */
+    static final int CREATE_TOPICS = 19;
+
+    static final int CREATE_TOPICS_DEFAULTS = 4;
     static final int PRODUCE = 0;
     static final int FETCH = 1;
 

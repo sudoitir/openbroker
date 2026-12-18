@@ -154,6 +154,30 @@ class Kafka21PreKRaftIT {
         });
     }
 
+    @Test
+    void aTopicThatNamesNeitherPartitionsNorReplicasTakesTheBrokersDefaults() {
+        try (BrokerDrivers drivers = BrokerDrivers.load();
+                ClusterConnection connection = connect(drivers);
+                Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBootstrapServers()))) {
+            String name = Kafka.unique("zk21defaults");
+            ResourceId id = new ResourceId(KafkaKinds.TOPIC, ResourcePath.of(name));
+
+            // Kafka before 2.4 cannot be told to use its defaults, so the driver reads them and sends them.
+            connection
+                    .operations()
+                    .execute(id, new Operation.Create(Attributes.empty()), Scope.whole())
+                    .orThrow();
+            try {
+                assertThat(partitions(admin, name)).isEqualTo(1);
+            } finally {
+                connection
+                        .operations()
+                        .execute(id, Operation.delete(), Scope.whole())
+                        .orThrow();
+            }
+        }
+    }
+
     private static ClusterSpec spec() {
         return new ClusterSpec(
                 List.of(),

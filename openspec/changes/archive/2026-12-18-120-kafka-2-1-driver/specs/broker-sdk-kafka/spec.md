@@ -111,6 +111,13 @@ The driver SHALL decide the presence of preferred-leader election (Kafka 2.2), d
 - **WHEN** a broker answers the API version request with a response that is not one, or one larger than the limit
 - **THEN** it counts as a broker that did not answer, and nothing is read beyond the limit
 
+### Requirement: A topic created without sizes takes the broker's own defaults
+A topic created without a partition count or a replication factor SHALL take the broker's `num.partitions` and `default.replication.factor`. Where the brokers cannot be told to use their defaults (`CreateTopics` before version 4, Kafka before 2.4), the driver SHALL read those two settings from a broker and send them explicitly, and SHALL refuse with `FAILED_PRECONDITION` when they cannot be read.
+
+#### Scenario: A Kafka 2.1 cluster
+- **WHEN** a consumer creates a topic that names neither partitions nor replicas on a Kafka 2.1 cluster
+- **THEN** the topic is created with the partition count and replication factor the broker is configured with
+
 ### Requirement: The module holds nothing that talks to ZooKeeper
 The Kafka module SHALL have no ZooKeeper client, dependency or endpoint, and the build SHALL fail if one is added. A test MAY start a ZooKeeper-mode cluster and SHALL reach it through the Admin API only.
 
