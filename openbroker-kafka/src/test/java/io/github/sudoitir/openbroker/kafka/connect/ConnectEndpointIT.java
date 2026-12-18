@@ -1,7 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.connect;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import com.sun.net.httpserver.HttpServer;
 import io.github.sudoitir.openbroker.BrokerDrivers;
@@ -114,9 +114,9 @@ class ConnectEndpointIT {
     }
 
     private static BrokerException failure(Runnable call) {
-        List<BrokerException> caught = new ArrayList<>();
-        assertThatThrownBy(call::run).isInstanceOfSatisfying(BrokerException.class, caught::add);
-        return caught.get(0);
+        Throwable thrown = catchThrowable(call::run);
+        assertThat(thrown).isInstanceOf(BrokerException.class);
+        return (BrokerException) thrown;
     }
 
     @Test
