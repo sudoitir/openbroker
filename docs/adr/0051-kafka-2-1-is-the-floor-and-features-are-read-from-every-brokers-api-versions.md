@@ -79,8 +79,9 @@ then carries none, and the etag of a delete or an increase includes the replica 
   of 2.6; the 5.x images exist for amd64 only. The ZooKeeper-mode tests are renamed `*PreKRaftIT`.
 - The client library stays the 4.x line. A 4.x client cannot talk to a broker before 2.1, so nothing below the floor can
   be served without a second client, which this decision does not add.
-- ctx7 was unavailable (monthly quota) when this was written; the facts above come from the KIP-896 page of the Apache
-  wiki and from Kafka's source at each release tag.
+- The floor and the "Kafka 2.1 to 2.8 clients are partially compatible" statement come from Kafka's compatibility and 4.0
+  upgrade documentation (ctx7, `/apache/kafka`) and KIP-896; the per-API thresholds come from Kafka's source at each release
+  tag (`ApiKeys`, `ProduceRequest`, `FetchRequest` and the request JSON files), read on 2026-12-18.
 
 ## Alternatives considered
 
