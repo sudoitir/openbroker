@@ -57,6 +57,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
     private static final Duration PROBE = Duration.ofSeconds(2);
     private static final int TRACE_CAP = 8192;
     private static final Duration INSTALLED_FOR = Duration.ofSeconds(2);
+    private static final String NO_CLASS = "Failed to find any class that implements Connector";
     private static final int READ_BACK_TRIES = 3;
     private static final Duration READ_BACK_PAUSE = Duration.ofMillis(200);
     private static final String NAME = "name";
@@ -274,8 +275,8 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         String connector = required(name);
         Map<String, String> body = createConfig(connector, config);
         String plugin = body.get(CONNECTOR_CLASS);
-        requireInstalled(plugin);
-        Validation validation = validate(plugin, body);
+        Typing resolved = requireInstalled(plugin);
+        Validation validation = validate(resolved.className(), body);
         List<ConfigError> errors = new ArrayList<>(validation.errors());
         if (exists(connector)) {
             errors.add(new ConfigError(NAME, "A connector named " + connector + " already exists."));
@@ -333,11 +334,11 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         Objects.requireNonNull(edit, "edit");
         Current current = current(required(name));
         Map<String, String> merged = merged(current, edit);
-        requireInstalled(current.plugin());
-        Validation validation = validate(current.plugin(), withName(current.name(), merged));
+        Typing resolved = requireInstalled(current.plugin());
+        Validation validation = validate(resolved.className(), withName(current.name(), merged));
         // The etag is the one connector(), update() and delete() compute, so it is taken with the same typing; the
         // masking also covers what the merged settings are typed as.
-        Sensitivity typing = typed(current.plugin());
+        Sensitivity typing = resolved.sensitivity();
         Sensitivity sensitivity = typing.and(validation.passwords());
         List<ConfigChange> changes = new ArrayList<>();
         Set<String> keys = new TreeSet<>(edit.set().keySet());
@@ -579,8 +580,12 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     private ConnectorType pluginType(String plugin) {
         try {
-            return plugins().stream()
-                    .filter(candidate -> candidate.className().equals(plugin))
+            List<ConnectorPlugin> all = plugins();
+            String full = PluginNames.match(
+                            plugin, all.stream().map(ConnectorPlugin::className).toList())
+                    .orElse(plugin);
+            return all.stream()
+                    .filter(candidate -> candidate.className().equals(full))
                     .map(ConnectorPlugin::type)
                     .findFirst()
                     .orElse(ConnectorType.UNKNOWN);
@@ -693,45 +698,82 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
 
     private record Validation(Set<String> passwords, List<ConfigError> errors) {}
 
-    /**
-     * What the plugin types as a password. A plugin the worker does not have (an orphaned connector's) cannot be asked, so
-     * only the name rule applies; that is enough to read, delete and control it. For a plugin the worker has, any failure
-     * to ask fails the read: a secret typed as one must not be returned as plain or hashed into an etag.
-     */
+    /** What a plugin class given as {@code connector.class} comes to: the class to ask, and what it types as secrets. */
+    private record Typing(String className, Sensitivity sensitivity, boolean present) {}
+
+    /** What the plugin types as a password. A plugin Connect definitely does not have is read with the conservative rule. */
     private Sensitivity typed(String plugin) {
-        if (plugin.isEmpty() || !installed(plugin)) {
-            return new Sensitivity(Set.of());
-        }
-        Map<String, String> probe = new TreeMap<>();
-        probe.put(CONNECTOR_CLASS, plugin);
-        probe.put(NAME, "openbroker-typing");
-        return new Sensitivity(validate(plugin, probe).passwords());
+        return resolve(plugin).sensitivity();
     }
 
     /**
-     * Whether the worker has {@code plugin}. A worker answers a missing plugin's validation with a 400 (an older one with
-     * a 500), which cannot be told from any other failure, so the plugin list is what says. It is kept for a moment, since
-     * one call asks several times, and a worker's plugins change only when it restarts.
+     * Finds the plugin a connector's class names, the way Connect does: the full class, the simple name, or the simple
+     * name without {@code Connector}, each only when exactly one installed class answers to it. When the plugin list does
+     * not settle it (the name is not in the list, is ambiguous, or the list cannot be read) validation is asked with the
+     * class as given, because Connect knows what it accepts. Nothing fails open: only a definite answer that no such
+     * plugin exists, a 404 or a 400 naming the class, leaves the conservative rule, which masks whatever could be a
+     * secret. Any other failure fails the read, with no value.
      */
-    private boolean installed(String plugin) {
+    private Typing resolve(String plugin) {
+        if (plugin.isEmpty()) {
+            return new Typing(plugin, Sensitivity.conservative(), false);
+        }
+        Optional<Set<String>> listed = installedClasses();
+        Optional<String> matched = listed.flatMap(classes -> PluginNames.match(plugin, classes));
+        String ask = matched.orElse(plugin);
+        Map<String, String> probe = new TreeMap<>();
+        probe.put(CONNECTOR_CLASS, ask);
+        probe.put(NAME, "openbroker-typing");
+        try {
+            return new Typing(ask, new Sensitivity(validate(ask, probe).passwords()), true);
+        } catch (BrokerException e) {
+            // Missing only when the list was readable and does not have the class, and Connect says it has none. A
+            // class
+            // the list has, or a list that could not be read, makes any failure a failure, whatever its status says.
+            if (matched.isEmpty() && listed.isPresent() && noSuchPlugin(e, plugin)) {
+                return new Typing(plugin, Sensitivity.conservative(), false);
+            }
+            throw e;
+        }
+    }
+
+    /** Whether Connect said, definitely, that it has no such plugin. */
+    private static boolean noSuchPlugin(BrokerException e, String plugin) {
+        // A current worker wraps the lookup failure in a bad request and answers 500; others answer 400 or 404.
+        return e.status() == Status.NOT_FOUND
+                || (e.status() == Status.INVALID_ARGUMENT && e.getMessage().contains(plugin))
+                || (e.getMessage().contains(NO_CLASS) && e.getMessage().contains(plugin));
+    }
+
+    /**
+     * The classes the worker lists, kept for two seconds because one call asks several times, and read by one caller at a
+     * time so concurrent calls make one request. A list that cannot be read is empty, which leaves validation to settle it and never makes a plugin missing.
+     */
+    private synchronized Optional<Set<String>> installedClasses() {
         long now = System.nanoTime();
         Installed known = installed.get();
         if (known == null || now - known.at() > INSTALLED_FOR.toNanos()) {
-            known = new Installed(
-                    plugins().stream().map(ConnectorPlugin::className).collect(Collectors.toSet()), now);
-            installed.set(known);
+            try {
+                known = new Installed(
+                        plugins().stream().map(ConnectorPlugin::className).collect(Collectors.toSet()), now);
+                installed.set(known);
+            } catch (BrokerException _) {
+                return Optional.empty();
+            }
         }
-        return known.classes().contains(plugin);
+        return Optional.of(known.classes());
     }
 
-    /** Refuses a change to a plugin the worker does not have, in words, before any value is sent. */
-    private void requireInstalled(String plugin) {
-        if (!installed(plugin)) {
+    /** Refuses a change to a plugin Connect definitely does not have, in words, before any value is sent. */
+    private Typing requireInstalled(String plugin) {
+        Typing typing = resolve(plugin);
+        if (!typing.present()) {
             throw refused(
                     Status.INVALID_ARGUMENT,
                     ErrorReasons.INVALID_ARGUMENT,
                     "The Connect cluster has no plugin " + plugin + ".");
         }
+        return typing;
     }
 
     private record Installed(Set<String> classes, long at) {}
@@ -748,10 +790,13 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 secrets.add(value);
             }
         });
+        // Connect compares the class in the body with the one in the path as strings, so an alias is sent as the class.
+        Map<String, String> sent = new TreeMap<>(config);
+        sent.put(CONNECTOR_CLASS, plugin);
         CappedHttp.Reply reply = send(
                 "PUT",
                 "/connector-plugins/" + enc(plugin) + "/config/validate",
-                JSON.writeValueAsBytes(config),
+                JSON.writeValueAsBytes(sent),
                 false,
                 secrets);
         JsonNode body = json(ok(reply, false, secrets));

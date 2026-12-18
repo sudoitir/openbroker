@@ -233,9 +233,38 @@ class KafkaConnectIT {
                         unique("nope"),
                         Map.of("connector.class", "no.such.Connector", "db.token", SECRET, "topics", "t")))
                 .isInstanceOfSatisfying(BrokerException.class, e -> {
-                    assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+                    assertThat(e.status()).as(e.getMessage()).isEqualTo(Status.INVALID_ARGUMENT);
                     assertThat(e.getMessage()).contains("no.such.Connector").doesNotContain(SECRET);
                 });
+    }
+
+    @Test
+    void aConnectorGivenByAShortAliasIsStillTypedByItsPlugin() {
+        String name = unique("alias");
+        Map<String, String> config = new HashMap<>();
+        config.put("connector.class", "MirrorSource");
+        config.put("source.cluster.alias", "a");
+        config.put("target.cluster.alias", "b");
+        config.put("source.cluster.bootstrap.servers", kafka.bootstrapServers());
+        config.put("topics", "t");
+        // Typed PASSWORD by the plugin; no word in the name says so.
+        config.put("ssl.keystore.key", SECRET);
+        try {
+            catalog.create(name, config, Precondition.none());
+            assertThat(catalog.connector(name).config()).containsEntry("ssl.keystore.key", new ConfigValue.Masked());
+            assertThat(catalog.connector(name).toString()).doesNotContain(SECRET);
+            Connector listed = catalog.connectors(100).items().stream()
+                    .filter(c -> c.name().equals(name))
+                    .findFirst()
+                    .orElseThrow();
+            assertThat(listed.config()).containsEntry("ssl.keystore.key", new ConfigValue.Masked());
+            assertThat(listed.toString()).doesNotContain(SECRET);
+            ConnectorPreview preview = catalog.previewUpdate(name, ConfigEdit.set(Map.of("topics", "t2")));
+            assertThat(preview.valid()).isTrue();
+            assertThat(preview.toString()).doesNotContain(SECRET);
+        } finally {
+            remove(name);
+        }
     }
 
     @Test

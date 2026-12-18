@@ -20,18 +20,39 @@ final class Sensitivity {
     private static final Pattern REFERENCE = Pattern.compile("\\$\\{[^}]+}");
     private static final String MASK = "****";
 
+    /** What could be a secret when no plugin can say: a key, a certificate, an authentication detail, a pin, a salt. */
+    private static final Pattern GUESS =
+            Pattern.compile("key|cert|pem|auth|pass|salt|bearer|signature|sasl\\.|ssl\\.|(^|[._-])pin($|[._-])");
+
+    /** A converter's name is no secret, though it has "key" in it. */
+    private static final Pattern CONVERTER = Pattern.compile("(key|value|header)\\.converter.*");
+
     private final Set<String> typed;
+    private final boolean conservative;
 
     /** @param typed the keys the plugin types as passwords */
     Sensitivity(Set<String> typed) {
+        this(typed, false);
+    }
+
+    private Sensitivity(Set<String> typed, boolean conservative) {
         this.typed = Set.copyOf(typed);
+        this.conservative = conservative;
+    }
+
+    /**
+     * For a plugin that cannot be asked its types: the name rule and, on top of it, anything that could be a secret. It
+     * errs towards masking, because nothing says what the plugin types as a password.
+     */
+    static Sensitivity conservative() {
+        return new Sensitivity(Set.of(), true);
     }
 
     /** These typed keys and {@code more}. */
     Sensitivity and(Set<String> more) {
         Set<String> all = new HashSet<>(typed);
         all.addAll(more);
-        return new Sensitivity(all);
+        return new Sensitivity(all, conservative);
     }
 
     static boolean sensitiveName(String key) {
@@ -39,7 +60,13 @@ final class Sensitivity {
     }
 
     boolean isSensitive(String key) {
-        return typed.contains(key) || sensitiveName(key);
+        if (typed.contains(key) || sensitiveName(key)) {
+            return true;
+        }
+        String lower = key.toLowerCase(Locale.ROOT);
+        return conservative
+                && !CONVERTER.matcher(lower).matches()
+                && GUESS.matcher(lower).find();
     }
 
     /** A value is a reference when it is, as a whole, a config provider's placeholder. */

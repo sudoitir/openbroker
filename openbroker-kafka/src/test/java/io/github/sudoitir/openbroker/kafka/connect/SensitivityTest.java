@@ -61,4 +61,43 @@ class SensitivityTest {
         assertThat(none.secrets(Map.of("a.secret", "p1", "topics", "t", "x.token", "")))
                 .containsExactly("p1");
     }
+
+    @Test
+    void theConservativeRuleMasksWhatCouldBeASecretWhenTheTypesAreUnknown() {
+        Sensitivity guess = Sensitivity.conservative();
+        for (String key : List.of(
+                "ssl.keystore.key",
+                "ssl.truststore.certificates",
+                "client.cert",
+                "sasl.mechanism",
+                "x.pin",
+                "auth.header",
+                "signing.salt",
+                "db.token")) {
+            assertThat(guess.isSensitive(key)).as(key).isTrue();
+        }
+        for (String key : List.of(
+                "key.converter", "key.converter.schemas.enable", "value.converter", "topics", "tasks.max", "file")) {
+            assertThat(guess.isSensitive(key)).as(key).isFalse();
+        }
+        assertThat(guess.and(Set.of("other")).isSensitive("ssl.keystore.key")).isTrue();
+    }
+
+    @Test
+    void theClassNamesAConnectorCanBeGivenAsAreFoundTheWayConnectFindsThem() {
+        List<String> classes = List.of("x.a.AliasSinkConnector", "x.b.OtherSourceConnector");
+        assertThat(PluginNames.match("x.a.AliasSinkConnector", classes)).contains("x.a.AliasSinkConnector");
+        assertThat(PluginNames.match("AliasSinkConnector", classes)).contains("x.a.AliasSinkConnector");
+        assertThat(PluginNames.match("AliasSink", classes)).contains("x.a.AliasSinkConnector");
+        assertThat(PluginNames.match("Alias", classes)).isEmpty();
+        assertThat(PluginNames.match("", classes)).isEmpty();
+    }
+
+    @Test
+    void anAliasTwoClassesShareMatchesNeither() {
+        List<String> classes = List.of("x.a.DupSinkConnector", "x.b.DupSinkConnector", "x.c.Other");
+        assertThat(PluginNames.match("DupSink", classes)).isEmpty();
+        assertThat(PluginNames.match("DupSinkConnector", classes)).isEmpty();
+        assertThat(PluginNames.match("x.a.DupSinkConnector", classes)).contains("x.a.DupSinkConnector");
+    }
 }
