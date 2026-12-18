@@ -148,20 +148,14 @@ final class ReplicaMoves {
         }
     }
 
+    /** Whether the brokers lack {@code capability}: by the API table, or because one refused it on this connection. */
     static boolean refused(Context context, Capability capability) {
-        return context.cluster()
-                .decided(capability)
-                .filter(assessment -> assessment.status() == Assessment.Status.UNAVAILABLE)
-                .isPresent();
+        return Needs.lacking(context, capability).isPresent();
     }
 
-    /** A spec this connection already saw rejected is not sent again. */
+    /** A request for a capability the brokers lack is refused before it is sent (ADR-0051). */
     static void require(Context context, Capability capability) {
-        context.cluster().decided(capability).ifPresent(assessment -> {
-            if (assessment.status() == Assessment.Status.UNAVAILABLE) {
-                throw KafkaErrors.refused(Status.UNIMPLEMENTED, ErrorReasons.UNSUPPORTED_VERSION, assessment.reason());
-            }
-        });
+        Needs.require(context, capability);
     }
 
     private static void noteUnsupported(Context context, Capability capability, BrokerException failure) {

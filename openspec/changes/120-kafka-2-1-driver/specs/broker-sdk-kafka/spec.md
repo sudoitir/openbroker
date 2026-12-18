@@ -70,6 +70,17 @@ The driver SHALL refuse a request that needs a feature the API table says is lac
 - **WHEN** a consumer updates a dynamic broker setting on a Kafka 2.1 cluster
 - **THEN** the call fails with `UNIMPLEMENTED` and `UNSUPPORTED_VERSION`, naming Kafka 2.3, and nothing was sent to a broker
 
+### Requirement: A refusal leaves nothing half-applied
+The driver SHALL check every feature an update needs before it sends the first change, so that a refusal for a missing feature leaves the resource as it was.
+
+#### Scenario: A partition increase and a topic setting in one update
+- **WHEN** a consumer updates a topic's partition count and one of its settings on a Kafka 2.1 cluster
+- **THEN** the update fails with `UNSUPPORTED_VERSION` naming Kafka 2.3, and the partition count is unchanged
+
+#### Scenario: An election or a reassignment
+- **WHEN** a consumer elects a preferred leader or reassigns replicas on a Kafka 2.1 cluster
+- **THEN** each fails with `UNSUPPORTED_VERSION` naming the release that has it, whether or not an access snapshot was read first
+
 ### Requirement: A feature's presence is read from the API versions every broker serves
 The driver SHALL decide the presence of preferred-leader election (Kafka 2.2), dynamic broker settings (2.3), reassignment, group offset deletion and member removal (2.4) and client quotas (2.6) from the API versions the brokers answer, never from a release label or by sending the call. The table SHALL be the intersection over every advertised broker at the lowest version any serves, so a rolling upgrade is assessed at its oldest broker.
 

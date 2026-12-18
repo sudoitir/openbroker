@@ -499,6 +499,10 @@ final class Topics implements Handler {
         if (partitions.isPresent() && partitions.get() < now) {
             refuseShrink(now, partitions.get());
         }
+        if (!ops.isEmpty()) {
+            // Before a partition increase is sent, so a refusal cannot leave half of the update applied.
+            Needs.require(context, KafkaAccess.BROKER_CONFIG_WRITE);
+        }
         boolean changed = false;
         try {
             if (partitions.isPresent() && partitions.get() > now) {

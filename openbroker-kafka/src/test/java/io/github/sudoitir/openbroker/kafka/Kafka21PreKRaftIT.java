@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.ErrorReasons;
+import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
@@ -20,11 +21,13 @@ import io.github.sudoitir.openbroker.kafka.admin.KafkaKinds;
 import io.github.sudoitir.openbroker.kafka.quota.ClientQuotas;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.PartitionId;
 import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.operation.Election;
 import io.github.sudoitir.openbroker.operation.Operation;
 import java.util.List;
 import java.util.Map;
@@ -80,6 +83,75 @@ class Kafka21PreKRaftIT {
         broker.stop();
         zookeeper.stop();
         network.close();
+    }
+
+    @Test
+    void anElectionAReassignmentAndATopicSettingAreRefusedByNameAndNothingIsHalfApplied() {
+        try (BrokerDrivers drivers = BrokerDrivers.load();
+                ClusterConnection connection = connect(drivers);
+                Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBootstrapServers()))) {
+            String name = Kafka.unique("zk21new");
+            ResourceId topic = new ResourceId(KafkaKinds.TOPIC, ResourcePath.of(name));
+            ResourceId partition = new ResourceId(KafkaKinds.PARTITION, ResourcePath.of(name, "0"));
+            connection
+                    .operations()
+                    .execute(
+                            topic,
+                            new Operation.Create(Attributes.builder()
+                                    .putRaw(KafkaKinds.PARTITIONS, 1L)
+                                    .putRaw(KafkaKinds.REPLICATION_FACTOR, 1L)
+                                    .build()),
+                            Scope.whole())
+                    .orThrow();
+            try {
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(partition, new Operation.ElectLeader(Election.PREFERRED), Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.2 or later");
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(
+                                        partition,
+                                        new Operation.Reassign(
+                                                Map.of(PartitionId.of("0"), List.of(NodeId.of("1"))),
+                                                Attributes.builder()
+                                                        .putRaw("replication.throttle.bytes_per_second", 1048576L)
+                                                        .build()),
+                                        Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.4 or later");
+                // A partition increase and a topic setting in one update: the setting needs Kafka 2.3, so nothing runs.
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(
+                                        topic,
+                                        new Operation.Update(Attributes.builder()
+                                                .putRaw(KafkaKinds.PARTITIONS, 2L)
+                                                .putRaw(KafkaKinds.CONFIG_PREFIX + "retention.ms", "86400000")
+                                                .build()),
+                                        Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.3 or later");
+                assertThat(partitions(admin, name)).isEqualTo(1);
+            } finally {
+                connection
+                        .operations()
+                        .execute(topic, Operation.delete(), Scope.whole())
+                        .orThrow();
+            }
+        }
+    }
+
+    private static void assertRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String needs) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(BrokerException.class, e -> {
+            assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
+            assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
+            assertThat(e.getMessage()).contains(needs);
+        });
     }
 
     private static ClusterSpec spec() {
