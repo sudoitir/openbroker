@@ -238,6 +238,32 @@ class ApiVersionsTest {
     }
 
     @Test
+    void aBrokerThatAcceptsAndNeverRepliesCostsTheProbeLimitAndNotTheWholeDeadline() throws IOException {
+        int answering = answers(Map.of(0, 7, 1, 10));
+        ServerSocket hung = new ServerSocket(0);
+        pool.submit(() -> {
+            try (Socket client = hung.accept()) {
+                client.getInputStream().readAllBytes();
+            } catch (IOException _) {
+                // The probe gave up and closed.
+            }
+        });
+        long started = System.nanoTime();
+
+        ClusterApis table = ApiVersions.readAll(
+                List.of("127.0.0.1:" + answering, "127.0.0.1:" + hung.getLocalPort()),
+                TlsProvider.none(),
+                false,
+                Deadline.after(Duration.ofSeconds(60), CLOCK),
+                CLOCK);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+        assertThat(table.reached()).isEqualTo(1);
+        assertThat(table.silent()).isEqualTo(1);
+        hung.close();
+    }
+
+    @Test
     void aGarbledAnswerIsASilentBrokerAndNotACrash() throws IOException {
         ServerSocket garbled = new ServerSocket(0);
         pool.submit(() -> {

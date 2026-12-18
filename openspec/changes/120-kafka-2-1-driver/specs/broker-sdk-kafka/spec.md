@@ -63,6 +63,13 @@ The driver SHALL declare each feature the cluster lacks unavailable with its rea
 
 ## ADDED Requirements
 
+### Requirement: Transacted messaging is declared only where the brokers keep it
+The transport SHALL declare the `TRANSACTED` guarantee only when the brokers serve committing consumed offsets inside a transaction under the group's generation (`TxnOffsetCommit` version 3, Kafka 2.5), and SHALL declare it when the table cannot say.
+
+#### Scenario: A Kafka 2.1 cluster
+- **WHEN** a consumer reads the guarantees the Kafka transport declares on a Kafka 2.1 cluster
+- **THEN** `AT_MOST_ONCE` and `AT_LEAST_ONCE` are declared, `TRANSACTED` is not, and `kafka.transacted-offsets` is unavailable naming Kafka 2.5
+
 ### Requirement: A request that needs a missing feature is not sent
 The driver SHALL refuse a request that needs a feature the API table says is lacking with `UNIMPLEMENTED` and `UNSUPPORTED_VERSION`, naming the release that has it, before it is sent to a broker.
 

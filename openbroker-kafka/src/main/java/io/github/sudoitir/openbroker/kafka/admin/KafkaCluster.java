@@ -72,6 +72,8 @@ public final class KafkaCluster implements AutoCloseable {
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
     private final AtomicReference<@Nullable ClusterApis> apiTable = new AtomicReference<>();
+    /** What each broker answered to the API probe, by address, so a connection asks each of them once. */
+    private final Map<String, ApiVersions.Keys> answers = new ConcurrentHashMap<>();
     /** A spec the broker refused, or one probe that succeeded. The first decision sticks for this connection. */
     private final Map<Capability, Assessment> decided = new ConcurrentHashMap<>();
 
@@ -124,6 +126,7 @@ public final class KafkaCluster implements AutoCloseable {
         this.spec = spec;
         features.set(null);
         apiTable.set(null);
+        answers.clear();
         decided.clear();
         closeAdmin();
     }
@@ -231,15 +234,26 @@ public final class KafkaCluster implements AutoCloseable {
         };
     }
 
+    /** Asks each broker once per connection: an answer is kept, a silence is asked again. */
     private ClusterApis probe(List<String> addresses, Deadline deadline) {
-        Duration left = deadline.remaining(options().clock());
-        String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
-        return ApiVersions.readAll(
-                addresses.stream().map(String::strip).toList(),
-                options().tls(),
-                protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL),
-                Deadline.after(left, options().clock()),
-                options().clock());
+        List<String> asked =
+                ApiVersions.cap(addresses.stream().map(String::strip).toList());
+        List<String> missing =
+                asked.stream().filter(a -> !answers.containsKey(a)).toList();
+        if (!missing.isEmpty()) {
+            Duration left = deadline.remaining(options().clock());
+            String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
+            answers.putAll(ApiVersions.readEach(
+                    missing,
+                    options().tls(),
+                    protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL),
+                    Deadline.after(left, options().clock()),
+                    options().clock()));
+        }
+        List<ApiVersions.Keys> answered =
+                asked.stream().filter(answers::containsKey).map(answers::get).toList();
+        return ClusterApis.of(
+                answered, asked.size(), addresses.stream().distinct().count() > asked.size());
     }
 
     /**
@@ -264,6 +278,11 @@ public final class KafkaCluster implements AutoCloseable {
         return read;
     }
 
+    /** Fixes what the brokers serve, so a test does not probe sockets. */
+    void useApis(ClusterApis table) {
+        apiTable.set(table);
+    }
+
     /** The API table, reading it with a call of its own when it is not yet known. */
     ClusterApis apis() {
         ClusterApis known = apiTable.get();
@@ -285,6 +304,15 @@ public final class KafkaCluster implements AutoCloseable {
                     .toList();
         } catch (BrokerException _) {
             return List.of();
+        }
+    }
+
+    /** One capability the API table decides; unknown when the cluster cannot be asked. */
+    public Assessment versionAssessment(Capability capability) {
+        try {
+            return versionAssessments().getOrDefault(capability, Assessment.unknown("Not decided by the API table."));
+        } catch (BrokerException e) {
+            return Assessment.unknown(e.getMessage());
         }
     }
 

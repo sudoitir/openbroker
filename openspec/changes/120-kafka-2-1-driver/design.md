@@ -28,6 +28,7 @@ bootstrap servers alone.
 | `kafka.reassignment` | `AlterPartitionReassignments` (45), `ListPartitionReassignments` (46) | 2.4 |
 | `kafka.group-offset-delete` | `OffsetDelete` (47) | 2.4 |
 | `kafka.group-member-removal` | `LeaveGroup` (13) at version 3 | 2.4 |
+| `kafka.transacted-offsets` | `TxnOffsetCommit` (28) at version 3 | 2.5 |
 | `kafka.client-quotas` | `DescribeClientQuotas` (48), `AlterClientQuotas` (49) | 2.6 |
 
 An assessment is AVAILABLE only when the table is complete and serves every row, UNAVAILABLE (cause `VERSION`, with
@@ -38,6 +39,18 @@ own assessments in `ClusterFeatures` and gain a cause.
 
 Not in the table, on purpose: the topic delete's effect on a group's offsets (ADR-0045) is the broker's own and uses no
 Admin call, and the transaction listing and hanging transactions already degrade by release.
+
+### Transactions
+
+A transacted receiver or processor commits the consumed offsets with the producer's transaction under the group's
+generation (KIP-447). Kafka's client refuses that on a broker that serves `TxnOffsetCommit` below version 3, so the
+transport leaves `TRANSACTED` out of its declared guarantees there (a sender-only transaction on such a cluster is
+declared away with it, as the guarantee is one thing). Where the table cannot say, it stays declared and a call settles it.
+
+### Probing
+
+Each probe waits at most three seconds and no longer than the caller's deadline, so one broker that accepts and never
+answers costs that and not the whole read budget. A connection keeps each broker's answer and asks a silent one again.
 
 ### Naming the release
 

@@ -3,6 +3,8 @@ package io.github.sudoitir.openbroker.kafka.messaging;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.access.Assessment;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaAccess;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaCluster;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
@@ -34,6 +36,7 @@ import io.github.sudoitir.openbroker.support.messaging.Declared;
 import io.github.sudoitir.openbroker.support.messaging.ProcessorEngine;
 import io.github.sudoitir.openbroker.support.messaging.Retries;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -97,12 +100,25 @@ public final class KafkaTransport implements Transport, AutoCloseable {
             subscriptions.put(Subscriptions.SHARE_GROUP_TOPIC, shareGroup(share));
         }
         return new TransportCapabilities(
-                Set.of(Guarantee.AT_MOST_ONCE, Guarantee.AT_LEAST_ONCE, Guarantee.TRANSACTED),
+                guarantees(),
                 DeduplicationScope.SESSION,
                 orderings,
                 Set.of(PrefetchBound.MESSAGES, PrefetchBound.BYTES),
                 subscriptions,
                 true);
+    }
+
+    /**
+     * Transactions join a consumer's offsets to a producer's under the group's generation (KIP-447), which the
+     * brokers serve from Kafka 2.5. Where one lacks it, {@code TRANSACTED} is not declared, so nothing promises
+     * what the cluster does not keep; where the table cannot say, it is declared and a call settles it.
+     */
+    private Set<Guarantee> guarantees() {
+        Set<Guarantee> out = new HashSet<>(Set.of(Guarantee.AT_MOST_ONCE, Guarantee.AT_LEAST_ONCE));
+        if (cluster.versionAssessment(KafkaAccess.TRANSACTED_OFFSETS).status() != Assessment.Status.UNAVAILABLE) {
+            out.add(Guarantee.TRANSACTED);
+        }
+        return Set.copyOf(out);
     }
 
     /** A consumer group settles by offset, joins transactions, and counts only failed deliveries. */

@@ -50,11 +50,16 @@ whether tiered offsets are served.
 | `kafka.reassignment` | keys 45, 46 | 2.4 | `ApiKeys` 2.4.0 |
 | `kafka.group-offset-delete` | key 47 | 2.4 | `ApiKeys` 2.4.0 |
 | `kafka.group-member-removal` | key 13 at version 3 | 2.4 | `LeaveGroupRequest.json` 2.3.0 (versions 0-2) and 2.4.0 (0-4) |
+| `kafka.transacted-offsets` | key 28 at version 3 | 2.5 | `TxnOffsetCommitRequest.json` (KIP-447); the 4.x client refuses group metadata below it |
 | `kafka.client-quotas` | keys 48, 49 | 2.6 | `ApiKeys` 2.6.0 |
 | `kafka.transaction-listing` | key 66 | 3.0 | KIP-664 |
 
 An unavailable assessment carries a cause (`VERSION`, `MODE` or `CONFIGURATION`), the release or setting that provides
 it, and is never emulated. This extends ADR-0031's per-feature declaration down to 2.1.
+
+**`TRANSACTED` follows the brokers.** The guarantee is a consumer's offsets committed with a producer's transaction under
+the group's generation (KIP-447, Kafka 2.5). The transport declares it only where the brokers serve it, so a cluster
+below 2.5 offers `AT_MOST_ONCE` and `AT_LEAST_ONCE` and nothing promises more than the broker keeps.
 
 **A topic without an id is told apart by its replicas.** A broker before 2.8 reports the all-zero topic id; the topic
 then carries none, and the etag of a delete or an increase includes the replica assignment.

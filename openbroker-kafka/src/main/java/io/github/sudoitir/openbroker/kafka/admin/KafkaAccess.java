@@ -57,6 +57,12 @@ public final class KafkaAccess implements Access {
     /** Members can be removed from a classic group (LeaveGroup with member ids, Kafka 2.4). */
     public static final Capability GROUP_MEMBER_REMOVAL = new Capability("kafka.group-member-removal");
 
+    /**
+     * Committing a consumer's offsets inside a producer's transaction, fenced by the group's generation (KIP-447,
+     * Kafka 2.5). Without it a transacted receiver or processor cannot be offered.
+     */
+    public static final Capability TRANSACTED_OFFSETS = new Capability("kafka.transacted-offsets");
+
     /** The brokers run an ACL authorizer. Without one, every ACL call is refused. */
     public static final Capability AUTHORIZER = new Capability("kafka.authorizer");
 

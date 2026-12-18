@@ -14,7 +14,11 @@ trying the call. None of them is honest for a cluster in the middle of a rolling
 - The floor is named from the newest `Produce` and `Fetch` versions, because Kafka 2.1 added no API key.
 - Preferred-leader election, reassignment, dynamic broker settings, deleting a group's offsets, removing group members
   and client quotas are decided from that table. A request for one that a broker lacks is refused before it is sent.
-  Two capabilities are new: `kafka.broker-config-write`, `kafka.group-offset-delete`, and `kafka.group-member-removal`.
+  Four capabilities are new: `kafka.broker-config-write`, `kafka.group-offset-delete`, `kafka.group-member-removal` and
+  `kafka.transacted-offsets`.
+- `TRANSACTED` is declared only where the brokers serve `TxnOffsetCommit` version 3 (Kafka 2.5, KIP-447): the guarantee
+  is a consumer's offsets committed with a producer's transaction under the group's generation, which an older broker
+  does not keep.
 - `Assessment` gains an optional `cause` (`VERSION`, `MODE` or `CONFIGURATION`) for an unavailable capability.
 - A topic on a broker before 2.8 reports no topic id, and its etag follows its replica assignment.
 - No ZooKeeper client, dependency or endpoint exists in the module, and the build bans one. The ZooKeeper-mode tests
@@ -32,4 +36,4 @@ trying the call. None of them is honest for a cluster in the middle of a rolling
 ## Impact
 
 Additive API (`Assessment.cause`, three capability ids). Behaviour: a cluster the driver refused now connects. ADR-0051
-supersedes ADR-0032. Released as 0.19.0.
+supersedes ADR-0032. Released as 0.21.0 (the pom stays a SNAPSHOT in git; v0.20.1 is the latest tag).

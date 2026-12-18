@@ -64,6 +64,7 @@ final class ApiRequirements {
     static final int DESCRIBE_CLIENT_QUOTAS = 48;
     static final int ALTER_CLIENT_QUOTAS = 49;
     static final int LEAVE_GROUP = 13;
+    static final int TXN_OFFSET_COMMIT = 28;
     static final int PRODUCE = 0;
     static final int FETCH = 1;
 
@@ -110,6 +111,11 @@ final class ApiRequirements {
                     "removing members from a group",
                     "2.4",
                     List.of(new Api(LEAVE_GROUP, 3, "LeaveGroup"))),
+            new Requirement(
+                    KafkaAccess.TRANSACTED_OFFSETS,
+                    "committing consumed offsets inside a transaction",
+                    "2.5",
+                    List.of(new Api(TXN_OFFSET_COMMIT, 3, "TxnOffsetCommit"))),
             CLIENT_QUOTAS);
 
     private ApiRequirements() {}

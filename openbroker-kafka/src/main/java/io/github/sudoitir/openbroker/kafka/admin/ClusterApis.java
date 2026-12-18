@@ -15,6 +15,11 @@ package io.github.sudoitir.openbroker.kafka.admin;
  */
 record ClusterApis(ApiVersions.Keys keys, int reached, int silent, boolean truncated) {
 
+    /** The table of {@code asked} brokers of which {@code answers} replied. */
+    static ClusterApis of(java.util.Collection<ApiVersions.Keys> answers, int asked, boolean truncated) {
+        return new ClusterApis(ApiVersions.Keys.intersect(answers), answers.size(), asked - answers.size(), truncated);
+    }
+
     /** Whether a broker answered at all: without one the table says nothing. */
     boolean any() {
         return reached > 0;
