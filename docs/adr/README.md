@@ -33,7 +33,7 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0029](0029-micrometer-owns-metrics-opentelemetry-owns-traces.md) Micrometer owns metrics, OpenTelemetry owns traces
 - [0030](0030-connections-are-derived-from-spring-boots-connection-details.md) Connections are derived from Spring Boot's connection details
 - [0031](0031-kafka-3-0-and-later-declared-per-feature.md) Kafka 3.0 and later, declared per feature (superseded in part by 0032)
-- [0032](0032-kafka-2-8-is-supported-and-named-from-apiversions.md) Kafka 2.8 is supported, and a cluster without `metadata.version` is named from `ApiVersions`
+- [0032](0032-kafka-2-8-is-supported-and-named-from-apiversions.md) Kafka 2.8 is supported, and a cluster without `metadata.version` is named from `ApiVersions` (superseded by 0051)
 - [0033](0033-the-rabbitmq-mapping-browse-only-on-streams.md) The RabbitMQ mapping: management over HTTP, messages over AMQP 0-9-1, browse only on streams
 - [0034](0034-an-etag-states-whether-it-names-an-incarnation.md) An etag states whether it names an incarnation
 - [0035](0035-a-send-routed-nowhere-fails-not-routed.md) A send the system routed nowhere fails `NOT_ROUTED`
@@ -52,3 +52,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009)
 - [0049](0049-a-node-reports-its-message-store-quota-apart-from-its-disk.md) A node reports its message store quota apart from its disk
 - [0050](0050-client-quotas-and-kafka-connect-are-kafka-facets.md) Client quotas and Kafka Connect are Kafka facets
+- [0051](0051-kafka-2-1-is-the-floor-and-features-are-read-from-every-brokers-api-versions.md) Kafka 2.1 is the floor, and features are read from every broker's API versions (supersedes 0032)

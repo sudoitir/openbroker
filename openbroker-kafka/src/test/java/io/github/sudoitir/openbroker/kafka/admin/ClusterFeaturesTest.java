@@ -69,25 +69,25 @@ class ClusterFeaturesTest {
     }
 
     @Test
-    void aClusterBeforeTwoEightIsRefusedNamingWhatWasFound() {
+    void aClusterBeforeTwoOneIsRefusedNamingWhatWasFound() {
         ClusterFeatures old = new ClusterFeatures(
                 ClusterFeatures.Mode.ZOOKEEPER,
-                "before 2.8",
+                "before 2.1",
                 OptionalInt.empty(),
-                "it reports no metadata.version and serves neither 61 nor 66",
+                "it serves Produce up to version 6 and Fetch up to version 8",
                 OFF,
                 OFF,
                 OFF,
                 OFF,
                 new ShareFeatures(0, 0, false));
 
-        assertThatThrownBy(() -> old.require("[2.8.0,)")).isInstanceOfSatisfying(BrokerException.class, e -> {
+        assertThatThrownBy(() -> old.require("[2.1.0,)")).isInstanceOfSatisfying(BrokerException.class, e -> {
             assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
             assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
             assertThat(e.getMessage())
-                    .contains("before 2.8")
-                    .contains("serves neither")
-                    .contains("[2.8.0,)");
+                    .contains("before 2.1")
+                    .contains("Produce up to version 6")
+                    .contains("[2.1.0,)");
         });
     }
 
@@ -327,9 +327,15 @@ class ClusterFeaturesTest {
         Admin admin = zooKeeperAdmin();
 
         ClusterFeatures twoEight = ClusterFeatures.read(
-                admin, await(), () -> Optional.of(new ApiVersions.Keys(Map.of((short) 18, 3, (short) 61, 0))));
+                admin,
+                await(),
+                () -> Optional.of(
+                        new ApiVersions.Keys(Map.of((short) 0, 9, (short) 1, 12, (short) 18, 3, (short) 61, 0))));
         ClusterFeatures threeZero = ClusterFeatures.read(
-                admin, await(), () -> Optional.of(new ApiVersions.Keys(Map.of((short) 61, 0, (short) 66, 0))));
+                admin,
+                await(),
+                () -> Optional.of(
+                        new ApiVersions.Keys(Map.of((short) 0, 9, (short) 1, 12, (short) 61, 0, (short) 66, 0))));
         ClusterFeatures silent = ClusterFeatures.read(admin, await(), Optional::empty);
 
         assertThat(twoEight.describe()).isEqualTo("at least 2.8, ZooKeeper mode");
@@ -341,13 +347,32 @@ class ClusterFeaturesTest {
     }
 
     @Test
-    void aClusterServingNeitherKeyIsRefusedBeforeTwoEight() {
+    void aClusterBelowTheFloorIsRefusedBeforeAnyAdminCall() {
+        // Kafka 2.0 serves Produce 6 and Fetch 8; the Admin client would answer its first call with its own exception.
+        Admin neverCalled = org.mockito.Mockito.mock(Admin.class, invocation -> {
+            throw new AssertionError("The Admin client must not be asked: " + invocation.getMethod());
+        });
         ClusterFeatures old = ClusterFeatures.read(
-                zooKeeperAdmin(), await(), () -> Optional.of(new ApiVersions.Keys(Map.of((short) 18, 3))));
+                neverCalled,
+                await(),
+                () -> Optional.of(new ApiVersions.Keys(Map.of((short) 0, 6, (short) 1, 8, (short) 18, 2))));
 
-        assertThatThrownBy(() -> old.require("[2.8.0,)"))
+        assertThatThrownBy(() -> old.require("[2.1.0,)"))
                 .isInstanceOf(BrokerException.class)
-                .hasMessageContaining("before 2.8")
-                .hasMessageContaining("[2.8.0,)");
+                .hasMessageContaining("before 2.1")
+                .hasMessageContaining("Produce up to version 6")
+                .hasMessageContaining("[2.1.0,)");
+    }
+
+    @Test
+    void aClusterAtTheFloorIsNamedKafka21AndLacksTheTransactionListing() {
+        ClusterFeatures kafka21 = ClusterFeatures.read(
+                zooKeeperAdmin(),
+                await(),
+                () -> Optional.of(new ApiVersions.Keys(Map.of((short) 0, 7, (short) 1, 10, (short) 18, 2))));
+
+        kafka21.require("[2.1.0,)");
+        assertThat(kafka21.describe()).isEqualTo("at least 2.1, ZooKeeper mode");
+        assertThat(kafka21.transactions()).isFalse();
     }
 }

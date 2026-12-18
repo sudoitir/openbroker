@@ -429,6 +429,28 @@ class ReplicaMovesTest {
                 // This test does not keep a shared client, so there is nothing to drop.
             }
         };
-        return new KafkaCluster(spec, CredentialSource.none(), context);
+        KafkaCluster cluster = new KafkaCluster(spec, CredentialSource.none(), context);
+        // Every broker serves everything these cases need, so no socket is probed.
+        ApiVersions.Keys everything = new ApiVersions.Keys(Map.of(
+                (short) 13,
+                4,
+                (short) 28,
+                3,
+                (short) 43,
+                2,
+                (short) 44,
+                1,
+                (short) 45,
+                0,
+                (short) 46,
+                0,
+                (short) 47,
+                0,
+                (short) 48,
+                0,
+                (short) 49,
+                0));
+        cluster.useApis(new ClusterApis(everything, 1, 0, false));
+        return cluster;
     }
 }

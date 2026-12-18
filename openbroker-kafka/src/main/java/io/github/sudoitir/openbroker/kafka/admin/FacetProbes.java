@@ -31,11 +31,6 @@ import org.apache.kafka.common.resource.ResourceType;
  */
 final class FacetProbes {
 
-    /** {@code DescribeClientQuotas} and {@code AlterClientQuotas}, which Kafka 2.6 added. */
-    private static final int DESCRIBE_CLIENT_QUOTAS = 48;
-
-    private static final int ALTER_CLIENT_QUOTAS = 49;
-
     private static final String NO_SUCH = "openbroker-probe-matches-nothing";
 
     private static final Remedy AUTHORIZER = new Remedy(
@@ -93,15 +88,13 @@ final class FacetProbes {
             return known.get();
         }
         Deadline deadline = Deadlines.current(cluster.options());
-        Optional<ApiVersions.Keys> keys = cluster.apiKeys(deadline).get();
-        if (keys.isPresent()
-                && !(keys.get().serves(DESCRIBE_CLIENT_QUOTAS) && keys.get().serves(ALTER_CLIENT_QUOTAS))) {
-            return cluster.decide(
-                    capability,
-                    Assessment.unavailable(
-                            "This cluster does not serve DescribeClientQuotas and AlterClientQuotas, which Kafka 2.6"
-                                    + " added.",
-                            Optional.empty()));
+        try {
+            Assessment served = cluster.decidedBy(ApiRequirements.CLIENT_QUOTAS, cluster.apis());
+            if (served.status() == Assessment.Status.UNAVAILABLE) {
+                return served;
+            }
+        } catch (BrokerException _) {
+            // Without the table the describe below settles it.
         }
         try {
             cluster.call(

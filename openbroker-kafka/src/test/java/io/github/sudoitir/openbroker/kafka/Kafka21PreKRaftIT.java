@@ -12,22 +12,25 @@ import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.ErrorReasons;
+import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaAccess;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaKinds;
+import io.github.sudoitir.openbroker.kafka.quota.ClientQuotas;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.PartitionId;
 import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.ResourceQuery;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.operation.Election;
 import io.github.sudoitir.openbroker.operation.Operation;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import org.apache.kafka.clients.admin.Admin;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -37,16 +40,16 @@ import org.testcontainers.containers.Network;
 import org.testcontainers.containers.wait.strategy.Wait;
 
 /**
- * A Kafka 2.8 cluster (Confluent Platform 6.2) connects: it reports no {@code metadata.version}, so its release is
- * read from the API keys it serves, and the transaction listing it lacks is declared with its reason while every
- * other capability is read as usual (ADR-0032). Topic create, delete, partition increase and a dynamic broker setting
- * use the same Admin calls. A cluster below 2.8 is still refused; see {@link KafkaBefore28ZooKeeperIT}.
+ * A Kafka 2.1 cluster (Confluent Platform 5.1), the oldest broker the driver supports, connects: it reports no
+ * {@code metadata.version}, so its release is named from the API versions it serves (ADR-0051), and every feature it
+ * lacks is declared with its cause and the release that has it. Nothing that needs a newer API is sent: a request for
+ * one is refused by name. Topic create, delete and a partition increase use the same Admin calls as any cluster.
  */
-class Kafka28ZooKeeperIT {
+class Kafka21PreKRaftIT {
 
     private static final String SETTING = KafkaKinds.CONFIG_PREFIX + "message.max.bytes";
 
-    private static final String IMAGE = System.getProperty("kafka.28.image", "confluentinc/cp-kafka:6.2.15");
+    private static final String IMAGE = System.getProperty("kafka.21.image", "confluentinc/cp-kafka:5.1.4");
 
     private static final KindId HANGING_TRANSACTION = KindId.of("kafka.hanging-transaction");
 
@@ -82,6 +85,99 @@ class Kafka28ZooKeeperIT {
         network.close();
     }
 
+    @Test
+    void anElectionAReassignmentAndATopicSettingAreRefusedByNameAndNothingIsHalfApplied() {
+        try (BrokerDrivers drivers = BrokerDrivers.load();
+                ClusterConnection connection = connect(drivers);
+                Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBootstrapServers()))) {
+            String name = Kafka.unique("zk21new");
+            ResourceId topic = new ResourceId(KafkaKinds.TOPIC, ResourcePath.of(name));
+            ResourceId partition = new ResourceId(KafkaKinds.PARTITION, ResourcePath.of(name, "0"));
+            connection
+                    .operations()
+                    .execute(
+                            topic,
+                            new Operation.Create(Attributes.builder()
+                                    .putRaw(KafkaKinds.PARTITIONS, 1L)
+                                    .putRaw(KafkaKinds.REPLICATION_FACTOR, 1L)
+                                    .build()),
+                            Scope.whole())
+                    .orThrow();
+            try {
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(partition, new Operation.ElectLeader(Election.PREFERRED), Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.2 or later");
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(
+                                        partition,
+                                        new Operation.Reassign(
+                                                Map.of(PartitionId.of("0"), List.of(NodeId.of("1"))),
+                                                Attributes.builder()
+                                                        .putRaw("replication.throttle.bytes_per_second", 1048576L)
+                                                        .build()),
+                                        Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.4 or later");
+                // A partition increase and a topic setting in one update: the setting needs Kafka 2.3, so nothing runs.
+                assertRefused(
+                        () -> connection
+                                .operations()
+                                .execute(
+                                        topic,
+                                        new Operation.Update(Attributes.builder()
+                                                .putRaw(KafkaKinds.PARTITIONS, 2L)
+                                                .putRaw(KafkaKinds.CONFIG_PREFIX + "retention.ms", "86400000")
+                                                .build()),
+                                        Scope.whole())
+                                .orThrow(),
+                        "Kafka 2.3 or later");
+                assertThat(partitions(admin, name)).isEqualTo(1);
+            } finally {
+                connection
+                        .operations()
+                        .execute(topic, Operation.delete(), Scope.whole())
+                        .orThrow();
+            }
+        }
+    }
+
+    private static void assertRefused(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String needs) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(BrokerException.class, e -> {
+            assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
+            assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
+            assertThat(e.getMessage()).contains(needs);
+        });
+    }
+
+    @Test
+    void aTopicThatNamesNeitherPartitionsNorReplicasTakesTheBrokersDefaults() {
+        try (BrokerDrivers drivers = BrokerDrivers.load();
+                ClusterConnection connection = connect(drivers);
+                Admin admin = Admin.create(Map.of("bootstrap.servers", broker.getBootstrapServers()))) {
+            String name = Kafka.unique("zk21defaults");
+            ResourceId id = new ResourceId(KafkaKinds.TOPIC, ResourcePath.of(name));
+
+            // Kafka before 2.4 cannot be told to use its defaults, so the driver reads them and sends them.
+            connection
+                    .operations()
+                    .execute(id, new Operation.Create(Attributes.empty()), Scope.whole())
+                    .orThrow();
+            try {
+                assertThat(partitions(admin, name)).isEqualTo(1);
+            } finally {
+                connection
+                        .operations()
+                        .execute(id, Operation.delete(), Scope.whole())
+                        .orThrow();
+            }
+        }
+    }
+
     private static ClusterSpec spec() {
         return new ClusterSpec(
                 List.of(),
@@ -106,7 +202,7 @@ class Kafka28ZooKeeperIT {
                             .toList())
                     .as("every broker reports the release the API keys named")
                     .isNotEmpty()
-                    .containsOnly("at least 2.8");
+                    .containsOnly("at least 2.1");
             assertThat(connection
                             .access()
                             .probe()
@@ -186,47 +282,44 @@ class Kafka28ZooKeeperIT {
     }
 
     @Test
-    void aDynamicBrokerSettingChangesAndAStaticOneStaysReadOnly() {
+    void whatNeedsANewerKafkaIsDeclaredWithItsCauseAndTheReleaseThatHasIt() {
         try (BrokerDrivers drivers = BrokerDrivers.load();
                 ClusterConnection connection = connect(drivers)) {
-            assertThat(readOnly(connection, "1")).contains("log.dirs").doesNotContain("message.max.bytes");
-            ResourceId all = config("*");
-            try {
-                connection
-                        .operations()
-                        .execute(all, update(SETTING, "2097152"), Scope.whole())
-                        .orThrow();
+            var snapshot = connection.access().probe();
 
-                Resource changed = Kafka.eventually(
-                        () -> listed(connection, all),
-                        resource -> resource.attributes().raw(SETTING).equals(Optional.of("2097152")));
-                assertThat(changed.attributes().raw(SETTING)).contains("2097152");
-                assertThat(configSources(changed)).contains("message.max.bytes=cluster");
-            } finally {
-                connection
-                        .operations()
-                        .execute(all, update(SETTING, ""), Scope.whole())
-                        .orThrow();
+            for (var needs : Map.of(
+                            KafkaAccess.PREFERRED_ELECTION, "Kafka 2.2",
+                            KafkaAccess.BROKER_CONFIG_WRITE, "Kafka 2.3",
+                            KafkaAccess.REASSIGNMENT, "Kafka 2.4",
+                            KafkaAccess.GROUP_OFFSET_DELETE, "Kafka 2.4",
+                            KafkaAccess.GROUP_MEMBER_REMOVAL, "Kafka 2.4",
+                            ClientQuotas.CLIENT_QUOTAS, "Kafka 2.6",
+                            KafkaAccess.TRANSACTION_LISTING, "Kafka 3.0")
+                    .entrySet()) {
+                Assessment assessment = snapshot.of(needs.getKey());
+                assertThat(assessment.status()).as(needs.getKey().toString()).isEqualTo(Assessment.Status.UNAVAILABLE);
+                assertThat(assessment.reason()).contains(needs.getValue());
+                assertThat(assessment.cause()).contains(Assessment.Cause.VERSION);
             }
-            Resource cleared =
-                    Kafka.eventually(() -> listed(connection, all), Kafka28ZooKeeperIT::dynamicOverrideCleared);
-            assertThat(cleared.attributes().raw(SETTING)).isNotEqualTo(Optional.of("2097152"));
-            assertThat(configSources(cleared)).doesNotContain("message.max.bytes=cluster");
+            assertThat(snapshot.of(KafkaAccess.QUORUM).cause()).contains(Assessment.Cause.MODE);
+        }
+    }
 
-            for (String name : List.of("*", "1")) {
-                assertThatThrownBy(() -> connection
-                                .operations()
-                                .execute(
-                                        config(name),
-                                        update(KafkaKinds.CONFIG_PREFIX + "log.dirs", "/tmp/x"),
-                                        Scope.whole())
-                                .orThrow())
-                        .isInstanceOfSatisfying(BrokerException.class, exception -> {
-                            assertThat(exception.status()).isEqualTo(Status.FAILED_PRECONDITION);
-                            assertThat(exception.reason()).isEqualTo(ErrorReasons.IMMUTABLE_FIELD);
-                            assertThat(exception.getMessage()).contains("server.properties");
-                        });
-            }
+    @Test
+    void aRequestThatNeedsANewerKafkaIsRefusedByNameAndNotSent() {
+        try (BrokerDrivers drivers = BrokerDrivers.load();
+                ClusterConnection connection = connect(drivers)) {
+            assertThat(readOnly(connection, "1")).contains("log.dirs");
+
+            assertThatThrownBy(() -> connection
+                            .operations()
+                            .execute(config("*"), update(SETTING, "2097152"), Scope.whole())
+                            .orThrow())
+                    .isInstanceOfSatisfying(BrokerException.class, e -> {
+                        assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
+                        assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
+                        assertThat(e.getMessage()).contains("Kafka 2.3 or later");
+                    });
         }
     }
 
@@ -264,18 +357,6 @@ class Kafka28ZooKeeperIT {
                 .filter(resource -> resource.id().equals(id))
                 .findFirst()
                 .orElseThrow();
-    }
-
-    private static boolean dynamicOverrideCleared(Resource resource) {
-        return !resource.attributes().raw(SETTING).equals(Optional.of("2097152"))
-                && !configSources(resource).contains("message.max.bytes=cluster");
-    }
-
-    private static String configSources(Resource resource) {
-        return resource.attributes()
-                .raw(KafkaKinds.CONFIG_SOURCES)
-                .map(String::valueOf)
-                .orElse("");
     }
 
     private static String readOnly(ClusterConnection connection, String broker) {

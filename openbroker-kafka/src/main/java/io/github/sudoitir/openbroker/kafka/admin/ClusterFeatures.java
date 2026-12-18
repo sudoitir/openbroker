@@ -38,14 +38,14 @@ import org.jspecify.annotations.Nullable;
  * broker does not report its release, but it reports the newest {@code metadata.version} its
  * software supports (Kafka 3.3 and later), and each release first supports a level of its own, so
  * the release is the newest one whose first level is not above it. A broker too old to report one
- * is named by the API keys it serves (ADR-0032): {@code DescribeProducers} arrived in 2.8 and
- * {@code ListTransactions} in 3.0.
+ * is named by the API versions it serves (ADR-0051): the newest {@code Produce} and {@code Fetch} versions
+ * mark 2.1, {@code DescribeProducers} arrived in 2.8 and {@code ListTransactions} in 3.0.
  *
  * @param mode whether the cluster is in KRaft or ZooKeeper mode, or neither could be established
- * @param release the release, such as {@code 4.0}, {@code 2.8} or {@code at least 2.8} when it is not told apart,
- *     or {@code before 2.8}
+ * @param release the release, such as {@code 4.0} or {@code at least 2.1} when it is not told apart,
+ *     or {@code before 2.1}
  * @param metadataLevel the newest {@code metadata.version} the software supports, when it says
- * @param unsupported what was found when the cluster is older than Kafka 2.8, else null
+ * @param unsupported what was found when the cluster is older than Kafka 2.1, else null
  * @param group the {@code group.version} (KIP-848)
  * @param streams the {@code streams.version}
  * @param eligibleLeaderReplicas the {@code eligible.leader.replicas.version} (KIP-966)
@@ -85,13 +85,15 @@ public record ClusterFeatures(
 
     private static final String AT_LEAST_30 = "at least 3.0";
 
-    /** {@code DescribeProducers}, which Kafka 2.8 introduced: a cluster without it is older than 2.8. */
+    /** {@code DescribeProducers}, which Kafka 2.8 introduced. */
     private static final int DESCRIBE_PRODUCERS = 61;
 
     /** {@code ListTransactions}, which Kafka 3.0 introduced (KIP-664). */
     private static final int LIST_TRANSACTIONS = 66;
 
-    private static final String BEFORE_28 = "before 2.8";
+    private static final String BEFORE_21 = "before 2.1";
+
+    private static final String AT_LEAST_21 = "at least 2.1";
 
     /** The release of a cluster that reports none and whose API keys could not be read. */
     private static final String UNKNOWN = "unknown";
@@ -139,8 +141,28 @@ public record ClusterFeatures(
                 Mode.UNKNOWN, "unknown", OptionalInt.empty(), null, off, off, off, off, new ShareFeatures(0, 0, false));
     }
 
-    /** Reads the cluster's features, naming a cluster too old to report them by the API keys it serves. */
+    /**
+     * Reads the cluster's features. The API versions the brokers serve are read first, so that a cluster below the
+     * floor is refused by name before any Admin call that the client would answer with its own exception (ADR-0051).
+     */
     public static ClusterFeatures read(Admin admin, Await await, Supplier<Optional<ApiVersions.Keys>> apiKeys) {
+        Optional<ApiVersions.Keys> served = apiKeys.get();
+        if (served.isPresent() && !ApiRequirements.atFloor(served.get())) {
+            Level off = new Level(0, 0);
+            return new ClusterFeatures(
+                    Mode.UNKNOWN,
+                    BEFORE_21,
+                    OptionalInt.empty(),
+                    "it " + served(served.get(), ApiRequirements.PRODUCE, "Produce") + " and "
+                            + served(served.get(), ApiRequirements.FETCH, "Fetch")
+                            + ", and Kafka 2.1 is the first to serve "
+                            + "Produce " + ApiRequirements.FLOOR_PRODUCE + " and Fetch " + ApiRequirements.FLOOR_FETCH,
+                    off,
+                    off,
+                    off,
+                    off,
+                    new ShareFeatures(0, 0, false));
+        }
         FeatureMetadata metadata =
                 await.get(admin.describeFeatures(new DescribeFeaturesOptions().timeoutMs(await.timeoutMs()))
                         .featureMetadata());
@@ -154,24 +176,16 @@ public record ClusterFeatures(
             if (release == null) {
                 unsupported = "the newest " + METADATA + " it supports is level " + level.getAsInt();
             }
+        } else if (served.isEmpty()) {
+            // No broker answered the probe: that says nothing of the release, and a cluster is not refused on silence.
+            release = UNKNOWN;
         } else {
-            // A cluster below 3.3 says no metadata version; its API keys are the only thing that names it.
-            Optional<ApiVersions.Keys> served = apiKeys.get();
-            if (served.isEmpty()) {
-                // No broker answered the probe: that says nothing of the release, and a cluster is not refused on
-                // silence.
-                release = UNKNOWN;
-            } else {
-                release = byApiKeys(served.get());
-                unsupported = release == null
-                        ? "it reports no " + METADATA + " and serves neither " + DESCRIBE_PRODUCERS + " nor "
-                                + LIST_TRANSACTIONS
-                        : null;
-            }
+            // A cluster below 3.3 says no metadata version; the versions it serves are the only thing that names it.
+            release = byApiKeys(served.get());
         }
         return new ClusterFeatures(
                 mode,
-                release == null ? BEFORE_28 : release,
+                release == null ? BEFORE_21 : release,
                 level,
                 unsupported,
                 Level.of(metadata, "group.version"),
@@ -181,10 +195,15 @@ public record ClusterFeatures(
                 ShareFeatures.of(metadata));
     }
 
+    private static String served(ApiVersions.Keys keys, int key, String name) {
+        int newest = keys.newest(key);
+        return newest < 0 ? "does not serve " + name : "serves " + name + " up to version " + newest;
+    }
+
     /**
-     * The release a cluster without {@code metadata.version} serves, from the API keys whose arrival is a protocol
-     * fact: {@code DescribeProducers} in 2.8, {@code ListTransactions} in 3.0. Null when it serves neither, which is a
-     * cluster older than 2.8.
+     * The release a cluster without {@code metadata.version} serves, from the API keys and versions whose arrival is a
+     * protocol fact: {@code ListTransactions} in 3.0, {@code DescribeProducers} in 2.8, and the newest {@code Produce}
+     * and {@code Fetch} versions of 2.1. Null when it serves none of them, which is a cluster older than 2.1.
      */
     static @Nullable String byApiKeys(ApiVersions.Keys keys) {
         if (keys.serves(LIST_TRANSACTIONS)) {
@@ -193,7 +212,7 @@ public record ClusterFeatures(
         if (keys.serves(DESCRIBE_PRODUCERS)) {
             return "at least 2.8";
         }
-        return null;
+        return ApiRequirements.atFloor(keys) ? AT_LEAST_21 : null;
     }
 
     /** The release whose software supports {@code level} as its newest, or null before the table starts. */
@@ -238,13 +257,13 @@ public record ClusterFeatures(
         return null;
     }
 
-    /** Refuses a cluster before Kafka 2.8, naming what it reported and the range this driver supports. */
+    /** Refuses a cluster before Kafka 2.1, naming what it reported and the range this driver supports. */
     public void require(String supportedVersions) {
         if (unsupported != null) {
             throw KafkaErrors.refused(
                     Status.FAILED_PRECONDITION,
                     ErrorReasons.UNSUPPORTED_VERSION,
-                    "This cluster runs a Kafka " + BEFORE_28 + " (" + unsupported + "); the Kafka driver supports "
+                    "This cluster runs a Kafka " + BEFORE_21 + " (" + unsupported + "); the Kafka driver supports "
                             + supportedVersions + ".");
         }
     }
@@ -305,6 +324,7 @@ public record ClusterFeatures(
                     case ZOOKEEPER ->
                         Assessment.unavailable(
                                 "This cluster runs in ZooKeeper mode, which has no KRaft controller quorum to describe.",
+                                Assessment.Cause.MODE,
                                 Optional.empty());
                     case UNKNOWN ->
                         Assessment.unknown(
@@ -318,6 +338,7 @@ public record ClusterFeatures(
                         : Assessment.unavailable(
                                 "Consumer-protocol groups (KIP-848) need Kafka 4.0 or later with group.version finalized"
                                         + " at 1 or more; this cluster finalizes it at " + group.finalized() + ".",
+                                causeOf(group),
                                 enable("group.version", group)));
         out.put(KafkaAccess.TRANSACTION_LISTING, transactionListing());
         out.put(KafkaAccess.SHARE_GROUPS, shareAssessment());
@@ -328,6 +349,7 @@ public record ClusterFeatures(
                         : Assessment.unavailable(
                                 "Streams groups need streams.version finalized at 1 or more; this cluster finalizes it at "
                                         + streams.finalized() + ".",
+                                causeOf(streams),
                                 enable("streams.version", streams)));
         out.put(
                 KafkaAccess.FENCED_BROKERS,
@@ -336,6 +358,7 @@ public record ClusterFeatures(
                         : Assessment.unavailable(
                                 "Kafka before 4.0 does not list fenced brokers, so a fenced broker is missing from the"
                                         + " nodes instead of shown as fenced.",
+                                kraft() ? Assessment.Cause.VERSION : Assessment.Cause.MODE,
                                 Optional.empty()));
         out.put(
                 KafkaAccess.ELIGIBLE_LEADERS,
@@ -344,6 +367,7 @@ public record ClusterFeatures(
                                 + eligibleLeaderReplicas.finalized() + ".")
                         : Assessment.unavailable(
                                 "Eligible leader replicas (KIP-966) are not enabled on this cluster.",
+                                causeOf(eligibleLeaderReplicas),
                                 enable("eligible.leader.replicas.version", eligibleLeaderReplicas)));
         return out;
     }
@@ -361,7 +385,8 @@ public record ClusterFeatures(
         return Assessment.unavailable(
                 "Listing transactions needs Kafka 3.0 or later (KIP-664); this cluster's Kafka cannot list them, so"
                         + " open transactions are not shown.",
-                Optional.empty());
+                Assessment.Cause.VERSION,
+                Optional.of(new Remedy("Upgrade every broker to Kafka 3.0 or later.", "", "text/plain")));
     }
 
     private Assessment shareAssessment() {
@@ -424,6 +449,11 @@ public record ClusterFeatures(
                         Map.of(partition, spec),
                         new ListOffsetsOptions(IsolationLevel.READ_COMMITTED).timeoutMs(await.timeoutMs()))
                 .all());
+    }
+
+    /** A feature the software lacks needs an upgrade; one it supports but has not finalized needs a setting. */
+    private static Assessment.Cause causeOf(Level level) {
+        return level.supported() < 1 ? Assessment.Cause.VERSION : Assessment.Cause.CONFIGURATION;
     }
 
     /** The remedy that raises a feature, where the software supports it. */

@@ -26,7 +26,11 @@ jobs:
         include:
           - { driver: artemis, image: "apache/activemq-artemis:2.33.0" }
           - { driver: artemis, image: "apache/artemis:2.57.0" }
+          # The oldest supported broker (Kafka 2.1), then a later pre-KRaft one (3.0), in ZooKeeper mode.
+          - { driver: kafka, image: "confluentinc/cp-kafka:5.1.4", profile: "-Pzookeeper" }
           - { driver: kafka, image: "confluentinc/cp-kafka:7.0.16", profile: "-Pzookeeper" }
+          # The tests that start Kafka 2.0 (refused), 2.1 and 2.8 themselves; the image names the oldest they start.
+          - { driver: kafka, image: "confluentinc/cp-kafka:5.0.4", profile: "-Pversions" }
           - { driver: kafka, image: "apache/kafka:3.9.2" }
           - { driver: kafka, image: "apache/kafka:4.0.2" }
           - { driver: kafka, image: "apache/kafka:4.4.0" }

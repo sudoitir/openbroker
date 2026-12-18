@@ -4,13 +4,13 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaCluster;
+import io.github.sudoitir.openbroker.kafka.admin.TopicDefaults;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalInt;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
-import org.apache.kafka.clients.admin.NewTopic;
 import org.apache.kafka.clients.admin.TopicDescription;
 
 /** The topic questions the messaging surface asks the Admin client: how many partitions, and a topic to be there. */
@@ -93,7 +93,8 @@ final class Topics {
         }
         try {
             cluster.call("topic.create", Optional.of(target), Deadlines.current(cluster.options()), (admin, await) -> {
-                await.get(admin.createTopics(List.of(new NewTopic(topic, Optional.of(partitions), Optional.empty())))
+                await.get(admin.createTopics(List.of(TopicDefaults.newTopic(
+                                cluster, admin, await, topic, Optional.of(partitions), Optional.empty())))
                         .all());
                 return null;
             });

@@ -270,6 +270,7 @@ final class Groups implements Handler {
     }
 
     static void removeMembers(Context context, String group) {
+        Needs.require(context, KafkaAccess.GROUP_MEMBER_REMOVAL);
         context.await()
                 .get(context.admin()
                         .removeMembersFromConsumerGroup(

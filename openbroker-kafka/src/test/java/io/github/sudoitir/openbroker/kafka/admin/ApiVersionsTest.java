@@ -182,6 +182,118 @@ class ApiVersionsTest {
         return new ApiVersions.Keys(IntStream.of(keys).boxed().collect(Collectors.toMap(Number::shortValue, k -> 0)));
     }
 
+    /** The newest Produce and Fetch versions of Kafka 2.1, which name the floor. */
+    private static ApiVersions.Keys atTheFloor(Map<Integer, Integer> more) {
+        Map<Short, Integer> keys = new java.util.TreeMap<>(Map.of((short) 0, 7, (short) 1, 10));
+        more.forEach((key, version) -> keys.put(key.shortValue(), version));
+        return new ApiVersions.Keys(keys);
+    }
+
+    @Test
+    void aClusterAtTheNewestVersionsOfKafka21IsNamedAndOneBelowItIsNot() {
+        assertThat(ClusterFeatures.byApiKeys(atTheFloor(Map.of(18, 2)))).isEqualTo("at least 2.1");
+        // Kafka 2.0 tops out at Produce 6 and Fetch 8: no key tells them apart from 2.1, only these versions do.
+        assertThat(ClusterFeatures.byApiKeys(new ApiVersions.Keys(Map.of((short) 0, 6, (short) 1, 8))))
+                .isNull();
+        assertThat(ClusterFeatures.byApiKeys(new ApiVersions.Keys(Map.of((short) 0, 7, (short) 1, 9))))
+                .isNull();
+    }
+
+    @Test
+    void theTableOfSeveralBrokersIsWhatEveryOneServesAtTheLowestVersion() {
+        ApiVersions.Keys upgraded =
+                new ApiVersions.Keys(Map.of((short) 0, 11, (short) 1, 17, (short) 44, 1, (short) 66, 0));
+        ApiVersions.Keys old = new ApiVersions.Keys(Map.of((short) 0, 7, (short) 1, 10, (short) 44, 0));
+
+        ApiVersions.Keys together = ApiVersions.Keys.intersect(List.of(upgraded, old));
+
+        assertThat(together.keys()).containsExactlyInAnyOrder(0, 1, 44);
+        assertThat(together.newest(0)).isEqualTo(7);
+        assertThat(together.newest(1)).isEqualTo(10);
+        assertThat(together.newest(66)).isEqualTo(-1);
+        assertThat(together.serves(44, 1)).isFalse();
+        assertThat(together.serves(44, 0)).isTrue();
+    }
+
+    @Test
+    void everyBrokerIsAskedAndASilentOneIsCountedNotGuessed() throws IOException {
+        int first = answers(Map.of(0, 7, 1, 10, 44, 0));
+        int second = answers(Map.of(0, 9, 1, 12, 44, 1));
+        ServerSocket closed = new ServerSocket(0);
+        int silent = closed.getLocalPort();
+        closed.close();
+
+        ClusterApis table = ApiVersions.readAll(
+                List.of("127.0.0.1:" + first, "127.0.0.1:" + second, "127.0.0.1:" + silent),
+                TlsProvider.none(),
+                false,
+                Deadline.after(Duration.ofSeconds(5), CLOCK),
+                CLOCK);
+
+        assertThat(table.reached()).isEqualTo(2);
+        assertThat(table.silent()).isEqualTo(1);
+        assertThat(table.complete()).isFalse();
+        assertThat(table.keys().newest(0)).isEqualTo(7);
+        assertThat(table.keys().newest(44)).isZero();
+    }
+
+    @Test
+    void aBrokerThatAcceptsAndNeverRepliesCostsTheProbeLimitAndNotTheWholeDeadline() throws IOException {
+        int answering = answers(Map.of(0, 7, 1, 10));
+        ServerSocket hung = new ServerSocket(0);
+        pool.submit(() -> {
+            try (Socket client = hung.accept()) {
+                client.getInputStream().readAllBytes();
+            } catch (IOException _) {
+                // The probe gave up and closed.
+            }
+        });
+        long started = System.nanoTime();
+
+        ClusterApis table = ApiVersions.readAll(
+                List.of("127.0.0.1:" + answering, "127.0.0.1:" + hung.getLocalPort()),
+                TlsProvider.none(),
+                false,
+                Deadline.after(Duration.ofSeconds(60), CLOCK),
+                CLOCK);
+
+        assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(10));
+        assertThat(table.reached()).isEqualTo(1);
+        assertThat(table.silent()).isEqualTo(1);
+        hung.close();
+    }
+
+    @Test
+    void aGarbledAnswerIsASilentBrokerAndNotACrash() throws IOException {
+        ServerSocket garbled = new ServerSocket(0);
+        pool.submit(() -> {
+            try (Socket client = garbled.accept()) {
+                client.getInputStream().read();
+                DataOutputStream out = new DataOutputStream(client.getOutputStream());
+                out.writeInt(Integer.MAX_VALUE);
+                out.flush();
+            } catch (IOException _) {
+                // The test is over either way.
+            } finally {
+                try {
+                    garbled.close();
+                } catch (IOException _) {
+                    // Nothing left to close.
+                }
+            }
+        });
+
+        ClusterApis table = ApiVersions.readAll(
+                List.of("127.0.0.1:" + garbled.getLocalPort()),
+                TlsProvider.none(),
+                false,
+                Deadline.after(Duration.ofSeconds(5), CLOCK),
+                CLOCK);
+
+        assertThat(table.any()).isFalse();
+        assertThat(table.silent()).isEqualTo(1);
+    }
+
     @Test
     void aClusterWithDescribeProducersAndNoTransactionListingIsKafka28() {
         assertThat(ClusterFeatures.byApiKeys(serving(3, 18, 57, 60, 61))).isEqualTo("at least 2.8");
@@ -193,27 +305,27 @@ class ApiVersionsTest {
     }
 
     @Test
-    void aClusterServingNeitherIsBeforeKafka28AndIsRefused() {
+    void aClusterServingNeitherIsBeforeKafka21AndIsRefused() {
         assertThat(ClusterFeatures.byApiKeys(serving(3, 18, 57, 60))).isNull();
 
         ClusterFeatures old = new ClusterFeatures(
                 ClusterFeatures.Mode.ZOOKEEPER,
-                "before 2.8",
+                "before 2.1",
                 OptionalInt.empty(),
-                "it reports no metadata.version and serves neither 61 nor 66",
+                "it serves Produce up to version 6 and Fetch up to version 8",
                 new ClusterFeatures.Level(0, 0),
                 new ClusterFeatures.Level(0, 0),
                 new ClusterFeatures.Level(0, 0),
                 new ClusterFeatures.Level(0, 0),
                 new io.github.sudoitir.openbroker.kafka.messaging.ShareFeatures(0, 0, false));
 
-        assertThat(old.release()).isEqualTo("before 2.8");
+        assertThat(old.release()).isEqualTo("before 2.1");
         assertThat(old.transactions()).isFalse();
-        org.assertj.core.api.Assertions.assertThatThrownBy(() -> old.require("[2.8.0,)"))
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> old.require("[2.1.0,)"))
                 .isInstanceOfSatisfying(BrokerException.class, e -> {
                     assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
                     assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION);
-                    assertThat(e.getMessage()).contains("before 2.8").contains("[2.8.0,)");
+                    assertThat(e.getMessage()).contains("before 2.1").contains("[2.1.0,)");
                 });
     }
 
@@ -238,7 +350,9 @@ class ApiVersionsTest {
         assertThat(kafka28.assessments().get(KafkaAccess.TRANSACTION_LISTING).reason())
                 .contains("Kafka 3.0 or later");
         assertThat(kafka28.assessments().get(KafkaAccess.TRANSACTION_LISTING).remedy())
-                .isEmpty();
+                .hasValueSatisfying(remedy -> assertThat(remedy.text()).contains("Kafka 3.0"));
+        assertThat(kafka28.assessments().get(KafkaAccess.TRANSACTION_LISTING).cause())
+                .contains(io.github.sudoitir.openbroker.access.Assessment.Cause.VERSION);
     }
 
     @Test

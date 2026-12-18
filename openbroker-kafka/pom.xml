@@ -99,6 +99,28 @@
                     </execution>
                 </executions>
             </plugin>
+            <!-- The driver reaches Kafka through the Admin API only: nothing in it talks to ZooKeeper (ADR-0051). -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-enforcer-plugin</artifactId>
+                <executions>
+                    <execution>
+                        <id>no-zookeeper</id>
+                        <goals><goal>enforce</goal></goals>
+                        <configuration>
+                            <rules>
+                                <bannedDependencies>
+                                    <excludes>
+                                        <exclude>org.apache.zookeeper:*</exclude>
+                                    </excludes>
+                                    <searchTransitive>true</searchTransitive>
+                                    <message>The Kafka driver reaches Kafka through the Admin API only: no ZooKeeper client.</message>
+                                </bannedDependencies>
+                            </rules>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
@@ -119,8 +141,9 @@
                     <!-- The chaos TCK kills brokers and takes minutes per image: the chaos profile runs it. -->
                     <excludes>
                         <exclude>**/*ChaosIT.java</exclude>
-                        <!-- The ZooKeeper-mode tests need a Confluent Platform image: the zookeeper profile runs them. -->
-                        <exclude>**/*ZooKeeperIT.java</exclude>
+                        <!-- The pre-KRaft tests start a ZooKeeper-mode cluster (Confluent Platform images) and reach it
+                             through the Admin API only: the zookeeper and versions profiles run them. -->
+                        <exclude>**/*PreKRaftIT.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>
@@ -146,8 +169,9 @@
 
     <profiles>
         <!--
-            Kafka 3.0 in ZooKeeper mode, the oldest supported cluster: the TCKs and the ZooKeeper-mode tests.
-            ./mvnw -pl openbroker-kafka verify -Pzookeeper
+            A pre-KRaft (ZooKeeper-mode) cluster of the image given by -Dkafka.image: the TCKs and the tests every such
+            cluster must pass. CI runs it on Kafka 2.1 (cp-kafka:5.1.4), the oldest supported cluster, and on 3.0.
+            ./mvnw -pl openbroker-kafka verify -Pzookeeper [-Dkafka.image=confluentinc/cp-kafka:5.1.4]
         -->
         <profile>
             <id>zookeeper</id>
@@ -164,7 +188,32 @@
                             <includes>
                                 <include>**/KafkaTckIT.java</include>
                                 <include>**/KafkaMessagingTckIT.java</include>
-                                <include>**/*ZooKeeperIT.java</include>
+                                <include>**/KafkaPreKRaftIT.java</include>
+                                <include>**/KafkaTopicLifecyclePreKRaftIT.java</include>
+                            </includes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <!--
+            The tests that start a broker of one named release themselves: Kafka 2.1 (the oldest supported), 2.8 (no
+            metadata.version, no transaction listing) and 2.0 (refused). They ignore -Dkafka.image.
+            ./mvnw -pl openbroker-kafka verify -Pversions
+        -->
+        <profile>
+            <id>versions</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-failsafe-plugin</artifactId>
+                        <configuration>
+                            <excludes combine.self="override"/>
+                            <includes>
+                                <include>**/Kafka21PreKRaftIT.java</include>
+                                <include>**/Kafka28PreKRaftIT.java</include>
+                                <include>**/KafkaBelowFloorPreKRaftIT.java</include>
                             </includes>
                         </configuration>
                     </plugin>

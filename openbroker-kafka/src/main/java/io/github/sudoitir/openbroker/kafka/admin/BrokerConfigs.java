@@ -268,6 +268,7 @@ final class BrokerConfigs implements Handler {
         if (plan.ops().isEmpty()) {
             return OperationResult.already();
         }
+        Needs.require(context, KafkaAccess.BROKER_CONFIG_WRITE);
         String name = name(id);
         context.await()
                 .get(context.admin()

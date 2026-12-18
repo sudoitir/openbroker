@@ -203,8 +203,9 @@ resent. The dedupe window is reported by `Sender.deduplication()`.
 
 ## Kafka
 
-`openbroker-kafka` supports Apache Kafka 2.8 and later, in ZooKeeper and KRaft mode, and refuses an older
-cluster when it connects. It uses `kafka-clients` alone. What a cluster lacks is declared per feature, with
+`openbroker-kafka` supports Apache Kafka 2.1 and later, in ZooKeeper and KRaft mode, and refuses an older
+cluster when it connects. It uses `kafka-clients` alone and reaches every cluster through the Admin API: nothing in
+the module talks to ZooKeeper. What a cluster lacks is declared per feature, with
 its reason, and never emulated:
 
 | Capability | Needs | Otherwise |
@@ -216,12 +217,23 @@ its reason, and never emulated:
 | `kafka.fenced-brokers` | KRaft and Kafka 4.0 | A fenced broker is missing from the nodes instead of shown as fenced |
 | `kafka.eligible-leaders` | `eligible.leader.replicas.version` 1 | Partitions carry no `kafka.elr` attributes |
 | `kafka.transaction-listing` | Kafka 3.0 (`ListTransactions`, KIP-664) | Transactional ids are listed from the coordinator; hanging transactions are not, and their kind is not declared |
+| `kafka.preferred-election` | Kafka 2.2 (`ElectLeaders`) | A preferred election is refused before it is sent |
+| `kafka.broker-config-write` | Kafka 2.3 (`IncrementalAlterConfigs`) | Broker settings are read, not changed |
+| `kafka.reassignment` | Kafka 2.4 (`AlterPartitionReassignments`) | A replica move is refused before it is sent |
+| `kafka.group-offset-delete` | Kafka 2.4 (`OffsetDelete`) | A subscription's offsets cannot be forgotten |
+| `kafka.group-member-removal` | Kafka 2.4 (`LeaveGroup` with member ids) | Members cannot be removed from a group |
+| `kafka.client-quotas` | Kafka 2.6 (`DescribeClientQuotas`) | Client quotas are not listed or changed |
+
+Presence is read from the API versions every broker serves, never from a release label and never by a trial write:
+a feature is available only when each broker that answered serves it, so a cluster in a rolling upgrade is assessed
+at its oldest broker, and a broker that did not answer leaves the feature unknown. Each unavailable capability carries
+its cause (`VERSION`, `MODE` or `CONFIGURATION`) and the release or setting that provides it.
 
 `verify` checks every broker on the address it advertises, in parallel and within the connect timeout, and
 names each unreached broker and why (the name does not resolve, the connection is refused or times out, TLS
 or authentication fails). A cluster below Kafka 3.3 reports no `metadata.version`, so its release is named by
-the API keys it serves (`DescribeProducers` arrived in 2.8, `ListTransactions` in 3.0), read from the wire
-because the Admin API exposes no version table (ADR-0032).
+the API versions it serves (the newest `Produce` and `Fetch` versions mark 2.1, `DescribeProducers` 2.8,
+`ListTransactions` 3.0), read from the wire because the Admin API exposes no version table (ADR-0051).
 
 - **Resources.** Brokers are nodes; topics, partitions, consumer groups, share groups, ACLs and
   transactional ids are kinds. Streams groups, and classic groups run by Kafka Streams, are listed
