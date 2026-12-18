@@ -77,6 +77,10 @@ public final class KafkaCluster implements AutoCloseable {
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
     private final AtomicReference<@Nullable ClusterApis> apiTable = new AtomicReference<>();
+    /** Guards {@link #generation} with every store of what was read and every decision taken from it. */
+    private final Object epoch = new Object();
+    /** Counts the times the connection started over, so an answer read before one is never stored after it. */
+    private long generation;
     /** When the table was read: an incomplete one is read again after {@link #INCOMPLETE_RETRY}. */
     private volatile @Nullable Instant apiTableAt;
     /** What each broker answered to the API probe, by address, so a connection asks each of them once. */
@@ -132,8 +136,7 @@ public final class KafkaCluster implements AutoCloseable {
     public void reconfigure(ClusterSpec spec) {
         this.spec = spec;
         features.set(null);
-        apiTable.set(null);
-        answers.clear();
+        forgetBrokers();
         decided.clear();
         closeAdmin();
     }
@@ -207,13 +210,32 @@ public final class KafkaCluster implements AutoCloseable {
         return known != null ? known : readFeatures();
     }
 
+    /**
+     * Drops what the brokers answered and every decision taken from it, so that the next read asks them again. A
+     * probe that began before this call cannot store its answer after it.
+     */
+    void forgetBrokers() {
+        synchronized (epoch) {
+            generation++;
+            answers.clear();
+            apiTable.set(null);
+            apiTableAt = null;
+            ApiRequirements.ALL.forEach(requirement -> decided.remove(requirement.capability()));
+            decided.remove(KafkaAccess.TIERED_OFFSETS);
+        }
+    }
+
+    private long generation() {
+        synchronized (epoch) {
+            return generation;
+        }
+    }
+
     /** Reads what the cluster is and offers again, and keeps it. */
     public ClusterFeatures readFeatures() {
         // An explicit re-read sees a broker upgraded in place: what the brokers answered, and what was decided
         // from it, is asked again.
-        answers.clear();
-        apiTable.set(null);
-        ApiRequirements.ALL.forEach(requirement -> decided.remove(requirement.capability()));
+        forgetBrokers();
         Deadline deadline = Deadlines.current(options());
         return call("features.read", Optional.empty(), deadline, (admin, await) -> {
             ClusterFeatures read = ClusterFeatures.read(admin, await, apiKeys(deadline));
@@ -250,22 +272,35 @@ public final class KafkaCluster implements AutoCloseable {
     private ClusterApis probe(List<String> addresses, Deadline deadline) {
         List<String> asked =
                 ApiVersions.cap(addresses.stream().map(String::strip).toList());
-        List<String> missing =
-                asked.stream().filter(a -> !answers.containsKey(a)).toList();
+        long started = generation();
+        Map<String, ApiVersions.Keys> have = new LinkedHashMap<>();
+        List<String> missing = new ArrayList<>();
+        for (String address : asked) {
+            ApiVersions.Keys known = answers.get(address);
+            if (known == null) {
+                missing.add(address);
+            } else {
+                have.put(address, known);
+            }
+        }
         if (!missing.isEmpty()) {
             Duration left = deadline.remaining(options().clock());
             String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
-            answers.putAll(ApiVersions.readEach(
+            Map<String, ApiVersions.Keys> fresh = ApiVersions.readEach(
                     missing,
                     options().tls(),
                     protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL),
                     Deadline.after(left, options().clock()),
-                    options().clock()));
+                    options().clock());
+            have.putAll(fresh);
+            synchronized (epoch) {
+                if (started == generation) {
+                    answers.putAll(fresh);
+                }
+            }
         }
-        List<ApiVersions.Keys> answered =
-                asked.stream().filter(answers::containsKey).map(answers::get).toList();
         return ClusterApis.of(
-                answered, asked.size(), addresses.stream().distinct().count() > asked.size());
+                have.values(), asked.size(), addresses.stream().distinct().count() > asked.size());
     }
 
     /**
@@ -277,6 +312,7 @@ public final class KafkaCluster implements AutoCloseable {
         if (known != null) {
             return known;
         }
+        long started = generation();
         List<String> advertised = advertisedBrokers(admin, await);
         ClusterApis read = advertised.isEmpty()
                 ? probe(List.of(bootstrapServers().split(",")), deadline)
@@ -285,8 +321,12 @@ public final class KafkaCluster implements AutoCloseable {
             read = probe(List.of(bootstrapServers().split(",")), deadline);
         }
         if (read.any()) {
-            apiTable.set(read);
-            apiTableAt = Instant.now(options().clock());
+            synchronized (epoch) {
+                if (started == generation) {
+                    apiTable.set(read);
+                    apiTableAt = Instant.now(options().clock());
+                }
+            }
         }
         return read;
     }
@@ -361,9 +401,13 @@ public final class KafkaCluster implements AutoCloseable {
             return known.get();
         }
         Assessment assessed = requirement.assess(table);
-        return assessed.status() == Assessment.Status.UNAVAILABLE
-                ? decide(requirement.capability(), assessed)
-                : assessed;
+        if (assessed.status() != Assessment.Status.UNAVAILABLE) {
+            return assessed;
+        }
+        synchronized (epoch) {
+            // A lack read from a table the connection has since dropped is told to the caller and not kept.
+            return apiTable.get() == table ? decide(requirement.capability(), assessed) : assessed;
+        }
     }
 
     /** The nodes the caller named, as they are known without asking the cluster: the nodes of the spec, else its endpoints. */
