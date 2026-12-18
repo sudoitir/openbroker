@@ -538,4 +538,164 @@ class ConnectEndpointIT {
             }
         }
     }
+
+    private static final String PIN = "pin-value-5";
+
+    private static final String TYPED_PIN =
+            "{\"name\":\"x\",\"error_count\":0,\"configs\":[{\"definition\":{\"name\":\"x.pin\",\"type\":\"PASSWORD\"},\"value\":{\"name\":\"x.pin\",\"errors\":[]}}]}";
+
+    private static String rawFor(String connectorClass) {
+        return "{\"connector.class\":\"" + connectorClass + "\",\"topics\":\"t\",\"name\":\"a\",\"x.pin\":\"" + PIN
+                + "\",\"ssl.keystore.key\":\"keystore-material-3\",\"key.converter\":\"json\"}";
+    }
+
+    /** A worker with connector a, whose class is given as {@code given}, the plugin list and the validations as given. */
+    private static BiFunction<String, String, Answer> workerOf(
+            String given, Answer plugins, Map<String, Answer> validations) {
+        return (method, path) -> switch (path) {
+            case "/connectors/a/config" -> new Answer(200, rawFor(given));
+            case "/connectors/a/status" ->
+                new Answer(
+                        200,
+                        "{\"name\":\"a\",\"connector\":{\"state\":\"RUNNING\",\"worker_id\":\"w\"},\"tasks\":[],\"type\":\"sink\"}");
+            case "/connector-plugins" -> plugins;
+            default ->
+                path.startsWith("/connector-plugins/")
+                        ? validations.getOrDefault(
+                                path, new Answer(404, "{\"error_code\":404,\"message\":\"unexpected " + path + "\"}"))
+                        : new Answer(200, "[]");
+        };
+    }
+
+    private static Answer pluginList(String... classes) {
+        List<String> items = new ArrayList<>();
+        for (String name : classes) {
+            items.add("{\"class\":\"" + name + "\",\"type\":\"sink\",\"version\":\"1\"}");
+        }
+        return new Answer(200, "[" + String.join(",", items) + "]");
+    }
+
+    private static Answer noSuchPlugin(String given) {
+        return new Answer(
+                400,
+                "{\"error_code\":400,\"message\":\"Failed to find any class that implements Connector and which name matches "
+                        + given + "\"}");
+    }
+
+    @Test
+    void aConnectorGivenByAnyNameConnectAcceptsIsTypedByThePluginItNames() {
+        for (String given : List.of("x.AliasSinkConnector", "AliasSinkConnector", "AliasSink")) {
+            // Only the full class's validation is served, so a match by the list is what finds the typing.
+            script = workerOf(
+                    given,
+                    pluginList("x.AliasSinkConnector"),
+                    Map.of("/connector-plugins/x.AliasSinkConnector/config/validate", new Answer(200, TYPED_PIN)));
+            try (ClusterConnection connection = connection(Map.of())) {
+                ConnectCatalog catalog = catalog(connection);
+                Connector connector = catalog.connector("a");
+                assertThat(connector.config()).as(given).containsEntry("x.pin", new ConfigValue.Masked());
+                assertThat(connector.toString()).doesNotContain(PIN);
+                ConnectorPreview preview = catalog.previewUpdate("a", ConfigEdit.set(Map.of("topics", "u")));
+                assertThat(preview.valid()).as(given).isTrue();
+                assertThat(preview.toString()).doesNotContain(PIN);
+            }
+        }
+    }
+
+    @Test
+    void anAliasTwoPluginsShareIsNotResolvedToEitherAndAChangeIsRefused() {
+        script = workerOf(
+                "DupSink",
+                pluginList("x.a.DupSinkConnector", "x.b.DupSinkConnector"),
+                Map.of(
+                        "/connector-plugins/x.a.DupSinkConnector/config/validate", new Answer(200, TYPED_PIN),
+                        "/connector-plugins/x.b.DupSinkConnector/config/validate", new Answer(200, TYPED_PIN),
+                        "/connector-plugins/DupSink/config/validate", noSuchPlugin("DupSink")));
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            // Read with the conservative rule, because Connect itself would not resolve the alias.
+            assertThat(catalog.connector("a").config())
+                    .containsEntry("x.pin", new ConfigValue.Masked())
+                    .containsEntry("ssl.keystore.key", new ConfigValue.Masked())
+                    .containsEntry("key.converter", new ConfigValue.Plain("json"));
+            BrokerException e = failure(() -> catalog.previewUpdate("a", ConfigEdit.set(Map.of("topics", "u"))));
+            assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+        }
+    }
+
+    @Test
+    void aPluginTheListOmitsIsStillTypedByAskingValidationWithTheClassAsGiven() {
+        script = workerOf(
+                "x.Hidden",
+                pluginList(),
+                Map.of("/connector-plugins/x.Hidden/config/validate", new Answer(200, TYPED_PIN)));
+        try (ClusterConnection connection = connection(Map.of())) {
+            ConnectCatalog catalog = catalog(connection);
+            assertThat(catalog.connector("a").config()).containsEntry("x.pin", new ConfigValue.Masked());
+            assertThat(catalog.previewUpdate("a", ConfigEdit.set(Map.of("topics", "u")))
+                            .valid())
+                    .isTrue();
+        }
+    }
+
+    @Test
+    void aPluginListThatFailsDoesNotFailOpen() {
+        Answer broken = new Answer(500, "{\"error_code\":500,\"message\":\"boom\"}");
+        script = workerOf(
+                "x.Hidden", broken, Map.of("/connector-plugins/x.Hidden/config/validate", new Answer(200, TYPED_PIN)));
+        try (ClusterConnection connection = connection(Map.of())) {
+            assertThat(catalog(connection).connector("a").config()).containsEntry("x.pin", new ConfigValue.Masked());
+        }
+        script = workerOf("x.Hidden", broken, Map.of("/connector-plugins/x.Hidden/config/validate", broken));
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection).connector("a"));
+            assertThat(e.status()).isEqualTo(Status.UNAVAILABLE);
+            assertThat(e.getMessage()).doesNotContain(PIN);
+        }
+    }
+
+    @Test
+    void aValidationFailureThatDoesNotNameTheClassFailsClosed() {
+        script = workerOf(
+                "x.Hidden",
+                pluginList(),
+                Map.of(
+                        "/connector-plugins/x.Hidden/config/validate",
+                        new Answer(400, "{\"error_code\":400,\"message\":\"Invalid configuration\"}")));
+        try (ClusterConnection connection = connection(Map.of())) {
+            BrokerException e = failure(() -> catalog(connection).connector("a"));
+            assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(e.getMessage()).doesNotContain(PIN);
+        }
+    }
+
+    @Test
+    void aPluginConnectDefinitelyDoesNotHaveIsReadWithTheConservativeRule() {
+        script = workerOf(
+                "gone.Sink",
+                pluginList(),
+                Map.of("/connector-plugins/gone.Sink/config/validate", noSuchPlugin("gone.Sink")));
+        try (ClusterConnection connection = connection(Map.of())) {
+            Connector connector = catalog(connection).connector("a");
+            assertThat(connector.config())
+                    .containsEntry("x.pin", new ConfigValue.Masked())
+                    .containsEntry("ssl.keystore.key", new ConfigValue.Masked());
+            assertThat(connector.toString()).doesNotContain(PIN);
+        }
+    }
+
+    @Test
+    void aWorkerThatAnswersAMissingPluginWith500NamingTheClassIsReadWithTheConservativeRule() {
+        script = workerOf(
+                "gone.Sink",
+                pluginList(),
+                Map.of(
+                        "/connector-plugins/gone.Sink/config/validate",
+                        new Answer(
+                                500,
+                                "{\"error_code\":500,\"message\":\"BadRequestException: Failed to find any class that implements Connector and which name matches gone.Sink, available connectors are: []\"}")));
+        try (ClusterConnection connection = connection(Map.of())) {
+            assertThat(catalog(connection).connector("a").config()).containsEntry("x.pin", new ConfigValue.Masked());
+        }
+    }
 }

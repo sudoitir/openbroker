@@ -60,7 +60,7 @@ The driver SHALL list connectors, failed ones first and then by name, bounded by
 
 ### Requirement: Secrets never leave the driver
 
-The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. A failed validation call SHALL NOT echo any value of its request, in the exception or in the log, because which of them are secrets is what that call finds out. Whether the worker has the plugin SHALL be read from its plugin list, not inferred from a validation failure, since a worker answers a missing plugin's validation with a 400 (an older one with a 500). If it does not have the plugin (an orphaned connector), only the name rule SHALL apply, which suffices to list, read, delete, pause, resume and restart the connector, and a create or a settings change of that plugin SHALL be refused with `INVALID_ARGUMENT` saying the cluster has no such plugin. If the worker has the plugin and it cannot be asked its types, the read SHALL fail with `UNAVAILABLE` and no value, rather than return a secret as plain or hash it into an etag.
+The driver SHALL mask a setting on every path a value leaves by, because Connect returns it in clear. A setting SHALL be secret when the plugin types it `PASSWORD` or when its name contains password, passwd, secret, token, credential, jaas, or an API, access, private or secret key; a bare `key` SHALL NOT make it secret. A value that is wholly a config provider reference SHALL be kept as written. A masked value SHALL carry nothing. A change SHALL show a masked setting as added, removed, changed or unchanged and never its value. Traces and messages SHALL be scrubbed of the secret values of the connector and of the endpoint credential. A failed validation call SHALL NOT echo any value of its request, in the exception or in the log, because which of them are secrets is what that call finds out. The plugin a connector names SHALL be found the way Connect finds it: by its full class name, its simple class name, or its simple name without `Connector`, each only when exactly one installed class answers to it (an ambiguous short name matches none). When the plugin list does not settle it, because the name is not there, is ambiguous, or the list cannot be read, validation SHALL be asked with the class as given. Only a definite answer that there is no such plugin (a 404, or a 400 or 500 whose message says Connect found no class of that name) SHALL make the plugin missing, because a current worker answers that with a 500 and an older one with a 400. For a missing plugin (an orphaned connector) the driver SHALL mask by the name rule and, on top of it, by everything that could be a secret (a key, certificate, authentication detail, pin or salt, but not a converter), which suffices to list, read, delete, pause, resume and restart the connector; a create or a settings change of that plugin SHALL be refused with `INVALID_ARGUMENT` saying the cluster has no such plugin. If the worker has the plugin and it cannot be asked its types, the read SHALL fail with `UNAVAILABLE` and no value, rather than return a secret as plain or hash it into an etag.
 
 #### Scenario: A named secret
 
@@ -81,6 +81,21 @@ The driver SHALL mask a setting on every path a value leaves by, because Connect
 
 - **WHEN** a connector is listed whose plugin is no longer installed, and the worker answers that plugin's validation with 400
 - **THEN** the list, the read, a delete and a pause of it work with its secrets masked by name, no other connector is hidden, and a settings change or a create of that class is `INVALID_ARGUMENT` without any value
+
+#### Scenario: A connector named by an alias
+
+- **WHEN** a connector's class is given as its simple name or without the `Connector` suffix
+- **THEN** its plugin's password-typed settings are masked, and a settings change of it is accepted
+
+#### Scenario: An ambiguous alias
+
+- **WHEN** a connector's class is a short name that two installed classes answer to
+- **THEN** neither is chosen, validation is asked with the name as given, and nothing fails open
+
+#### Scenario: A plugin list that cannot be trusted
+
+- **WHEN** the plugin list fails or omits an installed plugin
+- **THEN** validation with the class as given settles the typing, and a failure of that too fails the read with no value
 
 #### Scenario: A create of a class the worker does not have
 
