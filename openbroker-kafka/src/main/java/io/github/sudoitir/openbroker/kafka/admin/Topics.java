@@ -32,7 +32,6 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
@@ -585,71 +584,9 @@ final class Topics implements Handler {
         }
         Optional<Integer> partitions = partitionCount(attributes);
         Optional<Short> replication = replication(context, attributes);
-        if ((partitions.isEmpty() || replication.isEmpty()) && !brokerAppliesDefaults(context)) {
-            // Kafka before 2.4 cannot be told "use your defaults" (KIP-464): the same defaults are read and sent.
-            Map<String, String> defaults = brokerDefaults(context);
-            partitions = partitions.or(() -> Optional.of(number(defaults, "num.partitions")));
-            replication = replication.or(() -> Optional.of((short) number(defaults, "default.replication.factor")));
-        }
-        return new NewTopic(id.name(), partitions, replication).configs(declaredConfigs(attributes));
-    }
-
-    /** Whether the brokers take a topic without its partition count and replication factor (CreateTopics v4, Kafka 2.4). */
-    private static boolean brokerAppliesDefaults(Context context) {
-        ClusterApis table = context.cluster()
-                .apis(
-                        context.admin(),
-                        context.await(),
-                        Deadlines.current(context.cluster().options()));
-        // A table nobody answered says nothing: the call is sent as before and the broker settles it.
-        return !table.any()
-                || table.keys().serves(ApiRequirements.CREATE_TOPICS, ApiRequirements.CREATE_TOPICS_DEFAULTS);
-    }
-
-    /** The partition count and replication factor a broker applies to a topic that names neither. */
-    private static Map<String, String> brokerDefaults(Context context) {
-        Node broker = context
-                .await()
-                .get(context.admin()
-                        .describeCluster(new DescribeClusterOptions()
-                                .timeoutMs(context.await().timeoutMs()))
-                        .nodes())
-                .stream()
-                .findFirst()
-                .orElseThrow(() -> KafkaErrors.refused(
-                        Status.UNAVAILABLE,
-                        ErrorReasons.UNREACHABLE,
-                        "The cluster named no broker to read defaults from."));
-        ConfigResource resource = new ConfigResource(ConfigResource.Type.BROKER, broker.idString());
-        Config config = context.await()
-                .get(context.admin()
-                        .describeConfigs(
-                                List.of(resource),
-                                new DescribeConfigsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all())
-                .get(resource);
-        Map<String, String> out = new LinkedHashMap<>();
-        for (String name : List.of("num.partitions", "default.replication.factor")) {
-            ConfigEntry entry = config == null ? null : config.get(name);
-            if (entry != null && entry.value() != null) {
-                out.put(name, entry.value());
-            }
-        }
-        return out;
-    }
-
-    private static int number(Map<String, String> defaults, String name) {
-        String text = defaults.get(name);
-        try {
-            return Integer.parseInt(Objects.requireNonNull(text));
-        } catch (RuntimeException e) {
-            throw KafkaErrors.refused(
-                    Status.FAILED_PRECONDITION,
-                    ErrorReasons.PRECONDITION_FAILED,
-                    "This broker is before Kafka 2.4 and cannot apply its own " + name
-                            + " to a new topic, and the setting could not be read: name it in the request.");
-        }
+        return TopicDefaults.newTopic(
+                        context.cluster(), context.admin(), context.await(), id.name(), partitions, replication)
+                .configs(declaredConfigs(attributes));
     }
 
     private static Optional<Integer> partitionCount(Attributes attributes) {
