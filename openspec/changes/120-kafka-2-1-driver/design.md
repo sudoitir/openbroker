@@ -50,7 +50,8 @@ declared away with it, as the guarantee is one thing). Where the table cannot sa
 ### Probing
 
 Each probe waits at most three seconds and no longer than the caller's deadline, so one broker that accepts and never
-answers costs that and not the whole read budget. A connection keeps each broker's answer and asks a silent one again.
+answers costs that and not the whole read budget. A connection keeps each broker's answer and asks a silent one again: a table with a silent broker is read again after thirty seconds, and `verify`, which re-reads
+the cluster, asks every broker afresh, so a broker upgraded in place is seen then and on a new description.
 
 ### Naming the release
 

@@ -67,8 +67,8 @@ then carries none, and the etag of a delete or an increase includes the replica 
 ## Consequences
 
 - Kafka 2.1 to 2.7 estates connect, with every gap stated and its remedy named.
-- A mixed-version cluster is assessed honestly, at the cost of one probe per broker per connection (kept until the
-  connection is reconfigured). A cluster larger than 64 brokers is assessed on the first 64 and says it is not complete.
+- A mixed-version cluster is assessed honestly, at the cost of one probe per broker per connection (kept until `verify` re-reads the cluster or the
+  connection is reconfigured; a table with a silent broker is read again after thirty seconds). A cluster larger than 64 brokers is assessed on the first 64 and says it is not complete.
 - A broker that does not answer the probe leaves its features unknown, which an operator sees as "not known" rather than
   as a refusal.
 - The test matrix gains a Kafka 2.1 leg (Confluent Platform 5.1.4, with the TCK) and a below-floor 2.0 leg (5.0.4) in place

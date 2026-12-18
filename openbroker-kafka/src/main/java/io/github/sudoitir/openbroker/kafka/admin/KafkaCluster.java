@@ -27,6 +27,7 @@ import io.github.sudoitir.openbroker.support.Deadlines;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -61,6 +62,10 @@ public final class KafkaCluster implements AutoCloseable {
     public static final NodeId CLUSTER = NodeId.of("cluster");
 
     private static final Duration CLOSE_WAIT = Duration.ofSeconds(2);
+
+    /** How long a table with a silent broker is kept before the silent brokers are asked again. */
+    private static final Duration INCOMPLETE_RETRY = Duration.ofSeconds(30);
+
     private static final long RECONNECT_BACKOFF_MS = 200;
     private static final long RECONNECT_BACKOFF_MAX_MS = 2000;
 
@@ -72,6 +77,8 @@ public final class KafkaCluster implements AutoCloseable {
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
     private final AtomicReference<@Nullable ClusterApis> apiTable = new AtomicReference<>();
+    /** When the table was read: an incomplete one is read again after {@link #INCOMPLETE_RETRY}. */
+    private volatile @Nullable Instant apiTableAt;
     /** What each broker answered to the API probe, by address, so a connection asks each of them once. */
     private final Map<String, ApiVersions.Keys> answers = new ConcurrentHashMap<>();
     /** A spec the broker refused, or one probe that succeeded. The first decision sticks for this connection. */
@@ -202,6 +209,11 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** Reads what the cluster is and offers again, and keeps it. */
     public ClusterFeatures readFeatures() {
+        // An explicit re-read sees a broker upgraded in place: what the brokers answered, and what was decided
+        // from it, is asked again.
+        answers.clear();
+        apiTable.set(null);
+        ApiRequirements.ALL.forEach(requirement -> decided.remove(requirement.capability()));
         Deadline deadline = Deadlines.current(options());
         return call("features.read", Optional.empty(), deadline, (admin, await) -> {
             ClusterFeatures read = ClusterFeatures.read(admin, await, apiKeys(deadline));
@@ -261,7 +273,7 @@ public final class KafkaCluster implements AutoCloseable {
      * kept when at least one broker answered; a table nobody answered is asked again.
      */
     ClusterApis apis(Admin admin, Await await, Deadline deadline) {
-        ClusterApis known = apiTable.get();
+        ClusterApis known = cachedApis();
         if (known != null) {
             return known;
         }
@@ -274,18 +286,31 @@ public final class KafkaCluster implements AutoCloseable {
         }
         if (read.any()) {
             apiTable.set(read);
+            apiTableAt = Instant.now(options().clock());
         }
         return read;
+    }
+
+    /** The table read earlier, unless a broker was silent and it is time to ask again. */
+    private @Nullable ClusterApis cachedApis() {
+        ClusterApis known = apiTable.get();
+        Instant at = apiTableAt;
+        if (known == null || at == null) {
+            return null;
+        }
+        boolean due = !known.complete() && Instant.now(options().clock()).isAfter(at.plus(INCOMPLETE_RETRY));
+        return due ? null : known;
     }
 
     /** Fixes what the brokers serve, so a test does not probe sockets. */
     void useApis(ClusterApis table) {
         apiTable.set(table);
+        apiTableAt = Instant.now(options().clock());
     }
 
     /** The API table, reading it with a call of its own when it is not yet known. */
     ClusterApis apis() {
-        ClusterApis known = apiTable.get();
+        ClusterApis known = cachedApis();
         if (known != null) {
             return known;
         }
