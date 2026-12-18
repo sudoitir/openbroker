@@ -1,6 +1,6 @@
 # ADR-0032: Kafka 2.8 is supported, and a cluster without `metadata.version` is named from `ApiVersions`
 
-- **Status**: accepted
+- **Status**: superseded by [ADR-0051](0051-kafka-2-1-is-the-floor-and-features-are-read-from-every-brokers-api-versions.md)
 - **Date**: 2026-10-31
 - **Deciders**: Mahdi Amirabdollahi
 - **Supersedes**: the version floor of [ADR-0031](0031-kafka-3-0-and-later-declared-per-feature.md)
