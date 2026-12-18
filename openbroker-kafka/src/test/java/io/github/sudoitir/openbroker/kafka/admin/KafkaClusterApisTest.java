@@ -194,10 +194,13 @@ class KafkaClusterApisTest {
 
             silent.set(-1);
             clock.advance(Duration.ofSeconds(10));
-            assertThat(cluster.apis(admin, await, deadline)).isSameAs(first1);
+            assertThat(cluster.apis(admin, await, Deadline.after(Duration.ofSeconds(5), clock)))
+                    .isSameAs(first1);
 
             clock.advance(Duration.ofSeconds(25));
-            assertThat(cluster.apis(admin, await, deadline).complete()).isTrue();
+            // A caller's deadline is made for its own call: the one above ran out with the clock.
+            Deadline later = Deadline.after(Duration.ofSeconds(5), clock);
+            assertThat(cluster.apis(admin, await, later).complete()).isTrue();
         }
     }
 
