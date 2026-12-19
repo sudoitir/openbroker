@@ -64,6 +64,18 @@ class ActiveMqAdminTest {
     }
 
     @Test
+    void aBrokerThatRefusesTheBrowseWindowStillAnswersTheSize() {
+        try (Harness h = harness()) {
+            h.brokers.getFirst().strictAttributes().queue("q3", Map.of("QueueSize", 5));
+            ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
+
+            QueueAdmin.Depth depth = admin.depth(ResourceId.of("activemq.queue", "q3"));
+            assertThat(depth.size()).isEqualTo(5);
+            assertThat(depth.browseWindow()).isEmpty();
+        }
+    }
+
+    @Test
     void aMissingQueueIsGoneNotZero() {
         try (Harness h = harness()) {
             BrokerException e = catchThrowableOfType(

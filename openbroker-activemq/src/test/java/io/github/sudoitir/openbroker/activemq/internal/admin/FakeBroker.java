@@ -35,6 +35,7 @@ final class FakeBroker {
 
     private final Map<String, Map<String, Object>> mbeans = new LinkedHashMap<>();
     private final Map<String, Function<JsonNode, Object>> operations = new HashMap<>();
+    private boolean strictAttributes;
     private final List<String> calls = Collections.synchronizedList(new ArrayList<>());
 
     FakeBroker(boolean slave) {
@@ -56,6 +57,12 @@ final class FakeBroker {
         broker.put("DurableTopicSubscribers", List.of());
         broker.put("InactiveDurableTopicSubscribers", List.of());
         mbeans.put(BROKER, broker);
+    }
+
+    /** Answer a read that names an attribute the MBean lacks with an error for the whole read, as ActiveMQ 5.18 does. */
+    FakeBroker strictAttributes() {
+        strictAttributes = true;
+        return this;
     }
 
     static String queueName(String name) {
@@ -179,6 +186,14 @@ final class FakeBroker {
             return all;
         }
         Map<String, Object> some = new LinkedHashMap<>();
+        if (strictAttributes) {
+            attributes.forEach(a -> {
+                if (!all.containsKey(a.asString())) {
+                    throw new Refusal(
+                            "javax.management.AttributeNotFoundException", "No such attribute: " + a.asString());
+                }
+            });
+        }
         attributes.forEach(a -> some.put(a.asString(), all.get(a.asString())));
         return some;
     }

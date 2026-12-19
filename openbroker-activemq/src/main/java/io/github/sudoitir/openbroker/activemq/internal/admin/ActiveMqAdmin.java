@@ -59,13 +59,23 @@ final class ActiveMqAdmin implements QueueAdmin {
 
     @Override
     public Depth depth(ResourceId queue) {
-        JsonNode read = attributes(queue, "QueueSize", "MaxBrowsePageSize");
-        JsonNode window = read.get("MaxBrowsePageSize");
-        return new Depth(
-                ListRows.num(read, "QueueSize"),
-                window != null && window.isNumber() && window.asLong() > 0
-                        ? OptionalLong.of(window.asLong())
-                        : OptionalLong.empty());
+        return new Depth(queueSize(queue), browseWindow(queue));
+    }
+
+    /**
+     * The broker's browse page size for the queue. It is read on its own: a broker that lacks the attribute (ActiveMQ
+     * 5.18) refuses a read that names it, and that must cost only this fact, never the size.
+     */
+    private OptionalLong browseWindow(ResourceId queue) {
+        JsonNode window;
+        try {
+            window = attributes(queue, "MaxBrowsePageSize").get("MaxBrowsePageSize");
+        } catch (BrokerException e) {
+            return OptionalLong.empty();
+        }
+        return window != null && window.isNumber() && window.asLong() > 0
+                ? OptionalLong.of(window.asLong())
+                : OptionalLong.empty();
     }
 
     @Override
