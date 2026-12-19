@@ -24,6 +24,12 @@ public final class ActiveMqKinds {
     public static final String SUBSCRIPTION_NAME = "activemq.subscription_name";
     /** Whether the broker treats a queue as a dead-letter queue. */
     public static final String DEAD_LETTER = "activemq.dead_letter";
+    /** Whether the broker slows a queue's producers when the queue's memory fills; absent when the broker does not say. */
+    public static final String PRODUCER_FLOW_CONTROL = "activemq.producer_flow_control";
+    /** The memory, in bytes, a queue holds undelivered messages in before paging them out; absent when not read. */
+    public static final String MEMORY_LIMIT_BYTES = "activemq.memory_limit_bytes";
+    /** How many messages the broker pages in for one browse of a queue; absent when not read. */
+    public static final String MAX_BROWSE_PAGE_SIZE = "activemq.max_browse_page_size";
     /** The address a client connected from. */
     public static final String REMOTE_ADDRESS = "activemq.remote_address";
 

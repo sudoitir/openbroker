@@ -329,7 +329,12 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
 - **Failover is the driver's.** The driver dials the node that served last, then the others, and names the serving
   node on every link event; the client's `failover:` transport is not used, and two nodes serving at once are
   refused (ADR-0046).
-- **Browse reads a window.** The broker browses from the head up to its `maxBrowsePageSize`. A page that ended
+- **Queue attributes.** Besides the standard ones, an `activemq.queue` carries `activemq.dead_letter`,
+  `activemq.producer_flow_control` (whether the broker slows producers when the queue's memory fills),
+  `activemq.memory_limit_bytes` and `activemq.max_browse_page_size`, read from the queue's MBean with its other
+  attributes. One the broker does not report is absent, never 0.
+- **Browse reads a window.** The broker browses from the head up to its `maxBrowsePageSize`, which the driver reads
+  from the queue when management answers. A page that ended
   there says so in `BrowsePage.bound()`, with the configuration that widens it (ADR-0047). The total of all
   messages is exact; a filtered total is exact only when the window covered the queue.
 - **Message actions report each message.** Actions by id list every message not done; actions by filter use the

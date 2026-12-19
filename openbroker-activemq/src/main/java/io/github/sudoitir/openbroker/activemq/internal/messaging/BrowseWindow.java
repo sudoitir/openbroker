@@ -37,7 +37,9 @@ final class BrowseWindow {
      * @param exhausted whether the browser ran out of messages, rather than the scan stopping at its cap
      * @param size the queue's size from management, or empty when management could not say
      * @param sizeUnavailable why the size is not known, when it is not
-     * @param unfilteredWindow how many messages an unfiltered browse reaches; asked only when a total needs it
+     * @param browseWindow the broker's own browse page size for the queue, read from management, or empty when not read
+     * @param unfilteredWindow how many messages an unfiltered browse reaches, inferred by browsing; asked only when a
+     *     total needs it and {@code browseWindow} is not known
      */
     record Facts(
             String queue,
@@ -48,7 +50,14 @@ final class BrowseWindow {
             boolean exhausted,
             OptionalLong size,
             String sizeUnavailable,
-            LongSupplier unfilteredWindow) {}
+            OptionalLong browseWindow,
+            LongSupplier unfilteredWindow) {
+
+        /** How many messages an unfiltered browse reaches: the broker's read window when known, else inferred. */
+        long window() {
+            return browseWindow.isPresent() ? browseWindow.getAsLong() : unfilteredWindow.getAsLong();
+        }
+    }
 
     /** What the page reports. */
     record Report(Total total, Optional<BrowseBound> bound, Optional<Cursor> next) {}
@@ -62,8 +71,7 @@ final class BrowseWindow {
         if (!sizeKnown) {
             covered = false;
         } else if (f.filtered()) {
-            covered = f.exhausted()
-                    && f.unfilteredWindow().getAsLong() >= f.size().getAsLong();
+            covered = f.exhausted() && f.window() >= f.size().getAsLong();
         } else {
             covered = f.exhausted() && matches >= f.size().getAsLong();
         }
@@ -94,7 +102,7 @@ final class BrowseWindow {
                                 + " whether the browse window reached the whole queue: " + f.sizeUnavailable(),
                         Optional.empty()));
             } else if (!covered) {
-                long reached = f.filtered() ? f.unfilteredWindow().getAsLong() : matches;
+                long reached = f.filtered() ? f.window() : matches;
                 bound = Optional.of(new BrowseBound(
                         "The broker's browse window reached " + reached + " of the queue's "
                                 + f.size().getAsLong()

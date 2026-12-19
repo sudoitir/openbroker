@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
@@ -54,6 +55,17 @@ final class ActiveMqAdmin implements QueueAdmin {
     @Override
     public long queueSize(ResourceId queue) {
         return ListRows.num(attributes(queue, "QueueSize"), "QueueSize");
+    }
+
+    @Override
+    public Depth depth(ResourceId queue) {
+        JsonNode read = attributes(queue, "QueueSize", "MaxBrowsePageSize");
+        JsonNode window = read.get("MaxBrowsePageSize");
+        return new Depth(
+                ListRows.num(read, "QueueSize"),
+                window != null && window.isNumber() && window.asLong() > 0
+                        ? OptionalLong.of(window.asLong())
+                        : OptionalLong.empty());
     }
 
     @Override
@@ -181,11 +193,11 @@ final class ActiveMqAdmin implements QueueAdmin {
         return ListRows.flag(read.value(), "DLQ");
     }
 
-    private JsonNode attributes(ResourceId queue, String attribute) {
+    private JsonNode attributes(ResourceId queue, String... attributes) {
         Session s = session(queue);
-        JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, attribute));
+        JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, attributes));
         if (!read.ok()) {
-            throw JolokiaErrors.refusal(s.jolokia.node(), read, "read " + attribute);
+            throw JolokiaErrors.refusal(s.jolokia.node(), read, "read " + String.join(", ", attributes));
         }
         return read.value();
     }
