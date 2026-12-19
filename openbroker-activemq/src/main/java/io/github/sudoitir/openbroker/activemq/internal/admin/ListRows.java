@@ -118,6 +118,13 @@ public final class ListRows {
         metric(out, MetricKeys.ENQUEUED, a, "EnqueueCount");
         metric(out, MetricKeys.ACKNOWLEDGED, a, "DequeueCount");
         metric(out, MetricKeys.EXPIRED, a, "ExpiredCount");
+        if (a.path("ProducerFlowControl").isBoolean()) {
+            out.putRaw(
+                    ActiveMqKinds.PRODUCER_FLOW_CONTROL,
+                    a.get("ProducerFlowControl").asBoolean());
+        }
+        number(out, ActiveMqKinds.MEMORY_LIMIT_BYTES, a, "MemoryLimit");
+        number(out, ActiveMqKinds.MAX_BROWSE_PAGE_SIZE, a, "MaxBrowsePageSize");
         return ResourcePath.of(name);
     }
 
@@ -251,6 +258,14 @@ public final class ListRows {
 
     private static void metric(Attributes.Builder out, AttributeKey<MetricValue> key, JsonNode row, String field) {
         out.put(key, MetricValue.exact(num(row, field)));
+    }
+
+    /** A raw number the broker reported; an attribute it did not report stays absent rather than becoming 0. */
+    private static void number(Attributes.Builder out, String key, JsonNode row, String field) {
+        JsonNode v = row.get(field);
+        if (v != null && v.isNumber()) {
+            out.putRaw(key, v.asLong());
+        }
     }
 
     private static void put(Attributes.Builder out, AttributeKey<String> key, @Nullable String value) {

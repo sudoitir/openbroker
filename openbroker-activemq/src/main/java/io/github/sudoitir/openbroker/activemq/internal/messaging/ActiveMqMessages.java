@@ -218,6 +218,7 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
                 scanned.exhausted(),
                 sized.size(),
                 sized.failure(),
+                sized.window(),
                 () -> unfilteredWindow(subscription, queue)));
         return new BrowsePage(scanned.page(), report.next(), report.total(), report.bound());
     }
@@ -236,13 +237,14 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
             List<io.github.sudoitir.openbroker.messaging.Message> page, long skipped, long beyond, boolean exhausted) {}
 
     /** A queue's size from management, or why there is none. */
-    private record Sized(OptionalLong size, String failure) {}
+    private record Sized(OptionalLong size, OptionalLong window, String failure) {}
 
     private Sized size(ResourceId queue) {
         try {
-            return new Sized(OptionalLong.of(admin.queueSize(queue)), "");
+            QueueAdmin.Depth depth = admin.depth(queue);
+            return new Sized(OptionalLong.of(depth.size()), depth.browseWindow(), "");
         } catch (BrokerException e) {
-            return new Sized(OptionalLong.empty(), String.valueOf(e.getMessage()));
+            return new Sized(OptionalLong.empty(), OptionalLong.empty(), String.valueOf(e.getMessage()));
         }
     }
 
@@ -310,6 +312,7 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
                 true,
                 sized.size(),
                 sized.failure(),
+                sized.window(),
                 () -> unfilteredWindow(subscription, queue)));
         return Partial.complete(report.total(), served());
     }

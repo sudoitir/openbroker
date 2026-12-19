@@ -40,6 +40,23 @@ class ListRowsTest {
     }
 
     @Test
+    void aQueueReportsItsPolicyFactsAndLeavesOutWhatTheBrokerDidNotSay() {
+        String name = B + ",destinationType=Queue,destinationName=q1";
+        Resource read = parse("activemq.queue", Map.of(name, json("""
+                                {"Name":"q1","ProducerFlowControl":true,"MemoryLimit":1048576,"MaxBrowsePageSize":400}\
+                                """))).getFirst();
+        assertThat(read.attributes().raw(ActiveMqKinds.PRODUCER_FLOW_CONTROL)).contains(true);
+        assertThat(read.attributes().raw(ActiveMqKinds.MEMORY_LIMIT_BYTES)).contains(1048576L);
+        assertThat(read.attributes().raw(ActiveMqKinds.MAX_BROWSE_PAGE_SIZE)).contains(400L);
+
+        Resource silent = parse("activemq.queue", Map.of(name, json("{\"Name\":\"q1\",\"MemoryLimit\":null}")))
+                .getFirst();
+        assertThat(silent.attributes().raw(ActiveMqKinds.PRODUCER_FLOW_CONTROL)).isEmpty();
+        assertThat(silent.attributes().raw(ActiveMqKinds.MEMORY_LIMIT_BYTES)).isEmpty();
+        assertThat(silent.attributes().raw(ActiveMqKinds.MAX_BROWSE_PAGE_SIZE)).isEmpty();
+    }
+
+    @Test
     void aQueueIsDurablePointToPointWithItsCounters() {
         JsonNode attributes = json("""
                 {"Name":"q1","QueueSize":3,"EnqueueCount":31,"DequeueCount":28,"ConsumerCount":1,"ProducerCount":2,\

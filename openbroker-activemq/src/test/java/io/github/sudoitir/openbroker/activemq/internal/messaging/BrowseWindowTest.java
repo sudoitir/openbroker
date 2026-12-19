@@ -22,7 +22,16 @@ class BrowseWindowTest {
             OptionalLong size,
             long window) {
         return new BrowseWindow.Facts(
-                "q", filtered, skipped, collected, beyond, exhausted, size, "management is down", () -> window);
+                "q",
+                filtered,
+                skipped,
+                collected,
+                beyond,
+                exhausted,
+                size,
+                "management is down",
+                OptionalLong.empty(),
+                () -> window);
     }
 
     @Test
@@ -79,9 +88,40 @@ class BrowseWindowTest {
     void theUnfilteredWindowIsOnlyMeasuredWhenAMatchingTotalNeedsIt() {
         AtomicInteger measured = new AtomicInteger();
         BrowseWindow.Facts plain = new BrowseWindow.Facts(
-                "q", false, 0, 3, 0, true, OptionalLong.of(3), "", () -> measured.incrementAndGet());
+                "q",
+                false,
+                0,
+                3,
+                0,
+                true,
+                OptionalLong.of(3),
+                "",
+                OptionalLong.empty(),
+                () -> measured.incrementAndGet());
         BrowseWindow.report(plain);
         assertThat(measured).hasValue(0);
+    }
+
+    @Test
+    void aWindowReadFromTheBrokerIsUsedInsteadOfBrowsingToInferIt() {
+        AtomicInteger measured = new AtomicInteger();
+        BrowseWindow.Facts read = new BrowseWindow.Facts(
+                "q",
+                true,
+                0,
+                2,
+                0,
+                true,
+                OptionalLong.of(1000),
+                "",
+                OptionalLong.of(400),
+                () -> measured.incrementAndGet());
+        BrowseWindow.Report report = BrowseWindow.report(read);
+        assertThat(measured).hasValue(0);
+        assertThat(report.bound()).hasValueSatisfying(bound -> {
+            assertThat(bound.reason()).contains("reached 400 of the queue's 1000");
+            assertThat(bound.remedy()).isPresent();
+        });
     }
 
     @Test

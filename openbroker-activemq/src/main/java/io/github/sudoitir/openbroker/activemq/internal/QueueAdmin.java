@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 
 /**
  * What the messaging plane asks of management, with no management type in sight: exact queue depths, whether a queue
@@ -19,6 +20,19 @@ public interface QueueAdmin {
 
     /** The exact number of messages in {@code queue}, the broker's {@code QueueSize}. */
     long queueSize(ResourceId queue);
+
+    /**
+     * A queue's size and, when the broker says, how many messages it pages in for one browse, read together.
+     *
+     * @param size the exact number of messages
+     * @param browseWindow the broker's browse page size for the queue, or empty when it did not report one
+     */
+    record Depth(long size, OptionalLong browseWindow) {}
+
+    /** The queue's size and browse window; an admin that cannot read the window reports only the size. */
+    default Depth depth(ResourceId queue) {
+        return new Depth(queueSize(queue), OptionalLong.empty());
+    }
 
     /** Whether the broker treats {@code queue} as a dead-letter queue. */
     boolean isDeadLetterQueue(ResourceId queue);

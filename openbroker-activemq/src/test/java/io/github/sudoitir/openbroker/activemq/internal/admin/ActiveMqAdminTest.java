@@ -7,6 +7,7 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
+import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.FixtureServer;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
@@ -46,6 +47,31 @@ class ActiveMqAdminTest {
             assertThat(admin.queueSize(Q1)).isEqualTo(42);
             assertThat(admin.isDeadLetterQueue(Q1)).isFalse();
             assertThat(admin.isDeadLetterQueue(DLQ)).isTrue();
+        }
+    }
+
+    @Test
+    void theBrowseWindowIsReadWithTheSizeAndAbsentWhenTheBrokerDoesNotSayIt() {
+        try (Harness h = harness()) {
+            h.brokers.getFirst().queue("q2", Map.of("QueueSize", 7, "MaxBrowsePageSize", 400));
+            ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
+
+            QueueAdmin.Depth known = admin.depth(ResourceId.of("activemq.queue", "q2"));
+            assertThat(known.size()).isEqualTo(7);
+            assertThat(known.browseWindow()).hasValue(400);
+            assertThat(admin.depth(Q1).browseWindow()).isEmpty();
+        }
+    }
+
+    @Test
+    void aBrokerThatRefusesTheBrowseWindowStillAnswersTheSize() {
+        try (Harness h = harness()) {
+            h.brokers.getFirst().strictAttributes().queue("q3", Map.of("QueueSize", 5));
+            ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
+
+            QueueAdmin.Depth depth = admin.depth(ResourceId.of("activemq.queue", "q3"));
+            assertThat(depth.size()).isEqualTo(5);
+            assertThat(depth.browseWindow()).isEmpty();
         }
     }
 
