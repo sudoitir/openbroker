@@ -117,13 +117,13 @@ final class Topics implements Handler {
         }
         List<String> names = page.stream().map(c -> c.id().name()).toList();
         Map<String, TopicDescription> described = describeListed(context, names);
-        Map<String, Config> configs =
-                listing.wantsPrefix(KafkaKinds.CONFIG_PREFIX) ? configs(context, described.keySet()) : Map.of();
+        ConfigRead configs =
+                wantsConfigs(listing) ? readConfigs(context, described.keySet()) : new ConfigRead(Map.of(), Map.of());
         List<Resource> out = new ArrayList<>();
         for (Candidate candidate : page) {
             TopicDescription topic = described.get(candidate.id().name());
             if (topic != null) {
-                out.add(resource(context, candidate, topic, configs.get(topic.name()), listing));
+                out.add(resource(context, candidate, topic, configs, listing));
             }
         }
         return out;
@@ -145,13 +145,13 @@ final class Topics implements Handler {
         if (topic == null) {
             return Optional.empty();
         }
-        Map<String, Config> configs = configs(context, Set.of(topic.name()));
+        ConfigRead configs = readConfigs(context, Set.of(topic.name()));
         return Optional.of(resource(
                 context,
                 new Candidate(
                         id, List.of(Placement.instance(KafkaCluster.CLUSTER, Attributes.empty())), Attributes.empty()),
                 topic,
-                configs.get(topic.name()),
+                configs,
                 everything));
     }
 
@@ -205,6 +205,46 @@ final class Topics implements Handler {
         return found;
     }
 
+    /** The settings read for the topics that allowed it, and why the others were not. */
+    private record ConfigRead(Map<String, Config> configs, Map<String, String> unavailable) {}
+
+    private static boolean wantsConfigs(Listing listing) {
+        return listing.wantsPrefix(KafkaKinds.CONFIG_PREFIX)
+                || listing.wants(KafkaKinds.CONFIGS_UNAVAILABLE)
+                || listing.wants(KafkaKinds.CONFIGS_PERMISSION);
+    }
+
+    /**
+     * Reads each topic's settings on its own, so a topic the account may describe but not read the settings of is
+     * listed without them and says why, instead of failing the whole read.
+     */
+    private static ConfigRead readConfigs(Context context, Collection<String> names) {
+        List<ConfigResource> resources = names.stream()
+                .map(n -> new ConfigResource(ConfigResource.Type.TOPIC, n))
+                .toList();
+        Map<ConfigResource, KafkaFuture<Config>> pending = context.admin()
+                .describeConfigs(
+                        resources,
+                        new DescribeConfigsOptions().timeoutMs(context.await().timeoutMs()))
+                .values();
+        Map<String, Config> read = new HashMap<>();
+        Map<String, String> unavailable = new HashMap<>();
+        for (ConfigResource resource : resources) {
+            try {
+                read.put(
+                        resource.name(),
+                        context.await().get(pending.get(resource), KafkaErrors.Call.DESCRIBE_TOPIC_CONFIGS));
+            } catch (BrokerException e) {
+                if (e.status() != Status.PERMISSION_DENIED) {
+                    throw e;
+                }
+                unavailable.put(
+                        resource.name(), e.getMessage() == null ? e.status().name() : e.getMessage());
+            }
+        }
+        return new ConfigRead(read, unavailable);
+    }
+
     private static Map<String, Config> configs(Context context, Collection<String> names) {
         List<ConfigResource> resources = names.stream()
                 .map(n -> new ConfigResource(ConfigResource.Type.TOPIC, n))
@@ -222,7 +262,8 @@ final class Topics implements Handler {
     }
 
     private Resource resource(
-            Context context, Candidate candidate, TopicDescription topic, Config config, Listing listing) {
+            Context context, Candidate candidate, TopicDescription topic, ConfigRead configs, Listing listing) {
+        Config config = configs.configs().get(topic.name());
         Attributes.Builder attributes = Attributes.builder()
                 .put(StandardAttributes.DELIVERY, DELIVERY)
                 .putRaw(KafkaKinds.PARTITIONS, (long) topic.partitions().size())
@@ -243,6 +284,11 @@ final class Topics implements Handler {
                     attributes.putRaw(KafkaKinds.CONFIG_PREFIX + entry.name(), entry.value());
                 }
             }
+        }
+        String refused = configs.unavailable().get(topic.name());
+        if (refused != null) {
+            attributes.putRaw(KafkaKinds.CONFIGS_UNAVAILABLE, refused);
+            attributes.putRaw(KafkaKinds.CONFIGS_PERMISSION, KafkaErrors.Call.DESCRIBE_TOPIC_CONFIGS.permission());
         }
         long outOfSync = topic.partitions().stream()
                 .filter(p -> p.isr().size() < p.replicas().size())

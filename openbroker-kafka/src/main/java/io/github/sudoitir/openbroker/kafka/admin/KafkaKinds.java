@@ -105,6 +105,10 @@ public final class KafkaKinds {
     public static final String LOG_DIRS_UNAVAILABLE = "kafka.log_dirs_unavailable";
     /** The permission that would answer {@code describeLogDirs}, set when every broker refused it for authorization. */
     public static final String LOG_DIRS_PERMISSION = "kafka.log_dirs_permission";
+    /** Why a topic's settings were not read: the cluster refused {@code describeConfigs}. Absent when they were read. */
+    public static final String CONFIGS_UNAVAILABLE = "kafka.configs_unavailable";
+    /** The permission that would answer {@code describeConfigs} for the topic, set with the refusal. */
+    public static final String CONFIGS_PERMISSION = "kafka.configs_permission";
     /** The first offset the leader serves from its own disk. Present when the cluster can say. */
     public static final String LOCAL_LOG_START_OFFSET = "kafka.local_log_start_offset";
     /** The highest offset stored in remote storage. Absent when the topic is not tiered. */
@@ -142,6 +146,8 @@ public final class KafkaKinds {
     public static final String ASSIGNOR = "kafka.assignor";
     /** Why a group's offsets cannot be changed through this driver; absent when they can. */
     public static final String READ_ONLY_REASON = "kafka.read_only_reason";
+    /** The protocol type of a group whose members are not consumers, such as `connect`; absent for a consumer group. */
+    public static final String PROTOCOL_TYPE = "kafka.protocol_type";
 
     /** A subscription's committed offsets (a consumer group) or start offsets (a share group), by partition. */
     public static final String OFFSETS = "kafka.offsets";
@@ -194,7 +200,9 @@ public final class KafkaKinds {
                         AttributeSpec.config(CONFIG_PREFIX + "max.message.bytes", true, false),
                         AttributeSpec.config(CONFIG_PREFIX + "min.insync.replicas", true, false),
                         AttributeSpec.status(TOPIC_ID),
-                        AttributeSpec.status(INTERNAL))));
+                        AttributeSpec.status(INTERNAL),
+                        AttributeSpec.status(CONFIGS_UNAVAILABLE),
+                        AttributeSpec.status(CONFIGS_PERMISSION))));
         kinds.add(kind(
                 BROKER_CONFIG,
                 KindLabel.of("Broker configuration", "Broker configurations"),
@@ -252,7 +260,8 @@ public final class KafkaKinds {
                         AttributeSpec.status(StandardAttributes.DEAD_LETTER.name()),
                         AttributeSpec.status(COORDINATOR),
                         AttributeSpec.status(ASSIGNOR),
-                        AttributeSpec.status(READ_ONLY_REASON))));
+                        AttributeSpec.status(READ_ONLY_REASON),
+                        AttributeSpec.status(PROTOCOL_TYPE))));
         kinds.add(kind(
                 GROUP_TOPIC,
                 KindLabel.of("Group on topic", "Groups on topics"),

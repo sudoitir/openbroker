@@ -65,6 +65,7 @@ public final class KafkaErrors {
                 new Call("alterPartitionReassignments", "ALTER", "CLUSTER");
         public static final Call ELECT_LEADERS = new Call("electLeaders", "ALTER", "CLUSTER");
         public static final Call DESCRIBE_CONFIGS = new Call("describeConfigs", "DESCRIBE_CONFIGS", "CLUSTER");
+        public static final Call DESCRIBE_TOPIC_CONFIGS = new Call("describeConfigs", "DESCRIBE_CONFIGS", "TOPIC");
         public static final Call INCREMENTAL_ALTER_CONFIGS =
                 new Call("incrementalAlterConfigs", "ALTER_CONFIGS", "CLUSTER");
         public static final Call DESCRIBE_CLIENT_QUOTAS =

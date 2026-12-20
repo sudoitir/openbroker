@@ -796,3 +796,33 @@ KRaft clusters", and no remedy. On a KRaft or unknown-mode cluster their assessm
 
 - **WHEN** the driver assesses a KRaft cluster that finalizes `streams.version` at 0 but supports 1
 - **THEN** streams groups are unavailable with cause `CONFIGURATION` and the `kafka-features.sh` remedy, as before
+
+### Requirement: A topic list survives a refused settings read
+The driver SHALL list a topic whose settings the cluster refuses to describe, leaving its `kafka.config.*`
+attributes absent and setting `kafka.configs_unavailable` (the cluster's reason) and `kafka.configs_permission`
+(the permission that would answer). It SHALL NOT ask for settings when the query's projection holds no setting and
+neither marker.
+
+#### Scenario: An account that may describe a topic but not read its settings
+- **WHEN** the cluster refuses `describeConfigs` for a topic with an authorization error
+- **THEN** the topic is listed with its partitions and the two markers, and no other topic is lost
+
+#### Scenario: A projection without settings
+- **WHEN** a query projects only `kafka.partitions`
+- **THEN** the driver makes no `describeConfigs` call
+
+### Requirement: A group list never fails on a group of another type
+The driver SHALL describe a group as a consumer group only when its protocol type is empty or `consumer`, and as a
+share or streams group by those groups' own requests. A group of any other protocol type (a Kafka Connect worker's, for
+one) SHALL be listed without member details and SHALL NOT fail the listing.
+
+#### Scenario: A cluster with a Kafka Connect worker
+- **WHEN** the cluster lists a consumer group, a group with protocol type `connect` and a share group
+- **THEN** the consumer and share groups are described and the `connect` group is listed without members
+
+#### Scenario: Reading and changing a group of another protocol type
+- **WHEN** a client gets, deletes, resets the offsets of or removes a member from a listed group whose protocol type is
+  `connect`
+- **THEN** a get returns the group with its type, state and `kafka.protocol_type` and a read-only reason, never "gone"
+- **AND** an offset reset or member removal is refused with `FAILED_PRECONDITION` naming the protocol type
+- **AND** a delete succeeds only when the group is empty, and is otherwise refused with `FAILED_PRECONDITION`

@@ -32,6 +32,7 @@ import org.apache.kafka.clients.admin.DeleteConsumerGroupsOptions;
 import org.apache.kafka.clients.admin.DeleteShareGroupsOptions;
 import org.apache.kafka.clients.admin.GroupListing;
 import org.apache.kafka.clients.admin.RemoveMembersFromConsumerGroupOptions;
+import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.GroupType;
 
 /** Groups of every type: consumer, classic, share and streams. */
@@ -107,10 +108,14 @@ final class Groups implements Handler {
             Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
             GroupInfo info = described.get(candidate.id().name());
             if (info != null) {
-                attributes.putRaw(KafkaKinds.MEMBERS, (long) info.members().size());
-                attributes.put(
-                        MetricKeys.CONSUMER_COUNT,
-                        MetricValue.exact(info.members().size()));
+                if (info.foreign()) {
+                    attributes.putRaw(KafkaKinds.PROTOCOL_TYPE, info.protocol());
+                } else {
+                    attributes.putRaw(KafkaKinds.MEMBERS, (long) info.members().size());
+                    attributes.put(
+                            MetricKeys.CONSUMER_COUNT,
+                            MetricValue.exact(info.members().size()));
+                }
                 info.epoch().ifPresent(e -> attributes.putRaw(KafkaKinds.GROUP_EPOCH, (long) e));
                 info.coordinator().ifPresent(c -> attributes.putRaw(KafkaKinds.COORDINATOR, (long) c));
                 if (!info.assignor().isEmpty()) {
@@ -212,6 +217,18 @@ final class Groups implements Handler {
      * those members are not removed. {@code disconnectConsumers} is ignored so a caller cannot empty the group first.
      */
     private GroupInfo deletable(Context context, ResourceId id) {
+        GroupInfo listed = info(context, id.name());
+        if (listed.foreign()) {
+            // The cluster deletes any empty classic group, whatever protocol its members spoke.
+            if (!GroupState.EMPTY.equals(listed.state())) {
+                throw KafkaErrors.refused(
+                        Status.FAILED_PRECONDITION,
+                        ErrorReasons.HAS_CONSUMERS,
+                        id + " is a group of the '" + listed.protocol() + "' protocol in state " + listed.state()
+                                + "; only an empty one is deleted, and this driver does not remove its members.");
+            }
+            return listed;
+        }
         GroupInfo info = manageable(context, id);
         if (GroupType.SHARE.equals(info.type())
                 && !context.cluster()
