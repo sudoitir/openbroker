@@ -141,7 +141,7 @@ public final class Errors {
                 ErrorReasons.BAD_RESPONSE,
                 Dispatch.REJECTED,
                 node,
-                operation + " failed: " + (error != null ? error : "status " + response.status()),
+                operation + " failed: " + (error != null && !error.isBlank() ? error : "status " + response.status()),
                 error == null ? Map.of() : Map.of(NATIVE_ERROR, error));
     }
 

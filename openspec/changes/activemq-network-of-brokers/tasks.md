@@ -57,7 +57,7 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 ## 3. Artemis: by-id outcomes (implementer: artemis and kafka)
 
-- [ ] 3.1 `<art>/ArtemisMessages.eachId`: an `ok` reply with value `false` adds its id to `notDone`; reasons per action
+- [x] 3.1 `<art>/ArtemisMessages.eachId`: an `ok` reply with value `false` adds its id to `notDone`; reasons per action
   (design.md table) joined with "; "; zero done with every id declined returns the outcome, not an exception.
   `<art>/Errors.refusal`: blank error text names the status. First reproduce against the Artemis TCK broker: retry a
   message that was sent straight to the DLQ (no original address) and record the reply. Check:

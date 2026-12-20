@@ -666,7 +666,7 @@ public final class ArtemisMessages implements Messages {
                     case MessageAction.DeadLetter d ->
                         id -> JolokiaRequest.exec(mbean, "sendMessageToDeadLetterAddress(long)", id);
                 };
-        return eachId(node, subscription, ids, request, deadline);
+        return eachId(node, subscription, ids, request, action, deadline);
     }
 
     private BulkOutcome byFilter(
@@ -743,17 +743,21 @@ public final class ArtemisMessages implements Messages {
     }
 
     /**
-     * Acts on the ids in batches and counts those the broker says it acted on. A batch runs every
-     * operation in it even after one fails, so all its results count before the run stops; later
-     * batches are not sent. A failure that acted on nothing at all is thrown, because nothing changed.
+     * Acts on the ids in batches and counts those the broker answers {@code true} for. An id it answers
+     * {@code false} for is listed as not done with the reason for the action, and the run goes on. A
+     * batch runs every operation in it even after one fails, so all its results count before the run
+     * stops; later batches are not sent. A failure that acted on nothing and declined nothing is thrown,
+     * because nothing changed.
      */
     private BulkOutcome eachId(
             NodeHandle node,
             ResourceId subscription,
             List<Long> ids,
             LongFunction<JolokiaRequest> request,
+            MessageAction action,
             Deadline deadline) {
         long done = 0;
+        List<Long> declined = new ArrayList<>();
         for (int from = 0; from < ids.size(); from += BY_ID_BATCH) {
             List<Long> chunk = ids.subList(from, Math.min(ids.size(), from + BY_ID_BATCH));
             List<JolokiaResponse> responses;
@@ -761,10 +765,12 @@ public final class ArtemisMessages implements Messages {
                 responses = cluster.jolokia(node)
                         .batch(chunk.stream().map(request::apply).toList(), deadline, Optional.of(subscription));
             } catch (BrokerException e) {
-                if (done == 0) {
+                if (done == 0 && declined.isEmpty()) {
                     throw e;
                 }
-                return new BulkOutcome(done, refs(subscription, node, ids.subList(from, ids.size())), e.getMessage());
+                List<Long> notDone = new ArrayList<>(declined);
+                notDone.addAll(ids.subList(from, ids.size()));
+                return new BulkOutcome(done, refs(subscription, node, notDone), reason(action, declined, e));
             }
             List<Long> refused = new ArrayList<>();
             BrokerException first = null;
@@ -773,6 +779,8 @@ public final class ArtemisMessages implements Messages {
                 if (res != null && res.ok()) {
                     if (res.value() != null && res.value().asBoolean()) {
                         done++;
+                    } else {
+                        declined.add(chunk.get(i));
                     }
                     continue;
                 }
@@ -784,15 +792,41 @@ public final class ArtemisMessages implements Messages {
                 }
             }
             if (first != null) {
-                if (done == 0) {
+                if (done == 0 && declined.isEmpty()) {
                     throw first;
                 }
-                List<Long> notDone = new ArrayList<>(refused);
+                List<Long> notDone = new ArrayList<>(declined);
+                notDone.addAll(refused);
                 notDone.addAll(ids.subList(from + chunk.size(), ids.size()));
-                return new BulkOutcome(done, refs(subscription, node, notDone), first.getMessage());
+                return new BulkOutcome(done, refs(subscription, node, notDone), reason(action, declined, first));
             }
         }
-        return BulkOutcome.of(done);
+        if (declined.isEmpty()) {
+            return BulkOutcome.of(done);
+        }
+        return new BulkOutcome(done, refs(subscription, node, declined), declinedReason(action, declined.size()));
+    }
+
+    /** The reasons a run stopped with some ids not done, joined: the declined ids' first, then the failure's. */
+    private static String reason(MessageAction action, List<Long> declined, BrokerException failure) {
+        return declined.isEmpty()
+                ? failure.getMessage()
+                : declinedReason(action, declined.size()) + "; " + failure.getMessage();
+    }
+
+    /** Why the broker may answer {@code false} for an id, by action. */
+    private static String declinedReason(MessageAction action, int count) {
+        String held = "it no longer holds them";
+        return switch (action) {
+            case MessageAction.Retry r ->
+                "The broker did not retry " + count + " of the messages: " + held
+                        + ", or they carry no original address to return to.";
+            case MessageAction.Move m -> "The broker did not move " + count + " of the messages: " + held + ".";
+            case MessageAction.Copy c -> "The broker did not copy " + count + " of the messages: " + held + ".";
+            case MessageAction.Delete d -> "The broker did not delete " + count + " of the messages: " + held + ".";
+            case MessageAction.DeadLetter d ->
+                "The broker did not send " + count + " of the messages to the dead-letter address: " + held + ".";
+        };
     }
 
     private static List<MessageRef> refs(ResourceId subscription, NodeHandle node, List<Long> ids) {
