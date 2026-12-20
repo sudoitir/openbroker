@@ -67,9 +67,19 @@ final class TestBroker {
     }
 
     static GenericContainer<?> container(String image, TestPki pki) {
+        return container(image, pki, "localhost", "");
+    }
+
+    /**
+     * A broker named {@code brokerName} whose configuration holds {@code networkConnectors}, the XML of a {@code
+     * networkConnectors} element or nothing.
+     */
+    static GenericContainer<?> container(String image, TestPki pki, String brokerName, String networkConnectors) {
         boolean five = isFive(image);
-        String activemqXml =
-                resource("activemq/activemq.xml").replace("@JETTY_IMPORT@", five ? "jetty.xml" : "jetty-spring.xml");
+        String activemqXml = resource("activemq/activemq.xml")
+                .replace("@JETTY_IMPORT@", five ? "jetty.xml" : "jetty-spring.xml")
+                .replace("@BROKER_NAME@", brokerName)
+                .replace("@NETWORK_CONNECTORS@", networkConnectors);
         GenericContainer<?> broker = new GenericContainer<>(image)
                 .withExposedPorts(OPENWIRE, OPENWIRE_TLS, CONSOLE)
                 .withCopyToContainer(Transferable.of(activemqXml, 0644), CONF + "activemq.xml")

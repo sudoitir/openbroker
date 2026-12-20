@@ -8,28 +8,28 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 ## 1. ActiveMQ Classic: store groups (one implementer: activemq)
 
-- [ ] 1.1 Add `ActiveMqOptions.STORE_GROUPS` and its `OptionSpec` to `SCHEMA` (design.md, "the option"); parse it in
+- [x] 1.1 Add `ActiveMqOptions.STORE_GROUPS` and its `OptionSpec` to `SCHEMA` (design.md, "the option"); parse it in
   `internal/ClusterContext.index` into an ordered list of groups (group id per design.md) held in `State`, with
   `groupOf(NodeId)` and `groups()`; validate it in `ActiveMqDriver.requireShape` with the two refusals' exact texts.
   Check: `./mvnw -pl openbroker-activemq -Dtest=ActiveMqDriverTest test` with cases for blank, one pair, two pairs,
   whitespace, an unknown node and a node in two groups.
-- [ ] 1.2 Make `internal/ServingNode` keep one last-served node per group id (`last(group)`, `served(node)` records
+- [x] 1.2 Make `internal/ServingNode` keep one last-served node per group id (`last(group)`, `served(node)` records
   under the node's group, `dialOrder(group nodes)`); `twoServing(first, second, group)` names the group. Check:
   `-Dtest=ServingNodeTest`.
-- [ ] 1.3 `internal/admin/ActiveMqNodes`: `describe` checks two serving nodes per group only and sets
+- [x] 1.3 `internal/admin/ActiveMqNodes`: `describe` checks two serving nodes per group only and sets
   `Membership.group` to the node's group id; `members` returns one `ClusterMember` per group. Remove the `GROUP`
   constant. Check: a new `<amqt>/internal/admin/ActiveMqNodesTest` over `FakeBroker`/`Harness` (two independent
   serving nodes pass; a pair with two serving fails naming both; two pairs give two members).
-- [ ] 1.4 `internal/admin/Cluster`: add `live(deadline, among)` returning one `Management` (or the failure) per group
+- [x] 1.4 `internal/admin/Cluster`: add `live(deadline, among)` returning one `Management` (or the failure) per group
   among the given nodes, in declared order; `management(deadline, among)` stays for a scope that falls in one group
   and refuses a scope that spans groups with `INVALID_ARGUMENT`. Check: `-Dtest=ClusterTest`.
-- [ ] 1.5 `ActiveMqResources.read`: whole scope fans out over `live`, rows from every group in one page, outcomes per
+- [x] 1.5 `ActiveMqResources.read`: whole scope fans out over `live`, rows from every group in one page, outcomes per
   node, a group with no live node `FAILED` for its nodes. Check: `-Dtest=ActiveMqResourcesTest` (network listing; one
   broker down).
-- [ ] 1.6 `ActiveMqOperations`: node scope runs on that node's group; whole scope previews by summing every group's
+- [x] 1.6 `ActiveMqOperations`: node scope runs on that node's group; whole scope previews by summing every group's
   estimate (exact only when all answered) and executes on every group with per-node outcomes. Check:
   `-Dtest=ActiveMqOperationsTest`.
-- [ ] 1.7 `ActiveMqAdmin.session` and the message paths (`internal/messaging/ActiveMqMessages` `browse`, `bulk`,
+- [x] 1.7 `ActiveMqAdmin.session` and the message paths (`internal/messaging/ActiveMqMessages` `browse`, `bulk`,
   `send`, `connection`, `served`; `Serving.dial`; `ActiveMqTransport`; `OpenWireSession`) take the scope: one shared
   connection per group, dialled within the group; a whole-scope browse or message action on several groups is refused
   with the exact texts of design.md; a whole-scope send dials the last-served group first. Check:
@@ -37,21 +37,21 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 ## 2. ActiveMQ Classic: network bridges and dead-letter names (implementer: activemq)
 
-- [ ] 2.1 Add `ActiveMqKinds.NETWORK_BRIDGE`, `NETWORK_CONNECTOR`, `DUPLEX`; register the kind in `internal/admin/Catalog`
+- [x] 2.1 Add `ActiveMqKinds.NETWORK_BRIDGE`, `NETWORK_CONNECTOR`, `DUPLEX`; register the kind in `internal/admin/Catalog`
   (class `ROUTE`, `LIST` only); read bridges in `ActiveMqResources` (one search and one batched read per live node,
   both connector types) and map them in `ListRows` (design.md, "network bridges"). Check: `-Dtest=ListRowsTest` with a
   recorded Jolokia answer for a bridge.
 - [ ] 2.2 One rule for dead-letter queues (`DLQ` attribute, `ActiveMQ.DLQ`, prefix `ActiveMQ.DLQ.`) used by
   `ListRows.queue` and `ActiveMqAdmin.isDeadLetter`/`isDeadLetterQueue`. Check: `-Dtest=ListRowsTest` and
   `-Dtest=ActiveMqAdminTest` (retry from `ActiveMQ.DLQ` with `DLQ=false` is sent; from `rd.compat.dlqtest` refused).
-- [ ] 2.3 Fixture: a two-broker network with a duplex network connector (two containers from `TestBroker`, an
+- [x] 2.3 Fixture: a two-broker network with a duplex network connector (two containers from `TestBroker`, an
   `activemq.xml` under `openbroker-activemq/src/test/resources/activemq/` with
   `<networkConnector name="a-to-b" uri="static:(tcp://broker-b:61616)" duplex="true"/>`) and
   `<amqt>/ActiveMqNetworkIT`: both serve and connect with no option; two members; a whole listing places each queue on
   its broker; a purge scoped to broker-b reaches broker-b only; the bridge rows of design.md, **asserting and, where they
   differ, fixing the MBean pattern and attribute names**; a retry from `ActiveMQ.DLQ` after a message is
   dead-lettered. CI runs it (`./mvnw verify` is not run locally).
-- [ ] 2.4 Keep the shared-store pair ITs (`ActiveMqChaosIT`, `ActiveMqLinksIT`, `ActiveMqTckEnvironment` for the pair)
+- [x] 2.4 Keep the shared-store pair ITs (`ActiveMqChaosIT`, `ActiveMqLinksIT`, `ActiveMqTckEnvironment` for the pair)
   passing by setting `activemq.store_groups` to the pair's two node ids. Check: `-Dtest=ActiveMqDriverTest` locally;
   the ITs in CI.
 
@@ -81,7 +81,7 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 ## 5. Docs and release
 
-- [ ] 5.1 Write `docs/adr/0052-an-activemq-classic-connection-is-a-network-of-store-groups.md` (design.md, "ADR"), and
+- [x] 5.1 Write `docs/adr/0052-an-activemq-classic-connection-is-a-network-of-store-groups.md` (design.md, "ADR"), and
   add it to the ADR index if `docs/adr/README.md` lists ADRs.
 - [ ] 5.2 README, ActiveMQ Classic section: the `activemq.store_groups` option with a pair and a network example, the
   migration, the `activemq.network_bridge` kind, the dead-letter names; Kafka section: the refusal metadata and the

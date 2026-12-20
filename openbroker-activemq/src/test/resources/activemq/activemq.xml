@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
     The broker of the ActiveMQ Classic integration tests, for 5.18 and 6.x images. TestBroker fills in the
-    console import (jetty.xml on 5.18, jetty-spring.xml on 6.x).
+    console import (jetty.xml on 5.18, jetty-spring.xml on 6.x), the broker's name (localhost unless a test names
+    it) and its network connectors (none unless a test gives them).
 
     Accounts (users.properties, groups.properties): "admin" in group admins may do everything; "restricted" in
     group users may use only destinations under tck.> and the advisory topics a client needs.
@@ -20,7 +21,7 @@
         </property>
     </bean>
 
-    <broker xmlns="http://activemq.apache.org/schema/core" brokerName="localhost" dataDirectory="${activemq.data}"
+    <broker xmlns="http://activemq.apache.org/schema/core" brokerName="@BROKER_NAME@" dataDirectory="${activemq.data}"
             schedulerSupport="false" id="broker">
 
         <plugins>
@@ -71,6 +72,8 @@
                         keyStoreType="PKCS12" trustStore="file:${activemq.conf}/tls/broker-trust.p12"
                         trustStorePassword="changeit" trustStoreType="PKCS12"/>
         </sslContext>
+
+        @NETWORK_CONNECTORS@
 
         <transportConnectors>
             <transportConnector name="openwire" uri="tcp://0.0.0.0:61616?maximumConnections=1000"/>

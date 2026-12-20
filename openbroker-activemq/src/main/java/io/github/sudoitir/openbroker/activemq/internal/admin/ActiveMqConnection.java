@@ -24,7 +24,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Function;
 
-/** One connection to an ActiveMQ Classic shared-store group. Thread-safe. */
+/** One connection to an ActiveMQ Classic broker, or to a network of them. Thread-safe. */
 public final class ActiveMqConnection implements ClusterConnection {
 
     private final BrokerSystem system;

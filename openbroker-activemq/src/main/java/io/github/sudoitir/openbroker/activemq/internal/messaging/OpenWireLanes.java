@@ -11,6 +11,7 @@ import io.github.sudoitir.openbroker.messaging.ReceiverOptions;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.support.messaging.ProcessorEngine;
 import java.time.Duration;
 import java.util.List;
@@ -28,6 +29,7 @@ import org.jspecify.annotations.Nullable;
 final class OpenWireLanes implements ProcessorEngine.Lanes {
 
     private final Links links;
+    private final Scope scope;
     private final String processorId;
     private final ResourceId subscription;
     private final String selector;
@@ -39,12 +41,14 @@ final class OpenWireLanes implements ProcessorEngine.Lanes {
 
     OpenWireLanes(
             Links links,
+            Scope scope,
             String processorId,
             ResourceId subscription,
             String selector,
             ProcessorOptions options,
             Function<SendTarget, Sender> senders) {
         this.links = links;
+        this.scope = scope;
         this.processorId = processorId;
         this.subscription = subscription;
         this.selector = selector;
@@ -62,7 +66,7 @@ final class OpenWireLanes implements ProcessorEngine.Lanes {
                 new FlowControl(1, 0, 0),
                 options.receive().recovery());
         OpenWireReceiver receiver = OpenWireReceiver.open(
-                links, processorId + "-" + index, subscription, selector, lane, 0, this::policyDeadLetter);
+                links, scope, processorId + "-" + index, subscription, selector, lane, 0, this::policyDeadLetter);
         receivers.add(receiver);
         return new Lane(receiver, options.receive().guarantee() == Guarantee.TRANSACTED);
     }

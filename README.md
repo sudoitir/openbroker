@@ -316,8 +316,38 @@ alike.
 
 Each node is declared with an `openwire` data endpoint (`tcp://host:port` or `ssl://host:port`, with no transport
 options) and, optionally, a `jolokia` management endpoint (`http://host:8161/api/jolokia`). The declared nodes are
-one shared-store group: one broker holds the store's lock and serves, and the others wait. The option is
-`activemq.watch_interval` (how often the polling watch reads the broker).
+the brokers of a network, each with a store of its own, unless `activemq.store_groups` says which of them share one
+store. The options are `activemq.watch_interval` (how often the polling watch reads the broker) and
+`activemq.store_groups` (see below).
+
+- **Store groups.** `activemq.store_groups` lists the nodes that share one store: groups separated by `;`, the node
+  ids of a group separated by `,`. In a group one node holds the store's lock and serves, and the others wait; a
+  node in no group is a broker of its own. Each group is one cluster member (a group of several is named by its
+  node ids joined with `+`), and two nodes of one group serving at once are refused (ADR-0046, ADR-0052).
+
+  ```java
+  // One shared-store pair (a primary and its standby):
+  Map.of("activemq.store_groups", "broker-a,broker-b");
+  // A network of two brokers, each a shared-store pair:
+  Map.of("activemq.store_groups", "broker-a1,broker-a2;broker-b1,broker-b2");
+  // A network of independent brokers: no option.
+  ```
+
+  **Migration.** Before 0.23.0 every declared node was one shared-store group. A connection that declares several
+  nodes and no `activemq.store_groups` is now a network: a shared-store pair must declare itself with
+  `activemq.store_groups=<primary>,<standby>`. Without it the standby is reported as a second member that is
+  `STANDBY`, and lists nothing.
+- **Work on a network runs where the scope says.** A call scoped to a node runs on that node's broker. A listing on
+  the whole cluster reads the live node of every broker, in one page with each row placed on its node and each
+  node's outcome in the result; a purge, delete or create on the whole cluster runs on every broker with one outcome
+  per node. A browse, a count and a message action read or change one broker, so on a network scope them to one node
+  (a message by id names its node in its shard). A send on the whole cluster goes to the broker that served last,
+  then the others.
+- **Network links.** `activemq.network-bridge` (class `ROUTE`, route class `LINK`, listing only) lists each live
+  bridge a broker's network connectors hold, with the remote broker as the route's target, the connector's name
+  (`activemq.network_connector`), `activemq.duplex` and the bridge's counters. A connector whose peer is down holds
+  no bridge, so it lists none. Match a bridge's remote broker name to a node's `BrokerName` to draw a link between
+  members.
 
 - **Management is optional.** Recent brokers ship the console bound to the loopback address, limited to the
   `admins` group, checking the `Origin` header and refusing management writes. Each of these, and a missing
@@ -326,9 +356,9 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
 - **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
   copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
   producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
-- **Failover is the driver's.** The driver dials the node that served last, then the others, and names the serving
-  node on every link event; the client's `failover:` transport is not used, and two nodes serving at once are
-  refused (ADR-0046).
+- **Failover is the driver's.** The driver dials the node of a store group that served last, then the others of the
+  group, and names the serving node on every link event; the client's `failover:` transport is not used, and two
+  nodes of one group serving at once are refused (ADR-0046, ADR-0052).
 - **Queue attributes.** Besides the standard ones, an `activemq.queue` carries `activemq.dead_letter`,
   `activemq.producer_flow_control` (whether the broker slows producers when the queue's memory fills),
   `activemq.memory_limit_bytes` and `activemq.max_browse_page_size`, read from the queue's MBean with its other

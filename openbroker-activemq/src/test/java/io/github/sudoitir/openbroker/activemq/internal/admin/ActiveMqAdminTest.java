@@ -14,6 +14,7 @@ import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.List;
 import java.util.Map;
@@ -44,9 +45,27 @@ class ActiveMqAdminTest {
             h.brokers.getFirst().queue("ActiveMQ.DLQ", Map.of("DLQ", true, "QueueSize", 2));
             ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
 
-            assertThat(admin.queueSize(Q1)).isEqualTo(42);
-            assertThat(admin.isDeadLetterQueue(Q1)).isFalse();
-            assertThat(admin.isDeadLetterQueue(DLQ)).isTrue();
+            assertThat(admin.queueSize(Q1, Scope.whole())).isEqualTo(42);
+            assertThat(admin.isDeadLetterQueue(Q1, Scope.whole())).isFalse();
+            assertThat(admin.isDeadLetterQueue(DLQ, Scope.whole())).isTrue();
+        }
+    }
+
+    @Test
+    void aNetworkNeedsTheScopeToNameOneBrokerAndThenActsOnThatBroker() {
+        try (Harness h = Harness.of(false, false)) {
+            h.brokers.get(0).queue("q1", Map.of("QueueSize", 4));
+            h.brokers.get(1).queue("q1", Map.of("QueueSize", 6));
+            ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
+
+            BrokerException whole = catchThrowableOfType(
+                    BrokerException.class, () -> admin.actOnMatching(Q1, Scope.whole(), Optional.empty(), MOVE));
+
+            assertThat(whole.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(whole.getMessage())
+                    .isEqualTo("This cluster is a network of 2 brokers; scope message actions to one node.");
+            assertThat(admin.queueSize(Q1, Scope.node(NodeId.of("node-1")))).isEqualTo(4);
+            assertThat(admin.queueSize(Q1, Scope.node(NodeId.of("node-2")))).isEqualTo(6);
         }
     }
 
@@ -56,10 +75,10 @@ class ActiveMqAdminTest {
             h.brokers.getFirst().queue("q2", Map.of("QueueSize", 7, "MaxBrowsePageSize", 400));
             ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
 
-            QueueAdmin.Depth known = admin.depth(ResourceId.of("activemq.queue", "q2"));
+            QueueAdmin.Depth known = admin.depth(ResourceId.of("activemq.queue", "q2"), Scope.whole());
             assertThat(known.size()).isEqualTo(7);
             assertThat(known.browseWindow()).hasValue(400);
-            assertThat(admin.depth(Q1).browseWindow()).isEmpty();
+            assertThat(admin.depth(Q1, Scope.whole()).browseWindow()).isEmpty();
         }
     }
 
@@ -69,7 +88,7 @@ class ActiveMqAdminTest {
             h.brokers.getFirst().strictAttributes().queue("q3", Map.of("QueueSize", 5));
             ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
 
-            QueueAdmin.Depth depth = admin.depth(ResourceId.of("activemq.queue", "q3"));
+            QueueAdmin.Depth depth = admin.depth(ResourceId.of("activemq.queue", "q3"), Scope.whole());
             assertThat(depth.size()).isEqualTo(5);
             assertThat(depth.browseWindow()).isEmpty();
         }
@@ -80,7 +99,8 @@ class ActiveMqAdminTest {
         try (Harness h = harness()) {
             BrokerException e = catchThrowableOfType(
                     BrokerException.class,
-                    () -> new ActiveMqAdmin(h.cluster).queueSize(ResourceId.of("activemq.queue", "nope")));
+                    () -> new ActiveMqAdmin(h.cluster)
+                            .queueSize(ResourceId.of("activemq.queue", "nope"), Scope.whole()));
 
             assertThat(e.status()).isEqualTo(Status.NOT_FOUND);
         }
@@ -92,7 +112,7 @@ class ActiveMqAdminTest {
             h.servers.getFirst().close();
             ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
 
-            BrokerException e = catchThrowableOfType(BrokerException.class, () -> admin.queueSize(Q1));
+            BrokerException e = catchThrowableOfType(BrokerException.class, () -> admin.queueSize(Q1, Scope.whole()));
 
             assertThat(e.status()).isEqualTo(Status.UNAVAILABLE);
             assertThat(JolokiaErrors.remedy(e)).isPresent();
@@ -106,8 +126,8 @@ class ActiveMqAdminTest {
             FakeBroker broker = h.brokers.getFirst();
             broker.operation("moveMessageTo", a -> !a.get(0).asString().equals("ID:gone"));
 
-            BulkOutcome outcome =
-                    new ActiveMqAdmin(h.cluster).actOnIds(Q1, List.of(ref("ID:a"), ref("ID:gone"), ref("ID:b")), MOVE);
+            BulkOutcome outcome = new ActiveMqAdmin(h.cluster)
+                    .actOnIds(Q1, Scope.whole(), List.of(ref("ID:a"), ref("ID:gone"), ref("ID:b")), MOVE);
 
             assertThat(outcome.done()).isEqualTo(2);
             assertThat(outcome.notDone()).extracting(MessageRef::position).containsExactly("ID:gone");
@@ -127,7 +147,8 @@ class ActiveMqAdminTest {
             List<MessageRef> refs =
                     IntStream.range(0, 120).mapToObj(i -> ref("ID:" + i)).toList();
 
-            BulkOutcome outcome = new ActiveMqAdmin(h.cluster).actOnIds(Q1, refs, new MessageAction.Delete());
+            BulkOutcome outcome =
+                    new ActiveMqAdmin(h.cluster).actOnIds(Q1, Scope.whole(), refs, new MessageAction.Delete());
 
             assertThat(outcome.done()).isEqualTo(120);
             assertThat(outcome.notDone()).isEmpty();
@@ -157,7 +178,8 @@ class ActiveMqAdminTest {
                 return broker.handle(received);
             });
 
-            BulkOutcome outcome = new ActiveMqAdmin(h.cluster).actOnIds(Q1, refs, new MessageAction.Delete());
+            BulkOutcome outcome =
+                    new ActiveMqAdmin(h.cluster).actOnIds(Q1, Scope.whole(), refs, new MessageAction.Delete());
 
             assertThat(outcome.done()).isEqualTo(50);
             assertThat(outcome.notDone()).hasSize(50);
@@ -171,10 +193,12 @@ class ActiveMqAdminTest {
             FakeBroker broker = h.brokers.getFirst();
             BrokerException byId = catchThrowableOfType(
                     BrokerException.class,
-                    () -> new ActiveMqAdmin(h.cluster).actOnIds(Q1, List.of(ref("ID:a")), new MessageAction.Retry()));
+                    () -> new ActiveMqAdmin(h.cluster)
+                            .actOnIds(Q1, Scope.whole(), List.of(ref("ID:a")), new MessageAction.Retry()));
             BrokerException all = catchThrowableOfType(
                     BrokerException.class,
-                    () -> new ActiveMqAdmin(h.cluster).actOnMatching(Q1, Optional.empty(), new MessageAction.Retry()));
+                    () -> new ActiveMqAdmin(h.cluster)
+                            .actOnMatching(Q1, Scope.whole(), Optional.empty(), new MessageAction.Retry()));
 
             assertThat(byId.status()).isEqualTo(Status.FAILED_PRECONDITION);
             assertThat(all.status()).isEqualTo(Status.FAILED_PRECONDITION);
@@ -189,8 +213,8 @@ class ActiveMqAdminTest {
             broker.queue("ActiveMQ.DLQ", Map.of("DLQ", true));
             broker.operation("retryMessages", a -> 7);
 
-            BulkOutcome outcome =
-                    new ActiveMqAdmin(h.cluster).actOnMatching(DLQ, Optional.empty(), new MessageAction.Retry());
+            BulkOutcome outcome = new ActiveMqAdmin(h.cluster)
+                    .actOnMatching(DLQ, Scope.whole(), Optional.empty(), new MessageAction.Retry());
 
             assertThat(outcome.done()).isEqualTo(7);
         }
@@ -204,7 +228,7 @@ class ActiveMqAdminTest {
             BrokerException e = catchThrowableOfType(
                     BrokerException.class,
                     () -> new ActiveMqAdmin(h.cluster)
-                            .actOnMatching(DLQ, Optional.of("a = 1"), new MessageAction.Retry()));
+                            .actOnMatching(DLQ, Scope.whole(), Optional.of("a = 1"), new MessageAction.Retry()));
 
             assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
         }
@@ -217,9 +241,10 @@ class ActiveMqAdminTest {
             broker.operation("moveMatchingMessagesTo", a -> 5);
             broker.operation("removeMatchingMessages", a -> 9);
 
-            BulkOutcome moved = new ActiveMqAdmin(h.cluster).actOnMatching(Q1, Optional.of("a = 1"), MOVE);
-            BulkOutcome removed =
-                    new ActiveMqAdmin(h.cluster).actOnMatching(Q1, Optional.empty(), new MessageAction.Delete());
+            BulkOutcome moved =
+                    new ActiveMqAdmin(h.cluster).actOnMatching(Q1, Scope.whole(), Optional.of("a = 1"), MOVE);
+            BulkOutcome removed = new ActiveMqAdmin(h.cluster)
+                    .actOnMatching(Q1, Scope.whole(), Optional.empty(), new MessageAction.Delete());
 
             assertThat(moved.done()).isEqualTo(5);
             assertThat(removed.done()).isEqualTo(9);
@@ -238,7 +263,7 @@ class ActiveMqAdminTest {
             BrokerException e = catchThrowableOfType(
                     BrokerException.class,
                     () -> new ActiveMqAdmin(h.cluster)
-                            .actOnMatching(Q1, Optional.of("foo = = bar"), new MessageAction.Delete()));
+                            .actOnMatching(Q1, Scope.whole(), Optional.of("foo = = bar"), new MessageAction.Delete()));
 
             assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
         }
@@ -250,7 +275,8 @@ class ActiveMqAdminTest {
             MessageAction evil = new MessageAction.Move(ResourceId.of("activemq.queue", "q2,q3"));
 
             BrokerException e = catchThrowableOfType(
-                    BrokerException.class, () -> new ActiveMqAdmin(h.cluster).actOnIds(Q1, List.of(ref("ID:a")), evil));
+                    BrokerException.class,
+                    () -> new ActiveMqAdmin(h.cluster).actOnIds(Q1, Scope.whole(), List.of(ref("ID:a")), evil));
 
             assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
             assertThat(h.brokers.getFirst().calls()).isEmpty();
@@ -263,7 +289,7 @@ class ActiveMqAdminTest {
             BrokerException e = catchThrowableOfType(
                     BrokerException.class,
                     () -> new ActiveMqAdmin(h.cluster)
-                            .actOnIds(Q1, List.of(ref("ID:a")), new MessageAction.DeadLetter()));
+                            .actOnIds(Q1, Scope.whole(), List.of(ref("ID:a")), new MessageAction.DeadLetter()));
 
             assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
         }

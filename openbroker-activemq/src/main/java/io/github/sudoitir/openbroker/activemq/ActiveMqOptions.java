@@ -31,19 +31,35 @@ public final class ActiveMqOptions {
 
     public static final String DEFAULT_WATCH_INTERVAL = "PT10S";
 
+    /** Which declared nodes share one message store. */
+    public static final String STORE_GROUPS = "activemq.store_groups";
+
     /** The shortest watch interval. */
     public static final Duration MIN_WATCH_INTERVAL = Duration.ofSeconds(1);
 
-    public static final ConnectionSchema SCHEMA = new ConnectionSchema(List.of(new OptionSpec(
-            WATCH_INTERVAL,
-            OptionSpec.Type.DURATION,
-            false,
-            false,
-            Optional.of(DEFAULT_WATCH_INTERVAL),
-            List.of(),
-            "How often the watch reads the broker's queues, topics and consumers, as an ISO-8601 duration of one"
-                    + " second or more.",
-            Optional.empty())));
+    public static final ConnectionSchema SCHEMA = new ConnectionSchema(List.of(
+            new OptionSpec(
+                    WATCH_INTERVAL,
+                    OptionSpec.Type.DURATION,
+                    false,
+                    false,
+                    Optional.of(DEFAULT_WATCH_INTERVAL),
+                    List.of(),
+                    "How often the watch reads the broker's queues, topics and consumers, as an ISO-8601 duration of"
+                            + " one second or more.",
+                    Optional.empty()),
+            new OptionSpec(
+                    STORE_GROUPS,
+                    OptionSpec.Type.STRING,
+                    false,
+                    false,
+                    Optional.of(""),
+                    List.of(),
+                    "Which declared nodes share one message store: groups separated by ';', the node ids of a group"
+                            + " separated by ',' (such as broker-a1,broker-a2;broker-b1,broker-b2). A node in no group"
+                            + " has its own store. At most one node of a group serves; nodes of different groups are"
+                            + " brokers of one network.",
+                    Optional.empty())));
 
     private ActiveMqOptions() {}
 

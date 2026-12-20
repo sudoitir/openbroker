@@ -27,6 +27,7 @@ import io.github.sudoitir.openbroker.messaging.SendReceipt;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageConsumer;
 import jakarta.jms.MessageProducer;
@@ -118,6 +119,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
      */
     static OpenWireReceiver open(
             Links links,
+            Scope scope,
             String id,
             ResourceId subscription,
             String selector,
@@ -125,7 +127,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             int prefetch,
             Supplier<Optional<Sender>> deadLetterTarget) {
         OpenWireReceiver receiver =
-                new OpenWireReceiver(links, id, subscription, selector, options, prefetch, deadLetterTarget);
+                new OpenWireReceiver(links, scope, id, subscription, selector, options, prefetch, deadLetterTarget);
         try {
             receiver.core.open("receiver.open");
         } catch (RuntimeException e) {
@@ -137,6 +139,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
 
     private OpenWireReceiver(
             Links links,
+            Scope scope,
             String id,
             ResourceId subscription,
             String selector,
@@ -160,6 +163,7 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         this.core = new OpenWireSession<>(
                 id,
                 links,
+                scope,
                 new OpenWireSession.Mode(transacted, ack, prefetch),
                 Optional.of(subscription),
                 options.recovery(),

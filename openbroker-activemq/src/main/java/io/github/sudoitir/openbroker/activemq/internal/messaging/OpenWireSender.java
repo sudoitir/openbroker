@@ -16,6 +16,7 @@ import io.github.sudoitir.openbroker.messaging.OutboundMessage;
 import io.github.sudoitir.openbroker.messaging.SendReceipt;
 import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.messaging.SenderOptions;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.support.messaging.SendPipeline;
 import jakarta.jms.JMSException;
 import jakarta.jms.MessageProducer;
@@ -56,8 +57,8 @@ final class OpenWireSender implements Sender, OpenWireSession.Hooks<MessageProdu
     private boolean closed;
 
     /** Opens the sender's link on the serving node. */
-    static OpenWireSender open(Links links, Targets.Resolved target, SenderOptions options) {
-        OpenWireSender sender = new OpenWireSender(links, target, options);
+    static OpenWireSender open(Links links, Scope scope, Targets.Resolved target, SenderOptions options) {
+        OpenWireSender sender = new OpenWireSender(links, scope, target, options);
         try {
             sender.core.open("sender.open");
         } catch (RuntimeException e) {
@@ -71,7 +72,7 @@ final class OpenWireSender implements Sender, OpenWireSession.Hooks<MessageProdu
         return sender;
     }
 
-    private OpenWireSender(Links links, Targets.Resolved target, SenderOptions options) {
+    private OpenWireSender(Links links, Scope scope, Targets.Resolved target, SenderOptions options) {
         this.links = links;
         this.target = target;
         this.options = options;
@@ -80,6 +81,7 @@ final class OpenWireSender implements Sender, OpenWireSession.Hooks<MessageProdu
         this.core = new OpenWireSession<>(
                 id,
                 links,
+                scope,
                 new OpenWireSession.Mode(transacted, Session.AUTO_ACKNOWLEDGE, 0),
                 Optional.of(target.resource()),
                 options.recovery(),

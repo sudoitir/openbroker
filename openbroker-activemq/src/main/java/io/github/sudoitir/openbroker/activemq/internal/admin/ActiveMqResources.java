@@ -38,8 +38,9 @@ import java.util.regex.Pattern;
 import tools.jackson.databind.JsonNode;
 
 /**
- * Lists the broker's destinations, subscriptions and clients from the live node. A standby holds no lock and
- * lists nothing, so it is reported as skipped. A list is read whole and then filtered, ordered and paged here:
+ * Lists the broker's destinations, subscriptions, clients and network bridges from the live node of every store
+ * group the scope names, that is of every broker of the network. A standby holds no lock and lists nothing, so it is
+ * reported as skipped. A list is read whole and then filtered, ordered and paged here:
  * the console offers no paged listing.
  */
 public final class ActiveMqResources implements Resources {
@@ -64,7 +65,7 @@ public final class ActiveMqResources implements Resources {
         List<ResourcePage> pages = new ArrayList<>(queries.size());
         Map<NodeId, NodeOutcome> outcomes = new LinkedHashMap<>();
         Map<NodeId, BrokerException> failures = new LinkedHashMap<>();
-        Map<List<NodeId>, Cluster.Management> live = new LinkedHashMap<>();
+        Map<List<NodeId>, List<Cluster.Live>> live = new LinkedHashMap<>();
         for (ResourceQuery query : queries) {
             Partial<ResourcePage> one = read(query, deadline, live);
             pages.add(one.value());
@@ -79,7 +80,7 @@ public final class ActiveMqResources implements Resources {
     }
 
     private Partial<ResourcePage> read(
-            ResourceQuery query, Deadline deadline, Map<List<NodeId>, Cluster.Management> live) {
+            ResourceQuery query, Deadline deadline, Map<List<NodeId>, List<Cluster.Live>> live) {
         if (!query.orderBy().isEmpty()) {
             throw Refusals.invalid("ActiveMQ Classic lists in its own order; this kind declares no ordering.");
         }
@@ -92,34 +93,31 @@ public final class ActiveMqResources implements Resources {
         Map<NodeId, NodeOutcome> outcomes = new LinkedHashMap<>();
         Map<NodeId, BrokerException> failures = new LinkedHashMap<>();
         scoped.forEach(n -> outcomes.put(n.id(), NodeOutcome.SKIPPED));
-        Cluster.Management management = live.get(key);
-        if (management == null) {
-            try {
-                management = cluster.management(deadline, scoped);
-                live.put(key, management);
-            } catch (BrokerException e) {
-                for (NodeHandle n : scoped) {
+        List<Cluster.Live> lives = live.computeIfAbsent(key, k -> cluster.live(deadline, scoped));
+        Instant now = cluster.options().clock().instant();
+        List<Resource> rows = new ArrayList<>();
+        for (Cluster.Live group : lives) {
+            Cluster.Management management = group.management();
+            if (management == null) {
+                for (NodeHandle n : group.nodes()) {
                     outcomes.put(n.id(), NodeOutcome.FAILED);
-                    failures.put(n.id(), e.at(n.id()));
+                    failures.put(n.id(), group.failure().at(n.id()));
                 }
-                return new Partial<>(new ResourcePage(List.of(), Optional.empty()), outcomes, failures);
+                continue;
+            }
+            NodeId node = management.node().id();
+            try {
+                NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
+                rows.addAll(keep(query, ListRows.parse(kind, mbeans(kind, jolokia), node, now)));
+                outcomes.put(node, NodeOutcome.APPLIED);
+            } catch (BrokerException e) {
+                BrokerException at = e.at(node);
+                outcomes.put(node, at.dispatch() == Dispatch.IN_DOUBT ? NodeOutcome.IN_DOUBT : NodeOutcome.FAILED);
+                failures.put(node, at);
             }
         }
-        NodeId node = management.node().id();
-        try {
-            Instant now = cluster.options().clock().instant();
-            NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
-            List<Resource> rows = keep(query, ListRows.parse(kind, mbeans(kind, jolokia), node, now)).stream()
-                    .sorted(Comparator.comparing(Resource::id))
-                    .toList();
-            outcomes.put(node, NodeOutcome.APPLIED);
-            return new Partial<>(page(query, rows), outcomes, failures);
-        } catch (BrokerException e) {
-            BrokerException at = e.at(node);
-            outcomes.put(node, at.dispatch() == Dispatch.IN_DOUBT ? NodeOutcome.IN_DOUBT : NodeOutcome.FAILED);
-            failures.put(node, at);
-            return new Partial<>(new ResourcePage(List.of(), Optional.empty()), outcomes, failures);
-        }
+        rows.sort(Comparator.comparing(Resource::id));
+        return new Partial<>(page(query, rows), outcomes, failures);
     }
 
     private static ResourcePage page(ResourceQuery query, List<Resource> rows) {
@@ -160,6 +158,11 @@ public final class ActiveMqResources implements Resources {
             names = jolokia.search(MBeans.consumersPattern(broker));
         } else if (kind.equals(ActiveMqKinds.PRODUCER)) {
             names = jolokia.search(MBeans.producersPattern(broker));
+        } else if (kind.equals(ActiveMqKinds.NETWORK_BRIDGE)) {
+            names = new ArrayList<>();
+            for (String pattern : MBeans.networkBridgesPatterns(broker)) {
+                names.addAll(jolokia.search(pattern));
+            }
         } else {
             names = durableSubscribers(jolokia);
         }
@@ -240,6 +243,7 @@ public final class ActiveMqResources implements Resources {
 
     private static KindId kindOf(ResourceClass resourceClass) {
         return switch (resourceClass) {
+            case ROUTE -> ActiveMqKinds.NETWORK_BRIDGE;
             case SUBSCRIPTION -> ActiveMqKinds.QUEUE;
             case DESTINATION -> ActiveMqKinds.TOPIC;
             case CONNECTION -> ActiveMqKinds.CONNECTION;
@@ -248,7 +252,6 @@ public final class ActiveMqResources implements Resources {
             case NAMESPACE,
                     PARTITION,
                     CONSUMER_GROUP,
-                    ROUTE,
                     POLICY,
                     ACCESS_RULE,
                     PRINCIPAL,

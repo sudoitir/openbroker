@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
+import io.github.sudoitir.openbroker.activemq.internal.StoreGroups;
 import io.github.sudoitir.openbroker.activemq.internal.admin.ActiveMqConnection;
 import io.github.sudoitir.openbroker.activemq.internal.messaging.ActiveMqMessaging;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
@@ -21,8 +22,9 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * The Apache ActiveMQ Classic driver, for ActiveMQ Classic 5.18 and later. The declared nodes are one shared-store
- * group: one serves and the others wait for its lock. Each node has a {@code DATA} endpoint with protocol {@code
+ * The Apache ActiveMQ Classic driver, for ActiveMQ Classic 5.18 and later. The declared nodes are the brokers of a
+ * network, each with its own store, unless {@link ActiveMqOptions#STORE_GROUPS} says which of them share one store: of
+ * the nodes of a store group one serves and the others wait for its lock. Each node has a {@code DATA} endpoint with protocol {@code
  * openwire} ({@code tcp://host:61616} or {@code ssl://host:61617}), and may have a {@code MANAGEMENT} endpoint with
  * protocol {@code jolokia} (the console's Jolokia agent, such as {@code http://host:8161/api/jolokia}). Without
  * management, messages still move.
@@ -74,14 +76,15 @@ public final class ActiveMqDriver implements BrokerDriver {
     /**
      * Checks the nodes and options of {@code cluster}: at least one node, no cluster-wide endpoint, every node with an
      * {@code openwire} endpoint at {@code tcp://host:port} or {@code ssl://host:port}, every management endpoint a
-     * {@code jolokia} endpoint over {@code http} or {@code https}, and valid options.
+     * {@code jolokia} endpoint over {@code http} or {@code https}, valid options, and store groups that name declared
+     * nodes, each in one group only.
      *
      * @throws BrokerException {@code INVALID_ARGUMENT}, request not sent
      */
     static void requireShape(ClusterSpec cluster) {
         if (!cluster.clusterEndpoints().isEmpty()) {
-            throw Refusals.invalid("Declare each node of the shared-store group with its own endpoints;"
-                    + " ActiveMQ Classic has no cluster-wide endpoint.");
+            throw Refusals.invalid(
+                    "Declare each node with its own endpoints;" + " ActiveMQ Classic has no cluster-wide endpoint.");
         }
         if (cluster.nodes().isEmpty()) {
             throw Refusals.invalid("Declare at least one node, with an openwire endpoint.");
@@ -96,6 +99,7 @@ public final class ActiveMqDriver implements BrokerDriver {
             }
         }
         ActiveMqOptions.watchInterval(cluster);
+        StoreGroups.of(cluster);
     }
 
     private static void requireEndpoint(NodeSpec node, Endpoint endpoint) {

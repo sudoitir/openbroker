@@ -10,6 +10,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.activemq.JolokiaRequest;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
 import io.github.sudoitir.openbroker.activemq.internal.Names;
+import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
@@ -20,6 +21,7 @@ import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -53,23 +55,23 @@ final class ActiveMqAdmin implements QueueAdmin {
     }
 
     @Override
-    public long queueSize(ResourceId queue) {
-        return ListRows.num(attributes(queue, "QueueSize"), "QueueSize");
+    public long queueSize(ResourceId queue, Scope scope) {
+        return ListRows.num(attributes(queue, scope, "QueueSize"), "QueueSize");
     }
 
     @Override
-    public Depth depth(ResourceId queue) {
-        return new Depth(queueSize(queue), browseWindow(queue));
+    public Depth depth(ResourceId queue, Scope scope) {
+        return new Depth(queueSize(queue, scope), browseWindow(queue, scope));
     }
 
     /**
      * The broker's browse page size for the queue. It is read on its own: a broker that lacks the attribute (ActiveMQ
      * 5.18) refuses a read that names it, and that must cost only this fact, never the size.
      */
-    private OptionalLong browseWindow(ResourceId queue) {
+    private OptionalLong browseWindow(ResourceId queue, Scope scope) {
         JsonNode window;
         try {
-            window = attributes(queue, "MaxBrowsePageSize").get("MaxBrowsePageSize");
+            window = attributes(queue, scope, "MaxBrowsePageSize").get("MaxBrowsePageSize");
         } catch (BrokerException e) {
             return OptionalLong.empty();
         }
@@ -79,15 +81,15 @@ final class ActiveMqAdmin implements QueueAdmin {
     }
 
     @Override
-    public boolean isDeadLetterQueue(ResourceId queue) {
-        return ListRows.flag(attributes(queue, "DLQ"), "DLQ");
+    public boolean isDeadLetterQueue(ResourceId queue, Scope scope) {
+        return ListRows.flag(attributes(queue, scope, "DLQ"), "DLQ");
     }
 
     @Override
-    public BulkOutcome actOnIds(ResourceId queue, List<MessageRef> refs, MessageAction action) {
+    public BulkOutcome actOnIds(ResourceId queue, Scope scope, List<MessageRef> refs, MessageAction action) {
         String operation = byId(action);
         String target = target(action);
-        Session s = session(queue);
+        Session s = session(queue, scope);
         requireRetryable(s, queue, action);
         long done = 0;
         List<MessageRef> notDone = new ArrayList<>();
@@ -129,9 +131,9 @@ final class ActiveMqAdmin implements QueueAdmin {
     }
 
     @Override
-    public BulkOutcome actOnMatching(ResourceId queue, Optional<String> selector, MessageAction action) {
+    public BulkOutcome actOnMatching(ResourceId queue, Scope scope, Optional<String> selector, MessageAction action) {
         String target = target(action);
-        Session s = session(queue);
+        Session s = session(queue, scope);
         requireRetryable(s, queue, action);
         String operation;
         List<Object> arguments = new ArrayList<>();
@@ -203,8 +205,8 @@ final class ActiveMqAdmin implements QueueAdmin {
         return ListRows.flag(read.value(), "DLQ");
     }
 
-    private JsonNode attributes(ResourceId queue, String... attributes) {
-        Session s = session(queue);
+    private JsonNode attributes(ResourceId queue, Scope scope, String... attributes) {
+        Session s = session(queue, scope);
         JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, attributes));
         if (!read.ok()) {
             throw JolokiaErrors.refusal(s.jolokia.node(), read, "read " + String.join(", ", attributes));
@@ -215,12 +217,18 @@ final class ActiveMqAdmin implements QueueAdmin {
     /** The live node's agent and the queue's MBean. */
     private record Session(NodeJolokia jolokia, String mbean) {}
 
-    private Session session(ResourceId queue) {
+    /** The live node of the one broker {@code scope} names; a network of brokers needs the scope to name one. */
+    private Session session(ResourceId queue, Scope scope) {
         if (queue.path().segments().size() != 1) {
             throw Refusals.invalid("A queue is named by one segment: " + queue + ".");
         }
+        List<NodeHandle> nodes = cluster.context().nodes(scope);
+        if (cluster.context().groups(nodes).size() > 1) {
+            throw Refusals.invalid("This cluster is a network of "
+                    + cluster.context().groups().size() + " brokers; scope message actions to one node.");
+        }
         Deadline deadline = Deadlines.current(cluster.options());
-        Cluster.Management management = cluster.management(deadline);
+        Cluster.Management management = cluster.management(deadline, nodes);
         NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
         String mbean = Destinations.queue(jolokia, Names.requireSimple("queue", queue.name()))
                 .orElseThrow(() -> Destinations.gone(jolokia.node(), "queue", queue.name()));

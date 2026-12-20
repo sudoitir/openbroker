@@ -135,7 +135,7 @@ class ActiveMqBrowseIT {
     private record Sizes(boolean available) implements QueueAdmin {
 
         @Override
-        public long queueSize(ResourceId queue) {
+        public long queueSize(ResourceId queue, Scope scope) {
             if (!available) {
                 throw new BrokerException(
                         Status.UNAVAILABLE,
@@ -148,17 +148,18 @@ class ActiveMqBrowseIT {
         }
 
         @Override
-        public boolean isDeadLetterQueue(ResourceId queue) {
+        public boolean isDeadLetterQueue(ResourceId queue, Scope scope) {
             return false;
         }
 
         @Override
-        public BulkOutcome actOnIds(ResourceId queue, List<MessageRef> refs, MessageAction action) {
+        public BulkOutcome actOnIds(ResourceId queue, Scope scope, List<MessageRef> refs, MessageAction action) {
             throw new UnsupportedOperationException();
         }
 
         @Override
-        public BulkOutcome actOnMatching(ResourceId queue, Optional<String> selector, MessageAction action) {
+        public BulkOutcome actOnMatching(
+                ResourceId queue, Scope scope, Optional<String> selector, MessageAction action) {
             throw new UnsupportedOperationException();
         }
 

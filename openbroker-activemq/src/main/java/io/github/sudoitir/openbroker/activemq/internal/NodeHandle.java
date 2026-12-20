@@ -10,7 +10,7 @@ import java.util.Objects;
 import java.util.Optional;
 
 /**
- * One declared node of the shared-store group, as the caller gave it: its Jolokia agent, when declared, and its
+ * One declared node, as the caller gave it: its Jolokia agent, when declared, and its
  * OpenWire address ({@code tcp://host:port} or {@code ssl://host:port}), which every node has.
  */
 public record NodeHandle(NodeId id, Optional<URI> jolokia, String openwire) {

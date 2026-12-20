@@ -23,23 +23,35 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * What every facet of one connection shares: the declared nodes, which are one shared-store group, the node that
- * served last, the credentials and the caller's options. Thread-safe; {@link #reconfigure} replaces the nodes and
+ * What every facet of one connection shares: the declared nodes and the store groups they form (each group is one
+ * broker of the network), the node of each group that served last, the credentials and the caller's options. Thread-safe; {@link #reconfigure} replaces the nodes and
  * options at once.
  */
 public final class ClusterContext {
 
     private final CredentialSource credentials;
     private final DriverContext context;
-    private final ServingNode serving = new ServingNode();
+    private final ServingNode serving;
     private final AtomicReference<State> state;
 
-    private record State(ClusterSpec spec, Map<NodeId, NodeHandle> nodes, Duration watchInterval) {}
+    /** The nodes that share one message store; at most one of them serves. */
+    public record Group(String id, List<NodeHandle> nodes) {}
+
+    private record State(
+            ClusterSpec spec,
+            Map<NodeId, NodeHandle> nodes,
+            List<Group> groups,
+            Map<NodeId, Group> byNode,
+            Duration watchInterval) {}
 
     public ClusterContext(ClusterSpec spec, CredentialSource credentials, DriverContext context) {
         this.credentials = credentials;
         this.context = context;
         this.state = new AtomicReference<>(index(spec));
+        this.serving = new ServingNode(id -> {
+            Group group = state.get().byNode().get(id);
+            return group == null ? id.value() : group.id();
+        });
     }
 
     public void reconfigure(ClusterSpec spec) {
@@ -62,7 +74,7 @@ public final class ClusterContext {
         return context.options();
     }
 
-    /** The node that served last, shared by both planes. */
+    /** The node of each group that served last, shared by both planes. */
     public ServingNode serving() {
         return serving;
     }
@@ -75,6 +87,51 @@ public final class ClusterContext {
     /** Every declared node, in the order the caller gave them. */
     public List<NodeHandle> nodes() {
         return List.copyOf(state.get().nodes().values());
+    }
+
+    /** The store groups, in the order of their first node. */
+    public List<Group> groups() {
+        return state.get().groups();
+    }
+
+    /**
+     * The group of node {@code id}.
+     *
+     * @throws BrokerException {@code NOT_FOUND}, request not sent, when this connection has no such node
+     */
+    public Group groupOf(NodeId id) {
+        node(id);
+        return state.get().byNode().get(id);
+    }
+
+    /** The groups {@code among} belong to, in the order of their first node. */
+    public List<Group> groups(List<NodeHandle> among) {
+        State current = state.get();
+        List<Group> out = new ArrayList<>();
+        for (Group group : current.groups()) {
+            if (among.stream().anyMatch(n -> group.nodes().contains(n))) {
+                out.add(group);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * The nodes to dial for work scoped to {@code scope}, a group at a time: the nodes of each group the scope
+     * names, the group that served last first and the others in declared order, each with its last-served node first.
+     */
+    public List<NodeHandle> dialOrder(Scope scope) {
+        List<NodeHandle> out = new ArrayList<>();
+        orderedGroups(scope).forEach(g -> out.addAll(serving.dialOrder(g.nodes())));
+        return out;
+    }
+
+    /** The groups {@code scope} names: the one that served last first, and the others in declared order. */
+    public List<Group> orderedGroups(Scope scope) {
+        List<Group> groups = new ArrayList<>(groups(nodes(scope)));
+        String lastGroup = serving.lastGroup().orElse(null);
+        groups.sort((a, b) -> Boolean.compare(!a.id().equals(lastGroup), !b.id().equals(lastGroup)));
+        return groups;
     }
 
     /** The nodes a scope names, in the order the caller gave them. */
@@ -117,6 +174,19 @@ public final class ClusterContext {
         for (NodeSpec node : spec.nodes()) {
             nodes.put(node.id(), NodeHandle.of(node));
         }
-        return new State(spec, Collections.unmodifiableMap(nodes), ActiveMqOptions.watchInterval(spec));
+        List<Group> groups = new ArrayList<>();
+        Map<NodeId, Group> byNode = new LinkedHashMap<>();
+        for (List<NodeId> ids : StoreGroups.of(spec)) {
+            Group group =
+                    new Group(StoreGroups.id(ids), ids.stream().map(nodes::get).toList());
+            groups.add(group);
+            ids.forEach(id -> byNode.put(id, group));
+        }
+        return new State(
+                spec,
+                Collections.unmodifiableMap(nodes),
+                List.copyOf(groups),
+                Collections.unmodifiableMap(byNode),
+                ActiveMqOptions.watchInterval(spec));
     }
 }
