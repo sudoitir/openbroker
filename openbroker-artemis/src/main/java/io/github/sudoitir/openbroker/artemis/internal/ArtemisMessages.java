@@ -46,6 +46,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -633,7 +634,7 @@ public final class ArtemisMessages implements Messages {
         return outcomes.map(ArtemisMessages::combine);
     }
 
-    /** The ids of the refs that are on this node. */
+    /** The ids of the refs that are on this node, ascending: a selection is a set, so its own order says nothing. */
     private static List<Long> ids(Selection.ById byId, NodeHandle node) {
         List<Long> ids = new ArrayList<>();
         for (MessageRef ref : byId.refs()) {
@@ -645,6 +646,7 @@ public final class ArtemisMessages implements Messages {
                 }
             }
         }
+        Collections.sort(ids);
         return ids;
     }
 
