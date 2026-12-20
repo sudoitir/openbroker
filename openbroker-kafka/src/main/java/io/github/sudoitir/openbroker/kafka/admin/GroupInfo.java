@@ -46,6 +46,8 @@ record GroupInfo(
     /** The assignor a Kafka Streams application's classic group names. */
     private static final String STREAMS_ASSIGNOR = "stream";
 
+    private static final String CONSUMER_PROTOCOL = "consumer";
+
     /** A running member of a group, as an operator names it. */
     record Member(String id, String clientId, String host, Set<String> topics) {
 
@@ -117,6 +119,16 @@ record GroupInfo(
         return reads != null ? reads.describe(context, listings) : ask(context, listings);
     }
 
+    /**
+     * Whether a classic-protocol group is a consumer group. The cluster files every group of the classic protocol
+     * under one type, and a worker of another system (Kafka Connect, for one) is among them with its own protocol
+     * type; describing it as a consumer group fails the whole request, so it is left undescribed.
+     */
+    private static boolean consumerProtocol(GroupListing listing) {
+        String protocol = listing.protocol();
+        return protocol.isEmpty() || CONSUMER_PROTOCOL.equals(protocol);
+    }
+
     /** Asks the cluster to describe the groups, in one round for each type. */
     static Map<String, GroupInfo> ask(Context context, Collection<GroupListing> listings) {
         List<String> consumers = new ArrayList<>();
@@ -129,7 +141,11 @@ record GroupInfo(
                 case "Share" -> shares.add(listing.groupId());
                 case "Streams" -> streams.add(listing.groupId());
                 case "Unknown" -> {}
-                default -> consumers.add(listing.groupId());
+                default -> {
+                    if (consumerProtocol(listing)) {
+                        consumers.add(listing.groupId());
+                    }
+                }
             }
         }
         Map<String, GroupInfo> out = new HashMap<>();

@@ -796,3 +796,12 @@ KRaft clusters", and no remedy. On a KRaft or unknown-mode cluster their assessm
 
 - **WHEN** the driver assesses a KRaft cluster that finalizes `streams.version` at 0 but supports 1
 - **THEN** streams groups are unavailable with cause `CONFIGURATION` and the `kafka-features.sh` remedy, as before
+
+### Requirement: A group list never fails on a group of another type
+The driver SHALL describe a group as a consumer group only when its protocol type is empty or `consumer`, and as a
+share or streams group by those groups' own requests. A group of any other protocol type (a Kafka Connect worker's, for
+one) SHALL be listed without member details and SHALL NOT fail the listing.
+
+#### Scenario: A cluster with a Kafka Connect worker
+- **WHEN** the cluster lists a consumer group, a group with protocol type `connect` and a share group
+- **THEN** the consumer and share groups are described and the `connect` group is listed without members
