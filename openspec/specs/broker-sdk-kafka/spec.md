@@ -805,3 +805,10 @@ one) SHALL be listed without member details and SHALL NOT fail the listing.
 #### Scenario: A cluster with a Kafka Connect worker
 - **WHEN** the cluster lists a consumer group, a group with protocol type `connect` and a share group
 - **THEN** the consumer and share groups are described and the `connect` group is listed without members
+
+#### Scenario: Reading and changing a group of another protocol type
+- **WHEN** a client gets, deletes, resets the offsets of or removes a member from a listed group whose protocol type is
+  `connect`
+- **THEN** a get returns the group with its type, state and `kafka.protocol_type` and a read-only reason, never "gone"
+- **AND** an offset reset or member removal is refused with `FAILED_PRECONDITION` naming the protocol type
+- **AND** a delete succeeds only when the group is empty, and is otherwise refused with `FAILED_PRECONDITION`
