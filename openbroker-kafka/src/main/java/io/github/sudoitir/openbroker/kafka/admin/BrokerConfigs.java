@@ -4,6 +4,7 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.Kind;
@@ -173,12 +174,14 @@ final class BrokerConfigs implements Handler {
             asked.put(new ConfigResource(ConfigResource.Type.BROKER, name.equals(DEFAULT) ? "" : name), name);
         }
         Map<ConfigResource, Config> all = context.await()
-                .get(context.admin()
-                        .describeConfigs(
-                                asked.keySet(),
-                                new DescribeConfigsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
+                .get(
+                        context.admin()
+                                .describeConfigs(
+                                        asked.keySet(),
+                                        new DescribeConfigsOptions()
+                                                .timeoutMs(context.await().timeoutMs()))
+                                .all(),
+                        Call.DESCRIBE_CONFIGS);
         Map<String, Config> out = new HashMap<>();
         all.forEach((resource, config) -> out.put(asked.getOrDefault(resource, resource.name()), config));
         return out;
@@ -271,12 +274,14 @@ final class BrokerConfigs implements Handler {
         Needs.require(context, KafkaAccess.BROKER_CONFIG_WRITE);
         String name = name(id);
         context.await()
-                .get(context.admin()
-                        .incrementalAlterConfigs(
-                                Map.of(resourceOf(name), plan.ops()),
-                                new AlterConfigsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
+                .get(
+                        context.admin()
+                                .incrementalAlterConfigs(
+                                        Map.of(resourceOf(name), plan.ops()),
+                                        new AlterConfigsOptions()
+                                                .timeoutMs(context.await().timeoutMs()))
+                                .all(),
+                        Call.INCREMENTAL_ALTER_CONFIGS);
         Settle.until(context, () -> shows(context, name, plan.ops()));
         return OperationResult.done();
     }

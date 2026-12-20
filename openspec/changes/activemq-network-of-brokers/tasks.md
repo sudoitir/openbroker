@@ -66,10 +66,10 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 ## 4. Kafka: refusals, partial partition reads, mode (implementer: artemis and kafka)
 
-- [ ] 4.1 `KafkaErrors`: the `Call` record, the three metadata keys, `of(Throwable, NodeId, Call)` and the message of
+- [x] 4.1 `KafkaErrors`: the `Call` record, the three metadata keys, `of(Throwable, NodeId, Call)` and the message of
   design.md; drop the "Describe or Alter" text. `Await.get(future, call)`. Check:
   `./mvnw -pl openbroker-kafka -Dtest=KafkaErrorsTest test`.
-- [ ] 4.2 Pass a `Call` at every call site of the design.md table (confirm each ACL against Kafka's authorization
+- [x] 4.2 Pass a `Call` at every call site of the design.md table (confirm each ACL against Kafka's authorization
   documentation and correct the table in design.md if one differs). Check: `-Dtest=KafkaErrorsTest` (a case per row) and
   the module compiles.
 - [ ] 4.3 `Partitions` and `ReplicaLogs`: an authorization refusal of `describeLogDirs` (every broker refused) sets

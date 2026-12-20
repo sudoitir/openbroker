@@ -6,6 +6,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.access.Remedy;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.kafka.messaging.ShareFeatures;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -231,8 +232,10 @@ public record ClusterFeatures(
      */
     private static Mode mode(Admin admin, Await await, OptionalInt level) {
         try {
-            await.get(admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions().timeoutMs(await.timeoutMs()))
-                    .quorumInfo());
+            await.get(
+                    admin.describeMetadataQuorum(new DescribeMetadataQuorumOptions().timeoutMs(await.timeoutMs()))
+                            .quorumInfo(),
+                    Call.DESCRIBE_METADATA_QUORUM);
             return Mode.KRAFT;
         } catch (BrokerException e) {
             Mode decided = modeAfter(e, level);

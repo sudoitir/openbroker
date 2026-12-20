@@ -70,6 +70,7 @@ import org.apache.kafka.common.TopicCollection;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.config.ConfigResource;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.junit.jupiter.api.Test;
 
@@ -194,6 +195,27 @@ class ReplicaMovesTest {
                 .contains("2");
         assertThat(ReplicaMoves.reassignments(context, Set.of())).isEmpty();
         verify(admin).listPartitionReassignments(anySet(), any(ListPartitionReassignmentsOptions.class));
+    }
+
+    @Test
+    void aRefusedReassignmentListingNamesTheCallAndItsPermission() {
+        Admin admin = mock(Admin.class);
+        ListPartitionReassignmentsResult result = mock(ListPartitionReassignmentsResult.class);
+        KafkaFutureImpl<Map<TopicPartition, PartitionReassignment>> refused = new KafkaFutureImpl<>();
+        refused.completeExceptionally(new ClusterAuthorizationException("Cluster authorization failed."));
+        when(result.reassignments()).thenReturn(refused);
+        when(admin.listPartitionReassignments(anySet(), any(ListPartitionReassignmentsOptions.class)))
+                .thenReturn(result);
+        Context context = new Context(cluster(), null, admin, await(), NOW, null);
+
+        assertThatThrownBy(() -> ReplicaMoves.reassignments(context, Set.of(ORDERS)))
+                .isInstanceOfSatisfying(BrokerException.class, e -> {
+                    assertThat(e.status()).isEqualTo(Status.PERMISSION_DENIED);
+                    assertThat(e.getMessage())
+                            .contains("listPartitionReassignments")
+                            .contains("Describe operation");
+                    assertThat(e.info().metadata()).containsEntry(KafkaErrors.API, "listPartitionReassignments");
+                });
     }
 
     @Test

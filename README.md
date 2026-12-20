@@ -255,6 +255,10 @@ the API versions it serves (the newest `Produce` and `Fetch` versions mark 2.1, 
   cluster-wide default. Settings are `kafka.config.<name>` attributes, never a secret; `kafka.config_read_only`
   names those only a restart changes and `kafka.config_sources` where each override comes from. `UPDATE` previews
   the change and applies a dynamic setting; a read-only or secret setting is refused before anything is sent.
+- **A refused call names its ACL.** When the cluster refuses an Admin call for authorization, the failure is
+  `PERMISSION_DENIED` and says which call it was and what Kafka checks for it (for example `describeLogDirs`,
+  the Describe operation on the cluster resource). The error metadata carries the same three facts under
+  `kafka.api`, `kafka.acl_operation` and `kafka.acl_resource`.
 - **Browsing** reads committed records without joining a group.
 - **Messaging.** Senders deduplicate within the producer session (`DeduplicationScope.SESSION`).
   Processors on a consumer or classic group settle by committing offsets, keep per-key order in lanes, and join

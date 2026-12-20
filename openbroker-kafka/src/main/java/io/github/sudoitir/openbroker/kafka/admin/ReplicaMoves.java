@@ -6,6 +6,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.PartitionId;
@@ -171,12 +172,14 @@ final class ReplicaMoves {
         }
         try {
             return context.await()
-                    .get(context.admin()
-                            .listPartitionReassignments(
-                                    partitions,
-                                    new ListPartitionReassignmentsOptions()
-                                            .timeoutMs(context.await().timeoutMs()))
-                            .reassignments());
+                    .get(
+                            context.admin()
+                                    .listPartitionReassignments(
+                                            partitions,
+                                            new ListPartitionReassignmentsOptions()
+                                                    .timeoutMs(context.await().timeoutMs()))
+                                    .reassignments(),
+                            Call.LIST_PARTITION_REASSIGNMENTS);
         } catch (BrokerException e) {
             noteUnsupported(context, KafkaAccess.REASSIGNMENT, e);
             if (e.reason().equals(ErrorReasons.UNSUPPORTED_VERSION)) {
@@ -214,13 +217,15 @@ final class ReplicaMoves {
         }
         try {
             context.await()
-                    .get(context.admin()
-                            .electLeaders(
-                                    ElectionType.PREFERRED,
-                                    Set.of(tp),
-                                    new ElectLeadersOptions()
-                                            .timeoutMs(context.await().timeoutMs()))
-                            .all());
+                    .get(
+                            context.admin()
+                                    .electLeaders(
+                                            ElectionType.PREFERRED,
+                                            Set.of(tp),
+                                            new ElectLeadersOptions()
+                                                    .timeoutMs(context.await().timeoutMs()))
+                                    .all(),
+                            Call.ELECT_LEADERS);
         } catch (BrokerException e) {
             noteUnsupported(context, KafkaAccess.PREFERRED_ELECTION, e);
             throw e;
@@ -651,14 +656,16 @@ final class ReplicaMoves {
     private static void alterReassignment(
             Context context, TopicPartition tp, Optional<NewPartitionReassignment> assignment) {
         context.await()
-                .get(context.admin()
-                        .alterPartitionReassignments(
-                                Map.of(tp, assignment),
-                                new AlterPartitionReassignmentsOptions()
-                                        .allowReplicationFactorChange(true)
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .values()
-                        .get(tp));
+                .get(
+                        context.admin()
+                                .alterPartitionReassignments(
+                                        Map.of(tp, assignment),
+                                        new AlterPartitionReassignmentsOptions()
+                                                .allowReplicationFactorChange(true)
+                                                .timeoutMs(context.await().timeoutMs()))
+                                .values()
+                                .get(tp),
+                        Call.ALTER_PARTITION_REASSIGNMENTS);
     }
 
     private static Map<ConfigResource, Config> describe(Context context, Set<ConfigResource> resources) {

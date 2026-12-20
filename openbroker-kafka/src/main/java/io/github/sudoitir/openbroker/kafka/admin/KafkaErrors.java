@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
 import java.net.UnknownHostException;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import org.apache.kafka.common.config.ConfigException;
 import org.apache.kafka.common.errors.AuthenticationException;
@@ -44,6 +45,45 @@ public final class KafkaErrors {
     /** Metadata key: the Kafka exception's class name. */
     public static final String NATIVE_CODE = "kafka.code";
 
+    /** Metadata key: the Admin call that was refused, such as {@code describeLogDirs}. */
+    public static final String API = "kafka.api";
+    /** Metadata key: the ACL operation Kafka checks for that call, such as {@code DESCRIBE}. */
+    public static final String ACL_OPERATION = "kafka.acl_operation";
+    /** Metadata key: the ACL resource type Kafka checks for that call, such as {@code CLUSTER}. */
+    public static final String ACL_RESOURCE = "kafka.acl_resource";
+
+    /** A call the driver makes, with the ACL Kafka checks for it. */
+    public record Call(String api, String aclOperation, String aclResource) {
+
+        public static final Call DESCRIBE_ACLS = new Call("describeAcls", "DESCRIBE", "CLUSTER");
+        public static final Call CREATE_ACLS = new Call("createAcls", "ALTER", "CLUSTER");
+        public static final Call DELETE_ACLS = new Call("deleteAcls", "ALTER", "CLUSTER");
+        public static final Call DESCRIBE_LOG_DIRS = new Call("describeLogDirs", "DESCRIBE", "CLUSTER");
+        public static final Call LIST_PARTITION_REASSIGNMENTS =
+                new Call("listPartitionReassignments", "DESCRIBE", "CLUSTER");
+        public static final Call ALTER_PARTITION_REASSIGNMENTS =
+                new Call("alterPartitionReassignments", "ALTER", "CLUSTER");
+        public static final Call ELECT_LEADERS = new Call("electLeaders", "ALTER", "CLUSTER");
+        public static final Call DESCRIBE_CONFIGS = new Call("describeConfigs", "DESCRIBE_CONFIGS", "CLUSTER");
+        public static final Call INCREMENTAL_ALTER_CONFIGS =
+                new Call("incrementalAlterConfigs", "ALTER_CONFIGS", "CLUSTER");
+        public static final Call DESCRIBE_CLIENT_QUOTAS =
+                new Call("describeClientQuotas", "DESCRIBE_CONFIGS", "CLUSTER");
+        public static final Call ALTER_CLIENT_QUOTAS = new Call("alterClientQuotas", "ALTER_CONFIGS", "CLUSTER");
+        public static final Call DESCRIBE_METADATA_QUORUM = new Call("describeMetadataQuorum", "DESCRIBE", "CLUSTER");
+
+        /** The operation in title case with its words split: {@code DESCRIBE_CONFIGS} reads "Describe configs". */
+        String operation() {
+            String words = aclOperation.toLowerCase(Locale.ROOT).replace('_', ' ');
+            return words.substring(0, 1).toUpperCase(Locale.ROOT) + words.substring(1);
+        }
+
+        /** The permission that answers the call, such as "Describe on the cluster resource". */
+        public String permission() {
+            return operation() + " on the " + aclResource.toLowerCase(Locale.ROOT) + " resource";
+        }
+    }
+
     private KafkaErrors() {}
 
     /** A refusal of a request that was never sent. */
@@ -58,6 +98,11 @@ public final class KafkaErrors {
 
     /** The SDK's failure for what a Kafka client threw. */
     public static BrokerException of(Throwable failure, @Nullable NodeId node) {
+        return of(failure, node, null);
+    }
+
+    /** The SDK's failure for what a Kafka client threw on a call whose ACL is known. */
+    public static BrokerException of(Throwable failure, @Nullable NodeId node, @Nullable Call call) {
         if (failure instanceof BrokerException e) {
             return e;
         }
@@ -82,6 +127,20 @@ public final class KafkaErrors {
         metadata.put(NATIVE_CODE, failure.getClass().getSimpleName());
         if (failure.getMessage() != null) {
             metadata.put(NATIVE_ERROR, failure.getMessage());
+        }
+        if (call != null && failure instanceof AuthorizationException) {
+            metadata.put(API, call.api());
+            metadata.put(ACL_OPERATION, call.aclOperation());
+            metadata.put(ACL_RESOURCE, call.aclResource());
+            return new BrokerException(
+                    mapped.status,
+                    ErrorInfo.of(mapped.reason, metadata),
+                    mapped.dispatch,
+                    node,
+                    "The account may not " + call.api() + ": Kafka needs the " + call.operation()
+                            + " operation on the " + call.aclResource().toLowerCase(Locale.ROOT)
+                            + " resource for it",
+                    failure);
         }
         return new BrokerException(
                 mapped.status,
@@ -123,8 +182,7 @@ public final class KafkaErrors {
                         Status.PERMISSION_DENIED,
                         ErrorReasons.NOT_AUTHORIZED,
                         Dispatch.REJECTED,
-                        "The account is not authorized for this cluster-level operation: it needs the Describe or"
-                                + " Alter operation on the cluster resource");
+                        "The account is not authorized for this cluster-level operation");
             case AuthorizationException e ->
                 new Mapped(
                         Status.PERMISSION_DENIED,

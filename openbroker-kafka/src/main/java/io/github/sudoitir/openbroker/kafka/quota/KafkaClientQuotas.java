@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.admin.Await;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaCluster;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.operation.AttributeChange;
 import io.github.sudoitir.openbroker.operation.Estimate;
@@ -79,12 +80,14 @@ public final class KafkaClientQuotas implements ClientQuotas {
             Map<QuotaEntity, Map<String, Double>> rows = describe(admin, await, ClientQuotaFilter.all());
             List<String> errors = new ArrayList<>();
             try {
-                await.get(admin.alterClientQuotas(
-                                List.of(alteration(entity, change)),
-                                new AlterClientQuotasOptions()
-                                        .validateOnly(true)
-                                        .timeoutMs(await.timeoutMs()))
-                        .all());
+                await.get(
+                        admin.alterClientQuotas(
+                                        List.of(alteration(entity, change)),
+                                        new AlterClientQuotasOptions()
+                                                .validateOnly(true)
+                                                .timeoutMs(await.timeoutMs()))
+                                .all(),
+                        Call.ALTER_CLIENT_QUOTAS);
             } catch (BrokerException e) {
                 if (e.status() != Status.INVALID_ARGUMENT) {
                     throw e;
@@ -109,10 +112,12 @@ public final class KafkaClientQuotas implements ClientQuotas {
                         ErrorReasons.PRECONDITION_FAILED,
                         "The client quotas changed since the preview.");
             }
-            await.get(admin.alterClientQuotas(
-                            List.of(alteration(entity, change)),
-                            new AlterClientQuotasOptions().timeoutMs(await.timeoutMs()))
-                    .all());
+            await.get(
+                    admin.alterClientQuotas(
+                                    List.of(alteration(entity, change)),
+                                    new AlterClientQuotasOptions().timeoutMs(await.timeoutMs()))
+                            .all(),
+                    Call.ALTER_CLIENT_QUOTAS);
             Map<String, Double> expected =
                     QuotaPrecedence.apply(rows, entity, change).getOrDefault(entity, Map.of());
             return new ClientQuota(entity, settled(admin, await, deadline, entity, expected));
@@ -173,7 +178,8 @@ public final class KafkaClientQuotas implements ClientQuotas {
     private static Map<QuotaEntity, Map<String, Double>> describe(Admin admin, Await await, ClientQuotaFilter filter) {
         Map<ClientQuotaEntity, Map<String, Double>> described = await.get(
                 admin.describeClientQuotas(filter, new DescribeClientQuotasOptions().timeoutMs(await.timeoutMs()))
-                        .entities());
+                        .entities(),
+                Call.DESCRIBE_CLIENT_QUOTAS);
         Map<QuotaEntity, Map<String, Double>> out = new HashMap<>();
         described.forEach((entity, limits) -> out.put(fromKafka(entity), new HashMap<>(limits)));
         return out;

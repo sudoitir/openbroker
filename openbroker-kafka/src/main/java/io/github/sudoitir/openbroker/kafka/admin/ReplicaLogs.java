@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
 import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.model.Attributes;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -81,7 +82,7 @@ final class ReplicaLogs {
             }
             Map<String, LogDirDescription> dirs;
             try {
-                dirs = await.get(future);
+                dirs = await.get(future, Call.DESCRIBE_LOG_DIRS);
             } catch (BrokerException e) {
                 failed.add("broker " + id + ": "
                         + (e.getMessage() == null ? e.status().name() : e.getMessage()));

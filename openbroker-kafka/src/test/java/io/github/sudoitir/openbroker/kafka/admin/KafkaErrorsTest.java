@@ -6,8 +6,11 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
+import java.util.List;
+import java.util.stream.Stream;
 import org.apache.kafka.common.KafkaException;
 import org.apache.kafka.common.config.ConfigException;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.GroupAuthorizationException;
 import org.apache.kafka.common.errors.NotLeaderOrFollowerException;
 import org.apache.kafka.common.errors.SaslAuthenticationException;
@@ -103,6 +106,71 @@ class KafkaErrorsTest {
         assertThat(e.getMessage()).doesNotContain("hunter2");
         assertThat(e.getCause()).isNull();
         assertThat(e.info().metadata()).isEmpty();
+    }
+
+    @Test
+    void aRefusedCallNamesItsApiItsOperationAndItsResource() {
+        BrokerException e = KafkaErrors.of(
+                new ClusterAuthorizationException("Cluster authorization failed."),
+                null,
+                KafkaErrors.Call.DESCRIBE_LOG_DIRS);
+
+        assertThat(e.status()).isEqualTo(Status.PERMISSION_DENIED);
+        assertThat(e.reason()).isEqualTo(ErrorReasons.NOT_AUTHORIZED);
+        assertThat(e.getMessage())
+                .isEqualTo("The account may not describeLogDirs: Kafka needs the Describe operation on the cluster"
+                        + " resource for it");
+        assertThat(e.info().metadata())
+                .containsEntry(KafkaErrors.API, "describeLogDirs")
+                .containsEntry(KafkaErrors.ACL_OPERATION, "DESCRIBE")
+                .containsEntry(KafkaErrors.ACL_RESOURCE, "CLUSTER");
+    }
+
+    @Test
+    void everyCallOfTheTableNamesItsAclInWords() {
+        assertThat(callTexts())
+                .containsExactly(
+                        "describeAcls: Describe cluster",
+                        "createAcls: Alter cluster",
+                        "deleteAcls: Alter cluster",
+                        "describeLogDirs: Describe cluster",
+                        "listPartitionReassignments: Describe cluster",
+                        "alterPartitionReassignments: Alter cluster",
+                        "electLeaders: Alter cluster",
+                        "describeConfigs: Describe configs cluster",
+                        "incrementalAlterConfigs: Alter configs cluster",
+                        "describeClientQuotas: Describe configs cluster",
+                        "alterClientQuotas: Alter configs cluster",
+                        "describeMetadataQuorum: Describe cluster");
+        assertThat(KafkaErrors.Call.DESCRIBE_CONFIGS.permission())
+                .isEqualTo("Describe configs on the cluster resource");
+    }
+
+    @Test
+    void anUnknownCallGuessesNoOperation() {
+        BrokerException e = KafkaErrors.of(new ClusterAuthorizationException("no"), null);
+
+        assertThat(e.getMessage()).startsWith("The account is not authorized for this cluster-level operation");
+        assertThat(e.getMessage()).doesNotContain("Describe or Alter");
+        assertThat(e.info().metadata()).doesNotContainKeys(KafkaErrors.API, KafkaErrors.ACL_OPERATION);
+    }
+
+    private static List<String> callTexts() {
+        return Stream.of(
+                        KafkaErrors.Call.DESCRIBE_ACLS,
+                        KafkaErrors.Call.CREATE_ACLS,
+                        KafkaErrors.Call.DELETE_ACLS,
+                        KafkaErrors.Call.DESCRIBE_LOG_DIRS,
+                        KafkaErrors.Call.LIST_PARTITION_REASSIGNMENTS,
+                        KafkaErrors.Call.ALTER_PARTITION_REASSIGNMENTS,
+                        KafkaErrors.Call.ELECT_LEADERS,
+                        KafkaErrors.Call.DESCRIBE_CONFIGS,
+                        KafkaErrors.Call.INCREMENTAL_ALTER_CONFIGS,
+                        KafkaErrors.Call.DESCRIBE_CLIENT_QUOTAS,
+                        KafkaErrors.Call.ALTER_CLIENT_QUOTAS,
+                        KafkaErrors.Call.DESCRIBE_METADATA_QUORUM)
+                .map(c -> c.api() + ": " + c.permission().replace(" on the", "").replace(" resource", ""))
+                .toList();
     }
 
     @Test
