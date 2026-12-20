@@ -72,7 +72,7 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 - [x] 4.2 Pass a `Call` at every call site of the design.md table (confirm each ACL against Kafka's authorization
   documentation and correct the table in design.md if one differs). Check: `-Dtest=KafkaErrorsTest` (a case per row) and
   the module compiles.
-- [ ] 4.3 `Partitions` and `ReplicaLogs`: an authorization refusal of `describeLogDirs` (every broker refused) sets
+- [x] 4.3 `Partitions` and `ReplicaLogs`: an authorization refusal of `describeLogDirs` (every broker refused) sets
   `kafka.log_dirs_unavailable` and the new `kafka.log_dirs_permission`; `ReplicaMoves.reassignments` refused leaves
   `kafka.reassignment` out and sets `kafka.reassignment_unavailable` and `kafka.reassignment_permission` (constants in
   `KafkaKinds`). Check: `-Dtest=ReplicaLogsTest` and `-Dtest=ReplicaMovesTest`.

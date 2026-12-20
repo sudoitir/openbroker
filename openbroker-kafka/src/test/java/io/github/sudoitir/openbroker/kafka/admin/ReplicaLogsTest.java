@@ -15,6 +15,7 @@ import org.apache.kafka.clients.admin.ReplicaInfo;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.Node;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.ClusterAuthorizationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.internals.KafkaFutureImpl;
 import org.junit.jupiter.api.Test;
@@ -75,6 +76,32 @@ class ReplicaLogsTest {
         assertThat(ReplicaLogs.leaderSize(read, new Node(1, "one", 9092), ORDERS))
                 .as("the leader's bytes stay when another broker fails")
                 .hasValue(10L);
+    }
+
+    @Test
+    void everyBrokerRefusedForAuthorizationNamesThePermissionThatWouldAnswer() {
+        Map<Integer, KafkaFuture<Map<String, LogDirDescription>>> descriptions = Map.of(1, refused(), 2, refused());
+
+        ReplicaLogs.Read read = ReplicaLogs.read(await(), descriptions);
+
+        assertThat(read.brokers()).isEmpty();
+        assertThat(read.permission()).isEqualTo("Describe on the cluster resource");
+        assertThat(read.unavailable()).contains("broker 1").contains("describeLogDirs");
+    }
+
+    @Test
+    void oneBrokerRefusedAmongThoseThatAnsweredIsNoPermissionGap() {
+        ReplicaLogs.Read read =
+                ReplicaLogs.read(await(), Map.of(1, KafkaFuture.completedFuture(dir(10, 1)), 2, refused()));
+
+        assertThat(read.permission()).isEmpty();
+        assertThat(read.unavailable()).contains("broker 2");
+    }
+
+    private static KafkaFuture<Map<String, LogDirDescription>> refused() {
+        KafkaFutureImpl<Map<String, LogDirDescription>> failed = new KafkaFutureImpl<>();
+        failed.completeExceptionally(new ClusterAuthorizationException("Cluster authorization failed."));
+        return failed;
     }
 
     private static Map<String, LogDirDescription> dir(long size, long lag) {

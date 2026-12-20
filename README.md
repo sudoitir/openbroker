@@ -259,6 +259,12 @@ the API versions it serves (the newest `Produce` and `Fetch` versions mark 2.1, 
   `PERMISSION_DENIED` and says which call it was and what Kafka checks for it (for example `describeLogDirs`,
   the Describe operation on the cluster resource). The error metadata carries the same three facts under
   `kafka.api`, `kafka.acl_operation` and `kafka.acl_resource`.
+- **Unanswered partition attributes.** When Kafka refuses `describeLogDirs` for authorization on every broker, a
+  partition listing still returns every partition, without sizes or replica attributes, and each partition carries
+  `kafka.log_dirs_unavailable` (the refusal) and `kafka.log_dirs_permission` ("Describe on the cluster resource").
+  When Kafka refuses `listPartitionReassignments`, no partition carries `kafka.reassignment`; each carries
+  `kafka.reassignment_unavailable` and `kafka.reassignment_permission`. Any other failure of these calls fails the
+  listing.
 - **Browsing** reads committed records without joining a group.
 - **Messaging.** Senders deduplicate within the producer session (`DeduplicationScope.SESSION`).
   Processors on a consumer or classic group settle by committing offsets, keep per-key order in lanes, and join

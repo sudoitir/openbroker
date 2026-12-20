@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
 import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.model.Attributes;
 import java.util.ArrayList;
@@ -46,12 +47,17 @@ final class ReplicaLogs {
 
     /**
      * What the brokers answered. {@code unavailable} names each broker that did not, with the error; it is empty when
-     * every broker answered. A future replica is kept apart from the current log.
+     * every broker answered. {@code permission} names the permission that would answer, and is set only when every
+     * broker refused for authorization; it is empty otherwise. A future replica is kept apart from the current log.
      */
-    record Read(Map<Integer, Broker> brokers, String unavailable) {
+    record Read(Map<Integer, Broker> brokers, String unavailable, String permission) {
 
         Read {
             brokers = Map.copyOf(brokers);
+        }
+
+        Read(Map<Integer, Broker> brokers, String unavailable) {
+            this(brokers, unavailable, "");
         }
 
         @Nullable ReplicaInfo current(int broker, TopicPartition partition) {
@@ -74,6 +80,7 @@ final class ReplicaLogs {
         ids.sort(Integer::compareTo);
         Map<Integer, Broker> brokers = new HashMap<>();
         List<String> failed = new ArrayList<>();
+        int refused = 0;
         for (int id : ids) {
             KafkaFuture<Map<String, LogDirDescription>> future = descriptions.get(id);
             if (future == null) {
@@ -86,6 +93,9 @@ final class ReplicaLogs {
             } catch (BrokerException e) {
                 failed.add("broker " + id + ": "
                         + (e.getMessage() == null ? e.status().name() : e.getMessage()));
+                if (e.status() == Status.PERMISSION_DENIED) {
+                    refused++;
+                }
                 continue;
             }
             Map<TopicPartition, ReplicaInfo> current = new HashMap<>();
@@ -108,7 +118,9 @@ final class ReplicaLogs {
             }
             brokers.put(id, new Broker(current, futureLogs));
         }
-        return new Read(brokers, String.join("; ", failed));
+        // Every broker refused for authorization: the account lacks the permission, which is not an outage.
+        String permission = !ids.isEmpty() && refused == ids.size() ? Call.DESCRIBE_LOG_DIRS.permission() : "";
+        return new Read(brokers, String.join("; ", failed), permission);
     }
 
     /** The leader replica's bytes on that broker, ignoring a future log and a broker that did not answer. */

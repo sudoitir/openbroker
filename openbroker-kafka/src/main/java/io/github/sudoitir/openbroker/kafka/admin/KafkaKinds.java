@@ -103,6 +103,8 @@ public final class KafkaKinds {
     public static final String FUTURE_REPLICA = "kafka.future_replica";
     /** Brokers that did not answer {@code describeLogDirs}, each with the error. Empty when all answered. */
     public static final String LOG_DIRS_UNAVAILABLE = "kafka.log_dirs_unavailable";
+    /** The permission that would answer {@code describeLogDirs}, set when every broker refused it for authorization. */
+    public static final String LOG_DIRS_PERMISSION = "kafka.log_dirs_permission";
     /** The first offset the leader serves from its own disk. Present when the cluster can say. */
     public static final String LOCAL_LOG_START_OFFSET = "kafka.local_log_start_offset";
     /** The highest offset stored in remote storage. Absent when the topic is not tiered. */
@@ -111,6 +113,10 @@ public final class KafkaKinds {
     public static final String TIERED_OFFSET_REASON = "kafka.tiered_offset_reason";
     /** The in-progress reassignment, when one is listed. Its text is the etag's reassignment id. */
     public static final String REASSIGNMENT = "kafka.reassignment";
+    /** Why {@link #REASSIGNMENT} is absent: the account may not list reassignments. The refusal's message. */
+    public static final String REASSIGNMENT_UNAVAILABLE = "kafka.reassignment_unavailable";
+    /** The permission that would answer {@code listPartitionReassignments}. */
+    public static final String REASSIGNMENT_PERMISSION = "kafka.reassignment_permission";
     /** Throttle overrides that were already set, keyed by {@code broker.<id>.<config>} or {@code topic.<config>}. */
     public static final String THROTTLE_PREVIOUS = "kafka.throttle_previous";
     /** Throttle keys this call created. A key that already had an override is not here. */
@@ -222,10 +228,13 @@ public final class KafkaKinds {
                         AttributeSpec.status(OFFSET_LAG),
                         AttributeSpec.status(FUTURE_REPLICA),
                         AttributeSpec.status(LOG_DIRS_UNAVAILABLE),
+                        AttributeSpec.status(LOG_DIRS_PERMISSION),
                         AttributeSpec.status(LOCAL_LOG_START_OFFSET),
                         AttributeSpec.status(TIERED_OFFSET),
                         AttributeSpec.status(TIERED_OFFSET_REASON),
                         AttributeSpec.status(REASSIGNMENT),
+                        AttributeSpec.status(REASSIGNMENT_UNAVAILABLE),
+                        AttributeSpec.status(REASSIGNMENT_PERMISSION),
                         AttributeSpec.status(THROTTLE_PREVIOUS),
                         AttributeSpec.status(THROTTLE_ADDED),
                         AttributeSpec.status(REPLICATION_THROTTLE))));
