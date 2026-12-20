@@ -12,11 +12,9 @@ import io.github.sudoitir.openbroker.Plane;
 import jakarta.jms.Connection;
 import jakarta.jms.JMSException;
 import java.io.IOException;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -61,8 +59,7 @@ final class ChaosBroker {
         int openwirePort = freePort();
         int consolePort = freePort();
         int tlsPort = freePort();
-        String xml = read("activemq/activemq.xml")
-                .replace("@JETTY_IMPORT@", TestBroker.isFive(TestBroker.image()) ? "jetty.xml" : "jetty-spring.xml")
+        String xml = TestBroker.configuration(TestBroker.image(), "localhost", "")
                 .replace(
                         "${activemq.data}/kahadb", volume.isPresent() ? SHARED + "/kahadb" : "${activemq.data}/kahadb");
         GenericContainer<?> container = TestBroker.container(new TestPki())
@@ -238,14 +235,6 @@ final class ChaosBroker {
             return socket.getLocalPort();
         } catch (IOException e) {
             throw new IllegalStateException("No free port", e);
-        }
-    }
-
-    private static String read(String resource) {
-        try (InputStream in = ChaosBroker.class.getClassLoader().getResourceAsStream(resource)) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
         }
     }
 

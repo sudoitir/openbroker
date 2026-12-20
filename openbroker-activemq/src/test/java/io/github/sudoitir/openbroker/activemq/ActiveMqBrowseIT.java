@@ -35,7 +35,6 @@ import io.github.sudoitir.openbroker.spi.DriverContext;
 import jakarta.jms.Connection;
 import jakarta.jms.Session;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,16 +80,12 @@ class ActiveMqBrowseIT {
 
     /** A broker whose browse window is {@code pageSize} messages, set the way the remedy tells an operator to. */
     private static GenericContainer<?> windowedContainer(TestPki pki, int pageSize) throws IOException {
-        String xml;
-        try (InputStream in = ActiveMqBrowseIT.class.getResourceAsStream("/activemq/activemq.xml")) {
-            xml = new String(in.readAllBytes(), StandardCharsets.UTF_8)
-                    .replace("@JETTY_IMPORT@", TestBroker.isFive(TestBroker.image()) ? "jetty.xml" : "jetty-spring.xml")
-                    .replace(
-                            "<persistenceAdapter>",
-                            "<destinationPolicy><policyMap><policyEntries>"
-                                    + "<policyEntry queue=\">\" maxBrowsePageSize=\"" + pageSize + "\"/>"
-                                    + "</policyEntries></policyMap></destinationPolicy>\n<persistenceAdapter>");
-        }
+        String xml = TestBroker.configuration(TestBroker.image(), "localhost", "")
+                .replace(
+                        "<persistenceAdapter>",
+                        "<destinationPolicy><policyMap><policyEntries>"
+                                + "<policyEntry queue=\">\" maxBrowsePageSize=\"" + pageSize + "\"/>"
+                                + "</policyEntries></policyMap></destinationPolicy>\n<persistenceAdapter>");
         return TestBroker.container(pki)
                 .withCopyToContainer(Transferable.of(xml, 0644), "/opt/apache-activemq/conf/activemq.xml");
     }

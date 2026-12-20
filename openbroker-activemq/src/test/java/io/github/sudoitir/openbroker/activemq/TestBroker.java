@@ -76,10 +76,7 @@ final class TestBroker {
      */
     static GenericContainer<?> container(String image, TestPki pki, String brokerName, String networkConnectors) {
         boolean five = isFive(image);
-        String activemqXml = resource("activemq/activemq.xml")
-                .replace("@JETTY_IMPORT@", five ? "jetty.xml" : "jetty-spring.xml")
-                .replace("@BROKER_NAME@", brokerName)
-                .replace("@NETWORK_CONNECTORS@", networkConnectors);
+        String activemqXml = configuration(image, brokerName, networkConnectors);
         GenericContainer<?> broker = new GenericContainer<>(image)
                 .withExposedPorts(OPENWIRE, OPENWIRE_TLS, CONSOLE)
                 .withCopyToContainer(Transferable.of(activemqXml, 0644), CONF + "activemq.xml")
@@ -102,6 +99,14 @@ final class TestBroker {
             broker.withCopyFileToContainer(readable("activemq/jetty-security.xml"), CONF + "jetty/jetty-security.xml");
         }
         return broker;
+    }
+
+    /** The broker configuration for {@code image}, with the placeholders of the template filled in. */
+    static String configuration(String image, String brokerName, String networkConnectors) {
+        return resource("activemq/activemq.xml")
+                .replace("@JETTY_IMPORT@", isFive(image) ? "jetty.xml" : "jetty-spring.xml")
+                .replace("@BROKER_NAME@", brokerName)
+                .replace("@NETWORK_CONNECTORS@", networkConnectors);
     }
 
     /** A request for the broker as {@code user}, on the plain connector, with its Jolokia endpoint. */
