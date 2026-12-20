@@ -76,7 +76,7 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
   `kafka.log_dirs_unavailable` and the new `kafka.log_dirs_permission`; `ReplicaMoves.reassignments` refused leaves
   `kafka.reassignment` out and sets `kafka.reassignment_unavailable` and `kafka.reassignment_permission` (constants in
   `KafkaKinds`). Check: `-Dtest=ReplicaLogsTest` and `-Dtest=ReplicaMovesTest`.
-- [ ] 4.4 `ClusterFeatures.assessments`: in ZooKeeper mode the six capabilities are `MODE` with the reasons of
+- [x] 4.4 `ClusterFeatures.assessments`: in ZooKeeper mode the six capabilities are `MODE` with the reasons of
   design.md and no remedy. Check: `-Dtest=ClusterFeaturesTest` (ZooKeeper: six `MODE`; KRaft unchanged).
 
 ## 5. Docs and release

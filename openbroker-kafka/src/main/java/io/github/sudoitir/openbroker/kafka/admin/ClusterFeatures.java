@@ -372,7 +372,23 @@ public record ClusterFeatures(
                                 "Eligible leader replicas (KIP-966) are not enabled on this cluster.",
                                 causeOf(eligibleLeaderReplicas),
                                 enable("eligible.leader.replicas.version", eligibleLeaderReplicas)));
+        if (mode == Mode.ZOOKEEPER) {
+            out.put(KafkaAccess.QUORUM, kraftOnly("the controller quorum"));
+            out.put(KafkaAccess.FENCED_BROKERS, kraftOnly("listing fenced brokers"));
+            out.put(KafkaAccess.ELIGIBLE_LEADERS, kraftOnly("eligible leader replicas"));
+            out.put(KafkaAccess.SHARE_GROUPS, kraftOnly("share groups"));
+            out.put(KafkaAccess.STREAMS_GROUPS, kraftOnly("streams groups"));
+            out.put(KafkaAccess.CONSUMER_PROTOCOL_GROUPS, kraftOnly("consumer-protocol groups"));
+        }
         return out;
+    }
+
+    /** A capability only KRaft clusters have, on a cluster that runs in ZooKeeper mode: no setting changes it. */
+    private static Assessment kraftOnly(String what) {
+        return Assessment.unavailable(
+                "Only on KRaft clusters: " + what + " needs KRaft mode, and this cluster runs in ZooKeeper mode.",
+                Assessment.Cause.MODE,
+                Optional.empty());
     }
 
     /** Whether the cluster lists transactions, which Kafka 3.0 added, and why it does not when it cannot. */

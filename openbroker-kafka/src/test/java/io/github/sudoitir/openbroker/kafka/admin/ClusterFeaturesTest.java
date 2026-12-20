@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.messaging.ShareFeatures;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -124,14 +125,22 @@ class ClusterFeaturesTest {
 
         assertThat(out.get(KafkaAccess.QUORUM).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
         assertThat(out.get(KafkaAccess.QUORUM).reason())
-                .contains("ZooKeeper mode")
-                .contains("KRaft controller quorum");
-        assertThat(out.get(KafkaAccess.CONSUMER_PROTOCOL_GROUPS).reason()).contains("finalizes it at 0");
-        assertThat(out.get(KafkaAccess.CONSUMER_PROTOCOL_GROUPS).remedy()).isEmpty();
-        assertThat(out.get(KafkaAccess.FENCED_BROKERS).reason()).contains("before 4.0");
-        assertThat(out.get(KafkaAccess.SHARE_GROUPS).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
-        assertThat(out.get(KafkaAccess.STREAMS_GROUPS).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
-        assertThat(out.get(KafkaAccess.ELIGIBLE_LEADERS).status()).isEqualTo(Assessment.Status.UNAVAILABLE);
+                .isEqualTo("Only on KRaft clusters: the controller quorum needs KRaft mode, and this cluster runs"
+                        + " in ZooKeeper mode.");
+        assertThat(List.of(
+                        KafkaAccess.QUORUM,
+                        KafkaAccess.FENCED_BROKERS,
+                        KafkaAccess.ELIGIBLE_LEADERS,
+                        KafkaAccess.SHARE_GROUPS,
+                        KafkaAccess.STREAMS_GROUPS,
+                        KafkaAccess.CONSUMER_PROTOCOL_GROUPS))
+                .allSatisfy(capability -> {
+                    Assessment assessment = out.get(capability);
+                    assertThat(assessment.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
+                    assertThat(assessment.cause()).hasValue(Assessment.Cause.MODE);
+                    assertThat(assessment.reason()).startsWith("Only on KRaft clusters");
+                    assertThat(assessment.remedy()).isEmpty();
+                });
     }
 
     @Test

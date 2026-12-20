@@ -227,7 +227,10 @@ its reason, and never emulated:
 Presence is read from the API versions every broker serves, never from a release label and never by a trial write:
 a feature is available only when each broker that answered serves it, so a cluster in a rolling upgrade is assessed
 at its oldest broker, and a broker that did not answer leaves the feature unknown. Each unavailable capability carries
-its cause (`VERSION`, `MODE` or `CONFIGURATION`) and the release or setting that provides it.
+its cause (`VERSION`, `MODE` or `CONFIGURATION`) and the release or setting that provides it. On a cluster in
+ZooKeeper mode the controller quorum, fenced brokers, eligible leader replicas, share groups, streams groups and
+consumer-protocol groups are unavailable with cause `MODE` ("Only on KRaft clusters") and no remedy, because no
+setting changes the mode.
 
 `verify` checks every broker on the address it advertises, in parallel and within the connect timeout, and
 names each unreached broker and why (the name does not resolve, the connection is refused or times out, TLS
