@@ -72,7 +72,9 @@ class GroupInfoDescribeTest {
                         new GroupListing("qa-connect", Optional.of(GroupType.CLASSIC), "connect", Optional.empty()),
                         new GroupListing("shared", Optional.of(GroupType.SHARE), "share", Optional.empty())));
 
-        assertThat(described).containsOnlyKeys("orders", "shared");
+        assertThat(described).containsOnlyKeys("orders", "shared", "qa-connect");
+        assertThat(described.get("qa-connect").foreign()).isTrue();
+        assertThat(described.get("qa-connect").members()).isEmpty();
         verify(admin)
                 .describeConsumerGroups(
                         org.mockito.ArgumentMatchers.argThat(

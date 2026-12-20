@@ -266,6 +266,13 @@ abstract class Subscriptions implements Handler {
         Map<String, GroupInfo> groups = groups(context, Optional.of(group));
         GroupInfo info = groups.get(group);
         if (info == null) {
+            GroupInfo other = Groups.info(context, group);
+            if (other.foreign()) {
+                throw KafkaErrors.refused(
+                        Status.FAILED_PRECONDITION,
+                        ErrorReasons.PRECONDITION_FAILED,
+                        group + " is a group of the '" + other.protocol() + "' protocol. " + other.readOnlyReason());
+            }
             throw Handler.gone(id);
         }
         List<TopicPartition> partitions = Offsets.partitions(context, topic);

@@ -34,7 +34,21 @@ record GroupInfo(
         List<Member> members,
         OptionalInt coordinator,
         String assignor,
-        Set<String> topics) {
+        Set<String> topics,
+        String protocol) {
+
+    /** A group the cluster describes, so its protocol type is not needed. */
+    GroupInfo(
+            String id,
+            GroupType type,
+            GroupState state,
+            OptionalInt epoch,
+            List<Member> members,
+            OptionalInt coordinator,
+            String assignor,
+            Set<String> topics) {
+        this(id, type, state, epoch, members, coordinator, assignor, topics, "");
+    }
 
     static final String OWNED_BY_APPLICATION =
             "Its offsets belong to the application that runs it, so this driver reads them and does not change them.";
@@ -74,14 +88,38 @@ record GroupInfo(
      * a classic group whose assignor is Kafka Streams', belong to their application.
      */
     boolean manageable() {
-        return (GroupType.CONSUMER.equals(type) || GroupType.SHARE.equals(type) || GroupType.CLASSIC.equals(type))
+        return !foreign()
+                && (GroupType.CONSUMER.equals(type) || GroupType.SHARE.equals(type) || GroupType.CLASSIC.equals(type))
                 && !STREAMS_ASSIGNOR.equals(assignor);
+    }
+
+    /** Whether the group's members use the protocol of another system (Kafka Connect, for one), not a consumer's. */
+    boolean foreign() {
+        return !protocol.isEmpty();
+    }
+
+    /** What the cluster lists of a group of another protocol type, which it cannot be asked to describe. */
+    static GroupInfo foreign(GroupListing listing) {
+        return new GroupInfo(
+                listing.groupId(),
+                typeOf(listing),
+                listing.groupState().orElse(GroupState.UNKNOWN),
+                OptionalInt.empty(),
+                List.of(),
+                OptionalInt.empty(),
+                "",
+                Set.of(),
+                listing.protocol());
     }
 
     /** Why the driver does not change this group's offsets; empty when it does. */
     String readOnlyReason() {
         if (manageable()) {
             return "";
+        }
+        if (foreign()) {
+            return "This group's members use the '" + protocol
+                    + "' protocol, so its consumers and offsets are not read as a consumer group's.";
         }
         return GroupType.STREAMS.equals(type) ? OWNED_BY_APPLICATION : OWNED_BY_STREAMS_APPLICATION;
     }
@@ -122,7 +160,7 @@ record GroupInfo(
     /**
      * Whether a classic-protocol group is a consumer group. The cluster files every group of the classic protocol
      * under one type, and a worker of another system (Kafka Connect, for one) is among them with its own protocol
-     * type; describing it as a consumer group fails the whole request, so it is left undescribed.
+     * type; describing it as a consumer group fails the whole request, so it is listed as it is, undescribed.
      */
     private static boolean consumerProtocol(GroupListing listing) {
         String protocol = listing.protocol();
@@ -131,6 +169,7 @@ record GroupInfo(
 
     /** Asks the cluster to describe the groups, in one round for each type. */
     static Map<String, GroupInfo> ask(Context context, Collection<GroupListing> listings) {
+        Map<String, GroupInfo> out = new HashMap<>();
         List<String> consumers = new ArrayList<>();
         List<String> shares = new ArrayList<>();
         List<String> streams = new ArrayList<>();
@@ -144,11 +183,12 @@ record GroupInfo(
                 default -> {
                     if (consumerProtocol(listing)) {
                         consumers.add(listing.groupId());
+                    } else {
+                        out.put(listing.groupId(), foreign(listing));
                     }
                 }
             }
         }
-        Map<String, GroupInfo> out = new HashMap<>();
         int timeout = context.await().timeoutMs();
         if (!consumers.isEmpty()) {
             context.await()

@@ -142,6 +142,8 @@ public final class KafkaKinds {
     public static final String ASSIGNOR = "kafka.assignor";
     /** Why a group's offsets cannot be changed through this driver; absent when they can. */
     public static final String READ_ONLY_REASON = "kafka.read_only_reason";
+    /** The protocol type of a group whose members are not consumers, such as `connect`; absent for a consumer group. */
+    public static final String PROTOCOL_TYPE = "kafka.protocol_type";
 
     /** A subscription's committed offsets (a consumer group) or start offsets (a share group), by partition. */
     public static final String OFFSETS = "kafka.offsets";
@@ -252,7 +254,8 @@ public final class KafkaKinds {
                         AttributeSpec.status(StandardAttributes.DEAD_LETTER.name()),
                         AttributeSpec.status(COORDINATOR),
                         AttributeSpec.status(ASSIGNOR),
-                        AttributeSpec.status(READ_ONLY_REASON))));
+                        AttributeSpec.status(READ_ONLY_REASON),
+                        AttributeSpec.status(PROTOCOL_TYPE))));
         kinds.add(kind(
                 GROUP_TOPIC,
                 KindLabel.of("Group on topic", "Groups on topics"),
