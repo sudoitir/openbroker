@@ -10,7 +10,10 @@ import io.github.sudoitir.openbroker.model.MetricKeys;
 import io.github.sudoitir.openbroker.model.MetricValue;
 import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.RouteClass;
+import io.github.sudoitir.openbroker.model.RouteEndpoint;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
+import java.net.URI;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -54,6 +57,69 @@ class ListRowsTest {
         assertThat(silent.attributes().raw(ActiveMqKinds.PRODUCER_FLOW_CONTROL)).isEmpty();
         assertThat(silent.attributes().raw(ActiveMqKinds.MEMORY_LIMIT_BYTES)).isEmpty();
         assertThat(silent.attributes().raw(ActiveMqKinds.MAX_BROWSE_PAGE_SIZE)).isEmpty();
+    }
+
+    @Test
+    void aBridgeIsALinkRouteNamedByItsConnectorAndTheRemoteBrokerAndSaysWhatTheBrokerDidNotReport() {
+        String name = B + ",connector=duplexNetworkConnectors,networkConnectorName=a-to-b,networkBridge=\"b\"";
+        JsonNode attributes = json("""
+                {"RemoteBrokerName":"broker-b","RemoteAddress":"localhost/127.0.0.1:61616","LocalBrokerName":"broker-a",\
+                "CreatedByDuplex":true,"EnqueueCounter":12}\
+                """);
+
+        Resource bridge =
+                parse("activemq.network-bridge", Map.of(name, attributes)).getFirst();
+
+        assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "a-to-b", "broker-b"));
+        assertThat(bridge.attributes().get(StandardAttributes.ROUTE_CLASS)).contains(RouteClass.LINK);
+        assertThat(bridge.attributes().get(StandardAttributes.ROUTE_SOURCE)).isEmpty();
+        assertThat(bridge.attributes().get(StandardAttributes.ROUTE_TARGET))
+                .contains(new RouteEndpoint.Remote(URI.create("tcp://127.0.0.1:61616"), "broker-b"));
+        assertThat(bridge.attributes().raw(ActiveMqKinds.NETWORK_CONNECTOR)).contains("a-to-b");
+        assertThat(bridge.attributes().raw(ActiveMqKinds.DUPLEX)).contains(true);
+        assertThat(metric(bridge, MetricKeys.ENQUEUED)).isEqualTo(12);
+        assertThat(bridge.attributes().get(MetricKeys.ACKNOWLEDGED)).isEmpty();
+        assertThat(parse("activemq.network-bridge", Map.of(name, json("{\"RemoteAddress\":\"tcp://x:1\"}"))))
+                .isEmpty();
+    }
+
+    @Test
+    void twoConnectorsToOneBrokerAreTwoBridges() {
+        JsonNode attributes = json("{\"RemoteBrokerName\":\"broker-b\",\"RemoteAddress\":\"tcp://b:61616\"}");
+        Map<String, JsonNode> mbeans = new LinkedHashMap<>();
+        mbeans.put(B + ",connector=networkConnectors,networkConnectorName=queues,networkBridge=\"b1\"", attributes);
+        mbeans.put(B + ",connector=networkConnectors,networkConnectorName=topics,networkBridge=\"b2\"", attributes);
+
+        List<Resource> bridges = parse("activemq.network-bridge", mbeans);
+
+        assertThat(bridges)
+                .extracting(Resource::id)
+                .containsExactlyInAnyOrder(
+                        ResourceId.of("activemq.network-bridge", "queues", "broker-b"),
+                        ResourceId.of("activemq.network-bridge", "topics", "broker-b"));
+    }
+
+    @Test
+    void aQueueIsADeadLetterQueueWhenTheBrokerSaysSoOrItsNameDoes() {
+        Map<String, JsonNode> mbeans = new LinkedHashMap<>();
+        for (String name : List.of("ActiveMQ.DLQ", "ActiveMQ.DLQ.Queue.orders", "ActiveMQ.DLQX", "rd.compat.dlqtest")) {
+            mbeans.put(
+                    B + ",destinationType=Queue,destinationName=" + name,
+                    json("{\"Name\":\"" + name + "\",\"DLQ\":false}"));
+        }
+        mbeans.put(B + ",destinationType=Queue,destinationName=custom", json("{\"Name\":\"custom\",\"DLQ\":true}"));
+
+        List<Resource> rows = parse("activemq.queue", mbeans);
+
+        assertThat(rows)
+                .extracting(r -> r.id().name() + "="
+                        + r.attributes().raw(ActiveMqKinds.DEAD_LETTER).orElseThrow())
+                .containsExactly(
+                        "ActiveMQ.DLQ=true",
+                        "ActiveMQ.DLQ.Queue.orders=true",
+                        "ActiveMQ.DLQX=false",
+                        "rd.compat.dlqtest=false",
+                        "custom=true");
     }
 
     @Test

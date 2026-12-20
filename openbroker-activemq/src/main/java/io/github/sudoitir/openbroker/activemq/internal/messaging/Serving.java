@@ -9,14 +9,15 @@ import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.openwire.LinkErrors;
 import io.github.sudoitir.openbroker.activemq.internal.openwire.OpenWireConnections;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import java.util.List;
 import java.util.Optional;
 import org.apache.activemq.ActiveMQConnection;
 
 /**
- * Finds the serving member of the shared-store group. A standby opens no transport connector until it holds the
- * store's lock, so the first node that completes the OpenWire handshake is the one serving. The node that served last
- * is tried first, then the rest in their declared order.
+ * Finds the serving member of a store group. A standby opens no transport connector until it holds the store's lock,
+ * so the first node that completes the OpenWire handshake is the one serving. The node that served last in a group is
+ * tried first, then the rest of the group in their declared order.
  */
 final class Serving {
 
@@ -26,18 +27,24 @@ final class Serving {
     private Serving() {}
 
     /**
-     * Dials the nodes of {@code cluster} until one answers.
+     * Dials the nodes {@code scope} names until one answers: a group at a time, the group that served last first.
      *
      * @param operation the name the interceptor admits each attempt under; empty when the caller is itself an
      *     admitted call (a recovery attempt)
      * @param target the resource the dial is for, when there is one
      * @throws BrokerException the last node's failure; an account the broker rejects ends the search at once, since
-     *     every member of the group shares its accounts
+     *     every node of the connection shares its accounts
      */
-    static Dialed dial(Links links, int prefetch, Optional<String> operation, Optional<ResourceId> target)
+    static Dialed dial(Links links, Scope scope, int prefetch, Optional<String> operation, Optional<ResourceId> target)
+            throws BrokerException {
+        return dial(links, links.cluster().dialOrder(scope), prefetch, operation, target);
+    }
+
+    /** Dials {@code order} until one answers. */
+    static Dialed dial(
+            Links links, List<NodeHandle> order, int prefetch, Optional<String> operation, Optional<ResourceId> target)
             throws BrokerException {
         ClusterContext cluster = links.cluster();
-        List<NodeHandle> order = cluster.serving().dialOrder(cluster.nodes());
         BrokerException last = null;
         for (NodeHandle node : order) {
             Permit permit = operation.map(op -> links.admit(node, op, target)).orElse(null);
@@ -62,6 +69,6 @@ final class Serving {
                 }
             }
         }
-        throw last != null ? last : LinkErrors.down(order.getFirst().id(), "No node of the group answers.", null);
+        throw last != null ? last : LinkErrors.down(order.getFirst().id(), "No node answers.", null);
     }
 }

@@ -7,6 +7,7 @@ import io.github.sudoitir.openbroker.activemq.internal.openwire.LinkErrors;
 import io.github.sudoitir.openbroker.messaging.LinkState;
 import io.github.sudoitir.openbroker.messaging.Recovery;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.support.messaging.LinkSupervisor;
 import jakarta.jms.JMSException;
 import jakarta.jms.Session;
@@ -20,7 +21,8 @@ import org.jspecify.annotations.Nullable;
 /**
  * One link's connection and session, and what lives on them, kept open by the driver. A connection that breaks is
  * reported to the {@link LinkSupervisor}, which dials again with the recovery's backoff, on the node that served last
- * and then the others (the client's own failover is not used). Each connection has one session, so a link's
+ * and then the others of its store group, then those of the other groups its scope names (the client's own failover
+ * is not used). Each connection has one session, so a link's
  * acknowledgements and transaction are its own.
  *
  * @param <T> what the link attaches to a session: a producer, a consumer
@@ -60,6 +62,7 @@ final class OpenWireSession<T> implements LinkSupervisor.Link, AutoCloseable {
 
     private final String id;
     private final Links links;
+    private final Scope scope;
     private final NodeHandle origin;
     private final Mode mode;
     private final Optional<ResourceId> resource;
@@ -76,6 +79,7 @@ final class OpenWireSession<T> implements LinkSupervisor.Link, AutoCloseable {
     OpenWireSession(
             String id,
             Links links,
+            Scope scope,
             Mode mode,
             Optional<ResourceId> resource,
             Recovery recovery,
@@ -83,8 +87,8 @@ final class OpenWireSession<T> implements LinkSupervisor.Link, AutoCloseable {
             Hooks<T> hooks) {
         this.id = id;
         this.links = links;
-        this.origin =
-                links.cluster().serving().dialOrder(links.cluster().nodes()).getFirst();
+        this.scope = scope;
+        this.origin = links.cluster().dialOrder(scope).getFirst();
         this.mode = mode;
         this.resource = resource;
         this.attach = attach;
@@ -208,7 +212,7 @@ final class OpenWireSession<T> implements LinkSupervisor.Link, AutoCloseable {
     }
 
     private Attached<T> attachOn(Optional<String> operation) {
-        Serving.Dialed dialed = Serving.dial(links, mode.prefetch(), operation, resource);
+        Serving.Dialed dialed = Serving.dial(links, scope, mode.prefetch(), operation, resource);
         ActiveMQConnection connection = dialed.connection();
         NodeHandle node = dialed.node();
         Attached<T> attached;

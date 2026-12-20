@@ -7,6 +7,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.access.Remedy;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.kafka.quota.ClientQuotas;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.List;
@@ -101,11 +102,13 @@ final class FacetProbes {
                     "features.client-quotas",
                     Optional.empty(),
                     deadline,
-                    (admin, await) -> await.get(admin.describeClientQuotas(
-                                    ClientQuotaFilter.contains(List.of(
-                                            ClientQuotaFilterComponent.ofEntity(ClientQuotaEntity.USER, NO_SUCH))),
-                                    new DescribeClientQuotasOptions().timeoutMs(await.timeoutMs()))
-                            .entities()));
+                    (admin, await) -> await.get(
+                            admin.describeClientQuotas(
+                                            ClientQuotaFilter.contains(List.of(ClientQuotaFilterComponent.ofEntity(
+                                                    ClientQuotaEntity.USER, NO_SUCH))),
+                                            new DescribeClientQuotasOptions().timeoutMs(await.timeoutMs()))
+                                    .entities(),
+                            Call.DESCRIBE_CLIENT_QUOTAS));
         } catch (BrokerException e) {
             return switch (e.status()) {
                 case UNIMPLEMENTED ->
@@ -128,11 +131,13 @@ final class FacetProbes {
                     "features.ip-quotas",
                     Optional.empty(),
                     deadline,
-                    (admin, await) -> await.get(admin.describeClientQuotas(
-                                    ClientQuotaFilter.contains(List.of(
-                                            ClientQuotaFilterComponent.ofEntity(ClientQuotaEntity.IP, "0.0.0.0"))),
-                                    new DescribeClientQuotasOptions().timeoutMs(await.timeoutMs()))
-                            .entities()));
+                    (admin, await) -> await.get(
+                            admin.describeClientQuotas(
+                                            ClientQuotaFilter.contains(List.of(ClientQuotaFilterComponent.ofEntity(
+                                                    ClientQuotaEntity.IP, "0.0.0.0"))),
+                                            new DescribeClientQuotasOptions().timeoutMs(await.timeoutMs()))
+                                    .entities(),
+                            Call.DESCRIBE_CLIENT_QUOTAS));
             return "The cluster describes and alters client quotas, IP quotas included.";
         } catch (BrokerException _) {
             return "The cluster describes and alters client quotas; it does not take IP quotas.";

@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.OptionSpec;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.activemq.internal.StoreGroups;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
 import java.util.List;
 import java.util.Map;
@@ -55,7 +56,9 @@ class ActiveMqDriverTest {
         assertThat(driver.system().name()).isEqualTo("Apache ActiveMQ Classic");
         assertThat(driver.system().supportedVersions()).isEqualTo("[5.18.0,)");
         assertThat(driver.system().filterDialects()).containsExactly("activemq.selector");
-        assertThat(driver.schema().options()).extracting(OptionSpec::key).containsExactly("activemq.watch_interval");
+        assertThat(driver.schema().options())
+                .extracting(OptionSpec::key)
+                .containsExactly("activemq.watch_interval", "activemq.store_groups");
         assertThat(driver.schema().options()).noneMatch(OptionSpec::sensitive);
     }
 
@@ -84,7 +87,7 @@ class ActiveMqDriverTest {
     void clusterWideEndpointsAreRefused() {
         ClusterSpec spec = new ClusterSpec(
                 List.of(node("a", openwire("tcp://a:61616"))), List.of(openwire("tcp://b:61616")), Map.of());
-        assertRefused(spec, "shared-store group");
+        assertRefused(spec, "its own endpoints");
     }
 
     @ParameterizedTest
@@ -111,6 +114,41 @@ class ActiveMqDriverTest {
         assertRefused(
                 ClusterSpec.ofNodes(List.of(node("a", openwire("tcp://a:61616"), jolokia("ftp://a:8161")))),
                 "http or https");
+    }
+
+    private static ClusterSpec three(String storeGroups) {
+        return ClusterSpec.ofNodes(List.of(
+                        node("a", openwire("tcp://a:61616")),
+                        node("b", openwire("tcp://b:61616")),
+                        node("c", openwire("tcp://c:61616"))))
+                .withOptions(Map.of("activemq.store_groups", storeGroups));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "  ", "a,b", "a,b;c", "a,b;c,", " a , b ;", "a", "c,a;b"})
+    void storeGroupsThatNameDeclaredNodesOnceAreAccepted(String groups) {
+        assertThatCode(() -> ActiveMqDriver.requireShape(three(groups))).doesNotThrowAnyException();
+    }
+
+    @Test
+    void storeGroupsFormGroupsByDeclaredOrderAndLeaveOtherNodesAlone() {
+        assertThat(StoreGroups.of(three(""))).extracting(StoreGroups::id).containsExactly("a", "b", "c");
+        assertThat(StoreGroups.of(three("c,a"))).extracting(StoreGroups::id).containsExactly("a+c", "b");
+        assertThat(StoreGroups.of(three(" a , b ;")))
+                .extracting(StoreGroups::id)
+                .containsExactly("a+b", "c");
+        assertThat(StoreGroups.of(three("a,b;c,"))).extracting(StoreGroups::id).containsExactly("a+b", "c");
+    }
+
+    @Test
+    void storeGroupsNamingAnUnknownNodeAreRefused() {
+        assertRefused(three("a,x"), "activemq.store_groups names node x, which this connection does not declare.");
+    }
+
+    @Test
+    void storeGroupsPuttingANodeInTwoGroupsAreRefused() {
+        assertRefused(
+                three("a,b;b,c"), "activemq.store_groups puts node b in two groups; a node shares at most one store.");
     }
 
     @Test

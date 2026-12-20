@@ -37,7 +37,9 @@ import java.util.UUID;
 /**
  * The messaging client over OpenWire connections the driver owns: one connection and session per link, so a link's
  * acknowledgements and transaction are its own. A link that is lost is reopened by the driver on the node that served
- * last and then the others, and its state changes reach {@link #watch}.
+ * last and then the others of its store group, and its state changes reach {@link #watch}. A link scoped to a node
+ * uses that node's group; a link on the whole cluster of a network uses the group that served last, and the others
+ * when it cannot.
  *
  * <p>What it does on ActiveMQ Classic:
  *
@@ -102,6 +104,7 @@ public final class ActiveMqTransport implements Transport, AutoCloseable {
         String selector = Selectors.bounded(Selectors.of(options.filter()), options.producedAtOrBefore());
         return links.track(OpenWireReceiver.open(
                 links,
+                scope,
                 UUID.randomUUID().toString(),
                 subscription,
                 selector,
@@ -120,7 +123,7 @@ public final class ActiveMqTransport implements Transport, AutoCloseable {
                 options.ordering(),
                 CAPABILITIES.orderings());
         cluster.nodes(scope);
-        return links.track(OpenWireSender.open(links, Targets.resolve(target), options));
+        return links.track(OpenWireSender.open(links, scope, Targets.resolve(target), options));
     }
 
     @Override
@@ -141,8 +144,14 @@ public final class ActiveMqTransport implements Transport, AutoCloseable {
                 Selectors.of(options.receive().filter()), options.receive().producedAtOrBefore());
         String id = UUID.randomUUID().toString();
         OpenWireLanes lanes = new OpenWireLanes(
-                links, id, subscription, selector, options, dead -> sender(dead, scope, SenderOptions.defaults()));
-        NodeHandle first = cluster.serving().dialOrder(cluster.nodes()).getFirst();
+                links,
+                scope,
+                id,
+                subscription,
+                selector,
+                options,
+                dead -> sender(dead, scope, SenderOptions.defaults()));
+        NodeHandle first = cluster.dialOrder(scope).getFirst();
         OperationInfo info = links.info(OperationType.PROCESS, subscription, Optional.of(subscription), first, 1);
         try {
             return links.track(new OpenWireProcessor(

@@ -9,6 +9,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.apache.kafka.common.KafkaFuture;
+import org.jspecify.annotations.Nullable;
 
 /** Waits for Admin futures within one call's deadline and reports their failures as the SDK's. */
 public final class Await {
@@ -29,10 +30,15 @@ public final class Await {
     }
 
     public <T> T get(KafkaFuture<T> future) {
+        return get(future, null);
+    }
+
+    /** Waits for the future; an authorization refusal names {@code call} and the ACL Kafka checks for it. */
+    public <T> T get(KafkaFuture<T> future, KafkaErrors.@Nullable Call call) {
         try {
             return future.get(Math.max(1, deadline.remaining(clock).toMillis()), TimeUnit.MILLISECONDS);
         } catch (ExecutionException e) {
-            throw KafkaErrors.of(e.getCause() == null ? e : e.getCause(), node);
+            throw KafkaErrors.of(e.getCause() == null ? e : e.getCause(), node, call);
         } catch (TimeoutException e) {
             throw Deadlines.exceeded(node, Dispatch.IN_DOUBT);
         } catch (InterruptedException e) {

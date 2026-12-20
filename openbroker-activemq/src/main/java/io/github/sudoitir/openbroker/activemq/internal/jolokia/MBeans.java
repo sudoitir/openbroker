@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.activemq.internal.jolokia;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -56,6 +57,13 @@ public final class MBeans {
 
     public static String producersPattern(String broker) {
         return broker + ",destinationType=*,destinationName=*,endpoint=Producer,*";
+    }
+
+    /** The bridges a broker's network connectors hold: those it dialled and, for a duplex connector, those accepted. */
+    public static List<String> networkBridgesPatterns(String broker) {
+        return List.of(
+                broker + ",connector=networkConnectors,networkConnectorName=*,networkBridge=*",
+                broker + ",connector=duplexNetworkConnectors,networkConnectorName=*,networkBridge=*");
     }
 
     /**

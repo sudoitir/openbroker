@@ -35,7 +35,6 @@ import io.github.sudoitir.openbroker.spi.DriverContext;
 import jakarta.jms.Connection;
 import jakarta.jms.Session;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -81,16 +80,12 @@ class ActiveMqBrowseIT {
 
     /** A broker whose browse window is {@code pageSize} messages, set the way the remedy tells an operator to. */
     private static GenericContainer<?> windowedContainer(TestPki pki, int pageSize) throws IOException {
-        String xml;
-        try (InputStream in = ActiveMqBrowseIT.class.getResourceAsStream("/activemq/activemq.xml")) {
-            xml = new String(in.readAllBytes(), StandardCharsets.UTF_8)
-                    .replace("@JETTY_IMPORT@", TestBroker.isFive(TestBroker.image()) ? "jetty.xml" : "jetty-spring.xml")
-                    .replace(
-                            "<persistenceAdapter>",
-                            "<destinationPolicy><policyMap><policyEntries>"
-                                    + "<policyEntry queue=\">\" maxBrowsePageSize=\"" + pageSize + "\"/>"
-                                    + "</policyEntries></policyMap></destinationPolicy>\n<persistenceAdapter>");
-        }
+        String xml = TestBroker.configuration(TestBroker.image(), "localhost", "")
+                .replace(
+                        "<persistenceAdapter>",
+                        "<destinationPolicy><policyMap><policyEntries>"
+                                + "<policyEntry queue=\">\" maxBrowsePageSize=\"" + pageSize + "\"/>"
+                                + "</policyEntries></policyMap></destinationPolicy>\n<persistenceAdapter>");
         return TestBroker.container(pki)
                 .withCopyToContainer(Transferable.of(xml, 0644), "/opt/apache-activemq/conf/activemq.xml");
     }
@@ -135,7 +130,7 @@ class ActiveMqBrowseIT {
     private record Sizes(boolean available) implements QueueAdmin {
 
         @Override
-        public long queueSize(ResourceId queue) {
+        public long queueSize(ResourceId queue, Scope scope) {
             if (!available) {
                 throw new BrokerException(
                         Status.UNAVAILABLE,
@@ -148,17 +143,18 @@ class ActiveMqBrowseIT {
         }
 
         @Override
-        public boolean isDeadLetterQueue(ResourceId queue) {
+        public boolean isDeadLetterQueue(ResourceId queue, Scope scope) {
             return false;
         }
 
         @Override
-        public BulkOutcome actOnIds(ResourceId queue, List<MessageRef> refs, MessageAction action) {
+        public BulkOutcome actOnIds(ResourceId queue, Scope scope, List<MessageRef> refs, MessageAction action) {
             throw new UnsupportedOperationException();
         }
 
         @Override
-        public BulkOutcome actOnMatching(ResourceId queue, Optional<String> selector, MessageAction action) {
+        public BulkOutcome actOnMatching(
+                ResourceId queue, Scope scope, Optional<String> selector, MessageAction action) {
             throw new UnsupportedOperationException();
         }
 

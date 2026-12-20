@@ -13,7 +13,6 @@ import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
 import io.github.sudoitir.openbroker.activemq.JolokiaRequest;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
 import io.github.sudoitir.openbroker.activemq.internal.Names;
-import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.Refusals;
 import io.github.sudoitir.openbroker.activemq.internal.Selectors;
 import io.github.sudoitir.openbroker.activemq.internal.Unimplemented;
@@ -47,7 +46,7 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Creates, deletes and purges the broker's destinations and subscriptions, and closes connections, on the live
- * node. The broker answers a create of an existing destination and a delete of a missing one with success, so
+ * node of each store group the scope names. The broker answers a create of an existing destination and a delete of a missing one with success, so
  * each is read first to report that nothing changed. Etags name no incarnation (ADR-0034): they hold whether the
  * resource exists and, for an operation that destroys messages, how many it holds.
  */
@@ -78,25 +77,49 @@ public final class ActiveMqOperations implements Operations {
     public Preview preview(ResourceId resource, Operation operation, Scope scope) {
         requireSupported(resource, operation);
         Deadline deadline = Deadlines.current(cluster.options());
-        Cluster.Management management =
-                cluster.management(deadline, cluster.context().nodes(scope));
-        NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
-        State state = state(jolokia, resource);
-        Estimate estimate =
-                switch (operation) {
-                    case Operation.Delete d
-                    when isQueue(resource) -> new Estimate(Count.exact(state.num("QueueSize")), MESSAGE);
-                    case Operation.Purge p -> new Estimate(Count.exact(state.num("QueueSize")), MESSAGE);
-                    case Operation.Create c -> new Estimate(Count.exact(state.present() ? 0 : 1), RESOURCE);
-                    default -> new Estimate(Count.exact(state.present() ? 1 : 0), RESOURCE);
-                };
+        List<Cluster.Live> lives = cluster.live(deadline, cluster.context().nodes(scope));
+        List<State> states = new ArrayList<>();
+        boolean complete = true;
+        for (Cluster.Live live : lives) {
+            Cluster.Management management = live.management();
+            if (management == null) {
+                complete = false;
+                continue;
+            }
+            states.add(state(new NodeJolokia(management.client(), () -> deadline), resource));
+        }
+        if (states.isEmpty()) {
+            throw lives.getFirst().failure();
+        }
+        long amount = 0;
+        for (State state : states) {
+            amount += amount(resource, operation, state);
+        }
+        String unit = counts(resource, operation) ? MESSAGE : RESOURCE;
+        Estimate estimate = new Estimate(complete ? Count.exact(amount) : Count.estimate(amount), unit);
         return new Preview(
                 List.of(),
                 Set.of(),
                 estimate,
-                etag(resource, operation, state),
+                etag(resource, operation, states),
                 EtagBasis.CONFIGURATION,
                 PreconditionEnforcement.CHECKED_BEFORE);
+    }
+
+    /** Whether the operation's estimate counts messages: a delete of a queue and a purge destroy them. */
+    private static boolean counts(ResourceId resource, Operation operation) {
+        return operation instanceof Operation.Purge || (operation instanceof Operation.Delete && isQueue(resource));
+    }
+
+    /** What one broker's operation would affect: its messages, or one resource (none when the change is a no-op). */
+    private static long amount(ResourceId resource, Operation operation, State state) {
+        if (counts(resource, operation)) {
+            return state.num("QueueSize");
+        }
+        if (operation instanceof Operation.Create) {
+            return state.present() ? 0 : 1;
+        }
+        return state.present() ? 1 : 0;
     }
 
     @Override
@@ -104,29 +127,76 @@ public final class ActiveMqOperations implements Operations {
             ResourceId resource, Operation operation, Scope scope, Precondition precondition) {
         requireSupported(resource, operation);
         Deadline deadline = Deadlines.current(cluster.options());
-        List<NodeHandle> scoped = cluster.context().nodes(scope);
-        NodeId node = null;
-        try {
-            Cluster.Management management = cluster.management(deadline, scoped);
-            node = management.node().id();
-            NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
-            OperationResult result = run(resource, operation, precondition, jolokia);
-            return new Partial<>(result, Map.of(node, NodeOutcome.APPLIED), Map.of());
-        } catch (BrokerException e) {
-            Map<NodeId, NodeOutcome> outcomes = new LinkedHashMap<>();
-            Map<NodeId, BrokerException> failures = new LinkedHashMap<>();
-            NodeOutcome outcome = e.dispatch() == Dispatch.IN_DOUBT ? NodeOutcome.IN_DOUBT : NodeOutcome.FAILED;
-            if (node != null) {
-                outcomes.put(node, outcome);
-                failures.put(node, e.at(node));
-            } else {
-                scoped.forEach(n -> {
-                    outcomes.put(n.id(), NodeOutcome.FAILED);
-                    failures.put(n.id(), e.at(n.id()));
-                });
+        List<Cluster.Live> lives = cluster.live(deadline, cluster.context().nodes(scope));
+        Map<NodeId, NodeOutcome> outcomes = new LinkedHashMap<>();
+        Map<NodeId, BrokerException> failures = new LinkedHashMap<>();
+        List<OperationResult> results = new ArrayList<>();
+        Precondition each = precondition;
+        if (lives.size() > 1 && precondition instanceof Precondition.IfMatch(String expected)) {
+            // One etag stands for every broker the call reaches, so it is checked once, before any is changed.
+            try {
+                List<State> states = new ArrayList<>();
+                for (Cluster.Live live : lives) {
+                    if (live.management() != null) {
+                        states.add(state(new NodeJolokia(live.management().client(), () -> deadline), resource));
+                    }
+                }
+                if (!etag(resource, operation, states).equals(expected)) {
+                    throw new BrokerException(
+                            Status.FAILED_PRECONDITION,
+                            ErrorInfo.of(ErrorReasons.PRECONDITION_FAILED),
+                            Dispatch.NOT_SENT,
+                            null,
+                            resource + " changed since it was previewed; preview it again.");
+                }
+            } catch (BrokerException e) {
+                for (Cluster.Live live : lives) {
+                    live.nodes().forEach(n -> {
+                        outcomes.put(n.id(), NodeOutcome.FAILED);
+                        failures.put(n.id(), e.at(n.id()));
+                    });
+                }
+                return new Partial<>(OperationResult.done(), outcomes, failures);
             }
-            return new Partial<>(OperationResult.done(), outcomes, failures);
+            each = Precondition.none();
         }
+        for (Cluster.Live live : lives) {
+            Cluster.Management management = live.management();
+            if (management == null) {
+                live.nodes().forEach(n -> {
+                    outcomes.put(n.id(), NodeOutcome.FAILED);
+                    failures.put(n.id(), live.failure().at(n.id()));
+                });
+                continue;
+            }
+            NodeId node = management.node().id();
+            try {
+                NodeJolokia jolokia = new NodeJolokia(management.client(), () -> deadline);
+                results.add(run(resource, operation, each, jolokia));
+                outcomes.put(node, NodeOutcome.APPLIED);
+            } catch (BrokerException e) {
+                outcomes.put(node, e.dispatch() == Dispatch.IN_DOUBT ? NodeOutcome.IN_DOUBT : NodeOutcome.FAILED);
+                failures.put(node, e.at(node));
+            }
+        }
+        return new Partial<>(combine(results), outcomes, failures);
+    }
+
+    /** The result of the same operation on several brokers: what it affected in all, or that nothing changed. */
+    private static OperationResult combine(List<OperationResult> results) {
+        if (results.isEmpty()) {
+            return OperationResult.done();
+        }
+        if (results.size() == 1) {
+            return results.getFirst();
+        }
+        if (results.stream().anyMatch(r -> r.affected().isPresent())) {
+            return OperationResult.affected(
+                    results.stream().mapToLong(r -> r.affected().orElse(0)).sum());
+        }
+        return results.stream().allMatch(OperationResult::alreadyInState)
+                ? OperationResult.already()
+                : OperationResult.done();
     }
 
     private OperationResult run(
@@ -303,14 +373,19 @@ public final class ActiveMqOperations implements Operations {
     }
 
     private static String etag(ResourceId resource, Operation operation, State state) {
+        return etag(resource, operation, List.of(state));
+    }
+
+    /** The etag of the states of every broker the operation reaches: whether any holds the resource, and its backlog. */
+    private static String etag(ResourceId resource, Operation operation, List<State> states) {
         // A purge is not refused for a backlog that grew since the preview (the TCK holds that); a delete of a queue
         // is.
         boolean destroys = operation instanceof Operation.Delete && isQueue(resource);
         return Etags.of(
                 resource.format(),
                 operation.getClass().getSimpleName(),
-                state.present(),
-                destroys ? state.num("QueueSize") : "-");
+                states.stream().anyMatch(State::present),
+                destroys ? states.stream().mapToLong(s -> s.num("QueueSize")).sum() : "-");
     }
 
     private static boolean isQueue(ResourceId resource) {

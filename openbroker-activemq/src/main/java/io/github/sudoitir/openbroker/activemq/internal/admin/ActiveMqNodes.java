@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.activemq.ActiveMqMetricKeys;
 import io.github.sudoitir.openbroker.activemq.ActiveMqOptions;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
+import io.github.sudoitir.openbroker.activemq.internal.ClusterContext;
 import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.ServingNode;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
@@ -29,21 +30,20 @@ import io.github.sudoitir.openbroker.model.Serving;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
 /**
- * The declared nodes as one shared-store group: at most one of them holds the lock and answers as live
- * ({@code Slave=false}); the others are standbys. A pair shares no id the broker reports, so the caller
- * declares it.
+ * The declared nodes as the brokers of a network: each store group is one broker, of whose nodes at most one holds
+ * the lock and answers as live ({@code Slave=false}); the others are standbys. A pair shares no id the broker
+ * reports, so the caller declares it.
  */
 public final class ActiveMqNodes implements Nodes {
-
-    /** The group every declared node belongs to. */
-    public static final String GROUP = "shared-store";
 
     private static final String[] ATTRIBUTES = {
         "Slave",
@@ -71,32 +71,35 @@ public final class ActiveMqNodes implements Nodes {
         Deadline deadline = Deadlines.current(cluster.options());
         Partial<List<NodeDescription>> read = Fanout.each(
                 cluster.context().nodes(scope), cluster.options(), node -> List.of(describe(node, deadline)));
-        NodeId live = null;
+        Map<String, NodeId> live = new LinkedHashMap<>();
         for (NodeDescription d : read.value()) {
             if (d.membership().serving() == Serving.ACTIVE) {
-                if (live != null) {
-                    throw ServingNode.twoServing(live, d.node());
+                String group = d.membership().group().orElseThrow();
+                NodeId other = live.putIfAbsent(group, d.node());
+                if (other != null) {
+                    throw ServingNode.twoServing(other, d.node(), group);
                 }
-                live = d.node();
             }
         }
-        if (live != null) {
-            cluster.serving().served(live);
-        }
+        live.values().forEach(cluster.serving()::served);
         return read;
     }
 
     @Override
     public Partial<List<ClusterMember>> members(Scope scope) {
         List<NodeHandle> nodes = cluster.context().nodes(scope);
-        List<ClusterMember.Replica> replicas = new ArrayList<>();
-        for (NodeHandle node : nodes) {
-            replicas.add(new ClusterMember.Replica(
-                    Designation.NONE, new Endpoint(Plane.DATA, ActiveMqOptions.OPENWIRE, node.openwire())));
+        List<ClusterMember> members = new ArrayList<>();
+        for (ClusterContext.Group group : cluster.context().groups(nodes)) {
+            List<ClusterMember.Replica> replicas = new ArrayList<>();
+            for (NodeHandle node : nodes) {
+                if (group.nodes().contains(node)) {
+                    replicas.add(new ClusterMember.Replica(
+                            Designation.NONE, new Endpoint(Plane.DATA, ActiveMqOptions.OPENWIRE, node.openwire())));
+                }
+            }
+            members.add(new ClusterMember(group.id(), replicas, Attributes.empty()));
         }
-        return Partial.complete(
-                List.of(new ClusterMember(GROUP, replicas, Attributes.empty())),
-                nodes.stream().map(NodeHandle::id).toList());
+        return Partial.complete(members, nodes.stream().map(NodeHandle::id).toList());
     }
 
     private NodeDescription describe(NodeHandle node, Deadline deadline) {
@@ -128,7 +131,11 @@ public final class ActiveMqNodes implements Nodes {
         return new NodeDescription(
                 node.id(),
                 name == null ? "" : name,
-                new Membership(Optional.of(GROUP), Designation.NONE, serving, Optional.empty()),
+                new Membership(
+                        Optional.of(cluster.context().groupOf(node.id()).id()),
+                        Designation.NONE,
+                        serving,
+                        Optional.empty()),
                 Set.of(NodeFunction.BROKER),
                 endpoints,
                 Optional.ofNullable(text(value, "BrokerVersion")),

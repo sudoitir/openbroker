@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.activemq.internal.admin;
 
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
+import io.github.sudoitir.openbroker.activemq.internal.DeadLetters;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.MBeans;
 import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
@@ -14,7 +15,13 @@ import io.github.sudoitir.openbroker.model.Placement;
 import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
+import io.github.sudoitir.openbroker.model.RouteClass;
+import io.github.sudoitir.openbroker.model.RouteEndpoint;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
+import java.net.URI;
+import java.net.URISyntaxException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -88,6 +95,8 @@ public final class ListRows {
             path = client(keys, "consumerId", a, attributes, true);
         } else if (kind.equals(ActiveMqKinds.PRODUCER)) {
             path = client(keys, "producerId", a, attributes, false);
+        } else if (kind.equals(ActiveMqKinds.NETWORK_BRIDGE)) {
+            path = bridge(keys, a, attributes);
         } else {
             return null;
         }
@@ -110,7 +119,7 @@ public final class ListRows {
         out.put(StandardAttributes.DURABLE, true)
                 .put(StandardAttributes.PAUSED, flag(a, "Paused"))
                 .put(StandardAttributes.DELIVERY, new DeliveryModes(Set.of(Delivery.POINT_TO_POINT)))
-                .putRaw(ActiveMqKinds.DEAD_LETTER, flag(a, "DLQ"));
+                .putRaw(ActiveMqKinds.DEAD_LETTER, DeadLetters.is(name, flag(a, "DLQ")));
         metric(out, MetricKeys.BACKLOG, a, "QueueSize");
         metric(out, MetricKeys.CONSUMER_COUNT, a, "ConsumerCount");
         metric(out, MetricKeys.PRODUCER_COUNT, a, "ProducerCount");
@@ -158,6 +167,52 @@ public final class ListRows {
         metric(out, MetricKeys.ENQUEUED, a, "EnqueueCounter");
         metric(out, MetricKeys.ACKNOWLEDGED, a, "DequeueCounter");
         return ResourcePath.of(topic, client, name);
+    }
+
+    /**
+     * A bridge, named by its network connector and the broker it reaches, so two connectors to one broker are two
+     * bridges; a bridge that does not say which broker it reaches is not listed.
+     */
+    private static @Nullable ResourcePath bridge(Map<String, String> keys, JsonNode a, Attributes.Builder out) {
+        String remote = text(a, "RemoteBrokerName");
+        if (remote == null) {
+            return null;
+        }
+        out.put(StandardAttributes.ROUTE_CLASS, RouteClass.LINK);
+        out.put(
+                StandardAttributes.ROUTE_TARGET,
+                new RouteEndpoint.Remote(remoteUri(text(a, "RemoteAddress"), remote), remote));
+        String connector = keys.get("networkConnectorName");
+        if (connector != null) {
+            out.putRaw(ActiveMqKinds.NETWORK_CONNECTOR, connector);
+        }
+        out.putRaw(ActiveMqKinds.DUPLEX, flag(a, "CreatedByDuplex"));
+        reported(out, MetricKeys.ENQUEUED, a, "EnqueueCounter");
+        reported(out, MetricKeys.ACKNOWLEDGED, a, "DequeueCounter");
+        return connector == null ? ResourcePath.of(remote) : ResourcePath.of(connector, remote);
+    }
+
+    /**
+     * The address of the remote broker as the bridge reports it: a URI when it is one, otherwise a host and port
+     * (possibly after a leading slash or a host name and slash), which is read as {@code tcp}. A bridge that
+     * reports nothing usable is named by the remote broker alone.
+     */
+    private static URI remoteUri(@Nullable String reported, String broker) {
+        if (reported != null) {
+            String address = reported.strip();
+            if (!address.contains("://")) {
+                address = "tcp://" + address.substring(address.lastIndexOf('/') + 1);
+            }
+            try {
+                URI uri = new URI(address);
+                if (uri.getHost() != null) {
+                    return uri;
+                }
+            } catch (URISyntaxException e) {
+                // reported below
+            }
+        }
+        return URI.create("urn:activemq:broker:" + URLEncoder.encode(broker, StandardCharsets.UTF_8));
     }
 
     private static @Nullable ResourcePath connection(Map<String, String> keys, JsonNode a, Attributes.Builder out) {
@@ -249,6 +304,14 @@ public final class ListRows {
     static boolean flag(@Nullable JsonNode row, String field) {
         JsonNode v = row == null ? null : row.get(field);
         return v != null && !v.isNull() && (v.isBoolean() ? v.asBoolean() : Boolean.parseBoolean(v.asString()));
+    }
+
+    /** A counter the broker reported; one it did not report stays absent rather than becoming 0. */
+    private static void reported(Attributes.Builder out, AttributeKey<MetricValue> key, JsonNode row, String field) {
+        JsonNode v = row.get(field);
+        if (v != null && v.isNumber()) {
+            out.put(key, MetricValue.exact(v.asLong()));
+        }
     }
 
     private static long size(JsonNode row, String field) {

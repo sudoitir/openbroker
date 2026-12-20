@@ -14,6 +14,7 @@ import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -78,12 +79,11 @@ public final class ActiveMqAccess implements Access {
     /** Whether the live broker's management answers, and the remedy when it does not. */
     static Assessment managementRead(Cluster cluster) {
         Deadline deadline = Deadlines.current(cluster.options());
-        try {
-            cluster.management(deadline);
+        List<Cluster.Live> lives = cluster.live(deadline, cluster.nodes());
+        if (lives.stream().anyMatch(l -> l.management() != null)) {
             return Assessment.available("A read of the live broker's attributes succeeded.");
-        } catch (BrokerException e) {
-            return fromFailure(e);
         }
+        return fromFailure(lives.getFirst().failure());
     }
 
     static Assessment fromFailure(BrokerException e) {

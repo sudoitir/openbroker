@@ -1,5 +1,6 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.Kind;
@@ -114,12 +115,14 @@ final class Acls implements Handler {
 
     private static List<AclBinding> all(Context context) {
         return List.copyOf(context.await()
-                .get(context.admin()
-                        .describeAcls(
-                                AclBindingFilter.ANY,
-                                new DescribeAclsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .values()));
+                .get(
+                        context.admin()
+                                .describeAcls(
+                                        AclBindingFilter.ANY,
+                                        new DescribeAclsOptions()
+                                                .timeoutMs(context.await().timeoutMs()))
+                                .values(),
+                        Call.DESCRIBE_ACLS));
     }
 
     @Override
@@ -211,17 +214,22 @@ final class Acls implements Handler {
                     return OperationResult.already();
                 }
                 context.await()
-                        .get(context.admin()
-                                .createAcls(List.of(binding), new CreateAclsOptions().timeoutMs(timeout))
-                                .all());
+                        .get(
+                                context.admin()
+                                        .createAcls(List.of(binding), new CreateAclsOptions().timeoutMs(timeout))
+                                        .all(),
+                                Call.CREATE_ACLS);
                 Settle.until(context, () -> find(context, id).isPresent());
                 return OperationResult.done();
             }
             case Operation.Delete delete -> {
                 var removed = context.await()
-                        .get(context.admin()
-                                .deleteAcls(List.of(binding.toFilter()), new DeleteAclsOptions().timeoutMs(timeout))
-                                .all());
+                        .get(
+                                context.admin()
+                                        .deleteAcls(
+                                                List.of(binding.toFilter()), new DeleteAclsOptions().timeoutMs(timeout))
+                                        .all(),
+                                Call.DELETE_ACLS);
                 Settle.until(context, () -> find(context, id).isEmpty());
                 return removed.isEmpty() ? OperationResult.already() : OperationResult.affected(removed.size());
             }

@@ -2,6 +2,8 @@ package io.github.sudoitir.openbroker.kafka.admin;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.NodeId;
+import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.Condition;
 import io.github.sudoitir.openbroker.model.ConditionStatus;
@@ -199,9 +201,18 @@ final class Partitions implements Handler {
                 wantsTiered(listing) ? TieredOffsets.fetch(context, wanted) : TieredOffsets.Read.none();
         boolean logDirs = wantsLogDirs(listing);
         ReplicaLogs.Read logs = logDirs ? logDirs(context, infos, wanted) : null;
-        Map<TopicPartition, PartitionReassignment> moving = listing.wants(KafkaKinds.REASSIGNMENT)
-                ? ReplicaMoves.reassignments(context, new LinkedHashSet<>(wanted))
-                : Map.of();
+        Map<TopicPartition, PartitionReassignment> moving = Map.of();
+        String reassignmentRefusal = null;
+        if (wantsReassignment(listing)) {
+            try {
+                moving = ReplicaMoves.reassignments(context, new LinkedHashSet<>(wanted));
+            } catch (BrokerException e) {
+                if (e.status() != Status.PERMISSION_DENIED) {
+                    throw e;
+                }
+                reassignmentRefusal = e.getMessage();
+            }
+        }
         boolean eligibleLeaders =
                 context.cluster().features(context.admin(), context.await()).eligibleLeaders();
         List<Resource> out = new ArrayList<>();
@@ -219,6 +230,10 @@ final class Partitions implements Handler {
             if (reassignment != null) {
                 attributes.putRaw(KafkaKinds.REASSIGNMENT, ReplicaMoves.reassignmentId(reassignment));
             }
+            if (reassignmentRefusal != null) {
+                attributes.putRaw(KafkaKinds.REASSIGNMENT_UNAVAILABLE, reassignmentRefusal);
+                attributes.putRaw(KafkaKinds.REASSIGNMENT_PERMISSION, Call.LIST_PARTITION_REASSIGNMENTS.permission());
+            }
             if (logs != null) {
                 OptionalLong size = ReplicaLogs.leaderSize(logs, info.leader(), tp);
                 if (size.isPresent()) {
@@ -226,6 +241,9 @@ final class Partitions implements Handler {
                 }
                 if (!logs.unavailable().isEmpty()) {
                     attributes.putRaw(KafkaKinds.LOG_DIRS_UNAVAILABLE, logs.unavailable());
+                }
+                if (!logs.permission().isEmpty()) {
+                    attributes.putRaw(KafkaKinds.LOG_DIRS_PERMISSION, logs.permission());
                 }
             }
             List<Condition> conditions = List.of(underReplication(info));
@@ -250,7 +268,14 @@ final class Partitions implements Handler {
                 || listing.wants(KafkaKinds.REPLICA_SIZE_BYTES)
                 || listing.wants(KafkaKinds.OFFSET_LAG)
                 || listing.wants(KafkaKinds.FUTURE_REPLICA)
-                || listing.wants(KafkaKinds.LOG_DIRS_UNAVAILABLE);
+                || listing.wants(KafkaKinds.LOG_DIRS_UNAVAILABLE)
+                || listing.wants(KafkaKinds.LOG_DIRS_PERMISSION);
+    }
+
+    private static boolean wantsReassignment(Listing listing) {
+        return listing.wants(KafkaKinds.REASSIGNMENT)
+                || listing.wants(KafkaKinds.REASSIGNMENT_UNAVAILABLE)
+                || listing.wants(KafkaKinds.REASSIGNMENT_PERMISSION);
     }
 
     /**

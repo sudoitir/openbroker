@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.admin.KafkaErrors.Call;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.Condition;
@@ -159,9 +160,11 @@ public final class KafkaNodes implements Nodes {
     private static Quorum quorum(Admin admin, Await await) {
         try {
             return new Quorum(
-                    await.get(admin.describeMetadataQuorum(
-                                    new DescribeMetadataQuorumOptions().timeoutMs(await.timeoutMs()))
-                            .quorumInfo()),
+                    await.get(
+                            admin.describeMetadataQuorum(
+                                            new DescribeMetadataQuorumOptions().timeoutMs(await.timeoutMs()))
+                                    .quorumInfo(),
+                            Call.DESCRIBE_METADATA_QUORUM),
                     null);
         } catch (BrokerException e) {
             // The quorum is answered by its leader, which may be the broker that cannot be reached: the

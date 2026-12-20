@@ -31,6 +31,15 @@ final class Harness implements AutoCloseable {
         return new Harness(Map.of(), standby);
     }
 
+    /** One node per flag, all sharing one store: a pair, as a shared-store broker declares it. */
+    static Harness pair(boolean... standby) {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < standby.length; i++) {
+            ids.add("node-" + (i + 1));
+        }
+        return new Harness(Map.of(ActiveMqOptions.STORE_GROUPS, String.join(",", ids)), standby);
+    }
+
     static Harness of(Map<String, String> options, boolean... standby) {
         return new Harness(options, standby);
     }

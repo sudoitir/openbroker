@@ -113,7 +113,18 @@ public final class Catalog {
                     ResourceClass.PRODUCER,
                     Set.of(LIST, GET),
                     Optional.of(ActiveMqKinds.CONNECTION),
-                    List.of()));
+                    List.of()),
+            kind(
+                    ActiveMqKinds.NETWORK_BRIDGE,
+                    new KindLabel("Network bridge", "Network bridges"),
+                    ResourceClass.ROUTE,
+                    Set.of(LIST),
+                    Optional.empty(),
+                    List.of(
+                            AttributeSpec.status(ActiveMqKinds.NETWORK_CONNECTOR),
+                            AttributeSpec.status(ActiveMqKinds.DUPLEX),
+                            AttributeSpec.metric(MetricKeys.ENQUEUED.name(), Instrument.COUNTER, MESSAGE),
+                            AttributeSpec.metric(MetricKeys.ACKNOWLEDGED.name(), Instrument.COUNTER, MESSAGE))));
 
     private Catalog() {}
 

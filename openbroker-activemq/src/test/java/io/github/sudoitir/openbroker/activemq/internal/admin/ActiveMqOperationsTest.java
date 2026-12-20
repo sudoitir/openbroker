@@ -361,11 +361,90 @@ class ActiveMqOperationsTest {
 
     @Test
     void withNoLiveNodeEveryNodeFailsAndNothingIsSent() {
-        try (Harness h = Harness.of(true, true)) {
+        try (Harness h = Harness.pair(true, true)) {
             Partial<OperationResult> result = operations(h).execute(Q1, Operation.delete(), Scope.whole());
 
             assertThat(result.failures()).containsKeys(NodeId.of("node-1"), NodeId.of("node-2"));
             assertThat(result.isComplete()).isFalse();
+        }
+    }
+
+    /** Two independent brokers whose addQueue, removeQueue and purge act on each one's own queues. */
+    private static Harness network() {
+        Harness h = Harness.of(false, false);
+        for (FakeBroker broker : h.brokers) {
+            broker.operation("addQueue", a -> {
+                broker.queue(a.get(0).asString(), Map.of());
+                return null;
+            });
+            broker.operation("removeMatchingMessages", a -> 3L);
+        }
+        h.brokers.get(0).queue("q1", Map.of("QueueSize", 4));
+        h.brokers.get(1).queue("q1", Map.of("QueueSize", 6));
+        return h;
+    }
+
+    @Test
+    void aNodeScopedPurgeRunsOnThatNodesBrokerOnly() {
+        try (Harness h = network()) {
+            Partial<OperationResult> result =
+                    operations(h).execute(Q1, Operation.purge(), Scope.node(NodeId.of("node-2")), Precondition.none());
+
+            assertThat(result.outcomes()).containsOnlyKeys(NodeId.of("node-2"));
+            assertThat(result.outcomes()).containsEntry(NodeId.of("node-2"), NodeOutcome.APPLIED);
+            assertThat(h.brokers.get(0).calls()).isEmpty();
+            assertThat(h.brokers.get(1).calls()).hasSize(1);
+        }
+    }
+
+    @Test
+    void aWholePurgeRunsOnEveryBrokerWithOneOutcomePerNodeAndSumsWhatItAffected() {
+        try (Harness h = network()) {
+            Partial<OperationResult> result =
+                    operations(h).execute(Q1, Operation.purge(), Scope.whole(), Precondition.none());
+
+            assertThat(result.outcomes())
+                    .containsEntry(NodeId.of("node-1"), NodeOutcome.APPLIED)
+                    .containsEntry(NodeId.of("node-2"), NodeOutcome.APPLIED);
+            assertThat(result.value().affected()).hasValue(6);
+        }
+    }
+
+    @Test
+    void aWholePreviewSumsTheBrokersAndIsExactOnlyWhenEveryBrokerAnswered() {
+        try (Harness h = network()) {
+            Preview all = operations(h).preview(Q1, Operation.purge(), Scope.whole());
+            h.servers.get(1).close();
+            Preview some = operations(h).preview(Q1, Operation.purge(), Scope.whole());
+
+            assertThat(all.estimate().count()).isEqualTo(Count.exact(10));
+            assertThat(some.estimate().count()).isEqualTo(Count.estimate(4));
+        }
+    }
+
+    @Test
+    void aWholeCreateReachesEveryBrokerAndAnEtagIsCheckedOnceBeforeAnyChange() {
+        try (Harness h = network()) {
+            ResourceId q2 = ResourceId.of("activemq.queue", "q2");
+            Operation create = new Operation.Create(Attributes.empty());
+            Preview preview = operations(h).preview(q2, create, Scope.whole());
+
+            Partial<OperationResult> stale =
+                    operations(h).execute(q2, create, Scope.whole(), Precondition.ifMatch("not-the-etag"));
+            assertThat(h.brokers.get(0).calls())
+                    .as("a stale etag changes nothing")
+                    .isEmpty();
+            assertThat(h.brokers.get(1).calls()).isEmpty();
+            Partial<OperationResult> fresh =
+                    operations(h).execute(q2, create, Scope.whole(), Precondition.ifMatch(preview.etag()));
+
+            assertThat(preview.estimate().count()).isEqualTo(Count.exact(2));
+            assertThat(stale.failures()).containsKeys(NodeId.of("node-1"), NodeId.of("node-2"));
+            assertThat(fresh.outcomes())
+                    .containsEntry(NodeId.of("node-1"), NodeOutcome.APPLIED)
+                    .containsEntry(NodeId.of("node-2"), NodeOutcome.APPLIED);
+            assertThat(h.brokers.get(0).calls()).hasSize(1);
+            assertThat(h.brokers.get(1).calls()).hasSize(1);
         }
     }
 

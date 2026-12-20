@@ -20,8 +20,10 @@ import io.github.sudoitir.openbroker.tck.TckChaos;
 import io.github.sudoitir.openbroker.tck.TckEnvironment;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.testcontainers.DockerClientFactory;
@@ -219,7 +221,10 @@ class ActiveMqChaosIT extends ChaosTck {
     private static ConnectRequest request(List<NodeSpec> nodes) {
         return new ConnectRequest(
                 ActiveMqDriver.SYSTEM,
-                ClusterSpec.ofNodes(nodes),
+                ClusterSpec.ofNodes(nodes)
+                        .withOptions(Map.of(
+                                ActiveMqOptions.STORE_GROUPS,
+                                nodes.stream().map(n -> n.id().value()).collect(Collectors.joining(",")))),
                 CredentialSource.of(Credentials.usernamePassword(TestBroker.USER, TestBroker.PASSWORD)),
                 ConnectOptions.defaults().withTimeouts(Timeouts.fixed(Duration.ofSeconds(1), Duration.ofSeconds(2))));
     }

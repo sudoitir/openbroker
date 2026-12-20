@@ -15,8 +15,15 @@ public final class ActiveMqKinds {
     public static final KindId CONNECTION = KindId.of("activemq.connection");
     public static final KindId CONSUMER = KindId.of("activemq.consumer");
     public static final KindId PRODUCER = KindId.of("activemq.producer");
+    /** A live bridge a broker's network connector holds to a remote broker. */
+    public static final KindId NETWORK_BRIDGE = KindId.of("activemq.network-bridge");
 
     // Native attribute keys.
+
+    /** The name of the network connector that made a bridge. */
+    public static final String NETWORK_CONNECTOR = "activemq.network_connector";
+    /** True when a bridge is the accepting side of a duplex network connector. */
+    public static final String DUPLEX = "activemq.duplex";
 
     /** The client id of a connection or of a durable subscription's owner. */
     public static final String CLIENT_ID = "activemq.client_id";

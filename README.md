@@ -227,7 +227,10 @@ its reason, and never emulated:
 Presence is read from the API versions every broker serves, never from a release label and never by a trial write:
 a feature is available only when each broker that answered serves it, so a cluster in a rolling upgrade is assessed
 at its oldest broker, and a broker that did not answer leaves the feature unknown. Each unavailable capability carries
-its cause (`VERSION`, `MODE` or `CONFIGURATION`) and the release or setting that provides it.
+its cause (`VERSION`, `MODE` or `CONFIGURATION`) and the release or setting that provides it. On a cluster in
+ZooKeeper mode the controller quorum, fenced brokers, eligible leader replicas, share groups, streams groups and
+consumer-protocol groups are unavailable with cause `MODE` ("Only on KRaft clusters") and no remedy, because no
+setting changes the mode.
 
 `verify` checks every broker on the address it advertises, in parallel and within the connect timeout, and
 names each unreached broker and why (the name does not resolve, the connection is refused or times out, TLS
@@ -255,6 +258,16 @@ the API versions it serves (the newest `Produce` and `Fetch` versions mark 2.1, 
   cluster-wide default. Settings are `kafka.config.<name>` attributes, never a secret; `kafka.config_read_only`
   names those only a restart changes and `kafka.config_sources` where each override comes from. `UPDATE` previews
   the change and applies a dynamic setting; a read-only or secret setting is refused before anything is sent.
+- **A refused call names its ACL.** When the cluster refuses an Admin call for authorization, the failure is
+  `PERMISSION_DENIED` and says which call it was and what Kafka checks for it (for example `describeLogDirs`,
+  the Describe operation on the cluster resource). The error metadata carries the same three facts under
+  `kafka.api`, `kafka.acl_operation` and `kafka.acl_resource`.
+- **Unanswered partition attributes.** When Kafka refuses `describeLogDirs` for authorization on every broker, a
+  partition listing still returns every partition, without sizes or replica attributes, and each partition carries
+  `kafka.log_dirs_unavailable` (the refusal) and `kafka.log_dirs_permission` ("Describe on the cluster resource").
+  When Kafka refuses `listPartitionReassignments`, no partition carries `kafka.reassignment`; each carries
+  `kafka.reassignment_unavailable` and `kafka.reassignment_permission`. Any other failure of these calls fails the
+  listing.
 - **Browsing** reads committed records without joining a group.
 - **Messaging.** Senders deduplicate within the producer session (`DeduplicationScope.SESSION`).
   Processors on a consumer or classic group settle by committing offsets, keep per-key order in lanes, and join
@@ -316,8 +329,38 @@ alike.
 
 Each node is declared with an `openwire` data endpoint (`tcp://host:port` or `ssl://host:port`, with no transport
 options) and, optionally, a `jolokia` management endpoint (`http://host:8161/api/jolokia`). The declared nodes are
-one shared-store group: one broker holds the store's lock and serves, and the others wait. The option is
-`activemq.watch_interval` (how often the polling watch reads the broker).
+the brokers of a network, each with a store of its own, unless `activemq.store_groups` says which of them share one
+store. The options are `activemq.watch_interval` (how often the polling watch reads the broker) and
+`activemq.store_groups` (see below).
+
+- **Store groups.** `activemq.store_groups` lists the nodes that share one store: groups separated by `;`, the node
+  ids of a group separated by `,`. In a group one node holds the store's lock and serves, and the others wait; a
+  node in no group is a broker of its own. Each group is one cluster member (a group of several is named by its
+  node ids joined with `+`), and two nodes of one group serving at once are refused (ADR-0046, ADR-0052).
+
+  ```java
+  // One shared-store pair (a primary and its standby):
+  Map.of("activemq.store_groups", "broker-a,broker-b");
+  // A network of two brokers, each a shared-store pair:
+  Map.of("activemq.store_groups", "broker-a1,broker-a2;broker-b1,broker-b2");
+  // A network of independent brokers: no option.
+  ```
+
+  **Migration.** Before 0.23.0 every declared node was one shared-store group. A connection that declares several
+  nodes and no `activemq.store_groups` is now a network: a shared-store pair must declare itself with
+  `activemq.store_groups=<primary>,<standby>`. Without it the standby is reported as a second member that is
+  `STANDBY`, and lists nothing.
+- **Work on a network runs where the scope says.** A call scoped to a node runs on that node's broker. A listing on
+  the whole cluster reads the live node of every broker, in one page with each row placed on its node and each
+  node's outcome in the result; a purge, delete or create on the whole cluster runs on every broker with one outcome
+  per node. A browse, a count and a message action read or change one broker, so on a network scope them to one node
+  (a message by id names its node in its shard). A send on the whole cluster goes to the broker that served last,
+  then the others.
+- **Network links.** `activemq.network-bridge` (class `ROUTE`, route class `LINK`, listing only) lists each live
+  bridge a broker's network connectors hold, named `<connector>/<remote broker>`, with the remote broker as the route's target, the connector's name
+  (`activemq.network_connector`), `activemq.duplex` and the bridge's counters. A connector whose peer is down holds
+  no bridge, so it lists none. Match a bridge's remote broker name to a node's `BrokerName` to draw a link between
+  members.
 
 - **Management is optional.** Recent brokers ship the console bound to the loopback address, limited to the
   `admins` group, checking the `Origin` header and refusing management writes. Each of these, and a missing
@@ -326,9 +369,9 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
 - **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
   copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
   producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
-- **Failover is the driver's.** The driver dials the node that served last, then the others, and names the serving
-  node on every link event; the client's `failover:` transport is not used, and two nodes serving at once are
-  refused (ADR-0046).
+- **Failover is the driver's.** The driver dials the node of a store group that served last, then the others of the
+  group, and names the serving node on every link event; the client's `failover:` transport is not used, and two
+  nodes of one group serving at once are refused (ADR-0046, ADR-0052).
 - **Queue attributes.** Besides the standard ones, an `activemq.queue` carries `activemq.dead_letter`,
   `activemq.producer_flow_control` (whether the broker slows producers when the queue's memory fills),
   `activemq.memory_limit_bytes` and `activemq.max_browse_page_size`, read from the queue's MBean with its other
@@ -338,7 +381,10 @@ one shared-store group: one broker holds the store's lock and serves, and the ot
   there says so in `BrowsePage.bound()`, with the configuration that widens it (ADR-0047). The total of all
   messages is exact; a filtered total is exact only when the window covered the queue.
 - **Message actions report each message.** Actions by id list every message not done; actions by filter use the
-  broker's matching operations; retry runs only on a dead-letter queue.
+  broker's matching operations; retry runs only on a dead-letter queue. A queue is one when the broker says so
+  (`DLQ=true`, which is so only after something was dead-lettered into it) or when it is named `ActiveMQ.DLQ` or
+  starts with `ActiveMQ.DLQ.`, the defaults of the shared and the individual strategy; `activemq.dead_letter` follows
+  the same rule. A custom dead-letter prefix is recognised by the broker's flag alone.
 - **Honest declarations.** No deduplication, so a resend after recovery can duplicate. Retries are managed in the
   client, since the broker counts none itself. A send to a topic with no subscriber succeeds. Scheduled delivery,
   receiving from topics and durable subscriptions, and XPath selectors are `UNIMPLEMENTED`.

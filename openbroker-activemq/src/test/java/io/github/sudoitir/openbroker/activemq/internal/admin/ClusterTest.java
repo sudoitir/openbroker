@@ -11,6 +11,7 @@ import io.github.sudoitir.openbroker.NodeOutcome;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.activemq.ActiveMqMetricKeys;
+import io.github.sudoitir.openbroker.activemq.ActiveMqOptions;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.JolokiaErrors;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.Designation;
@@ -22,6 +23,7 @@ import io.github.sudoitir.openbroker.model.Serving;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class ClusterTest {
@@ -32,7 +34,7 @@ class ClusterTest {
 
     @Test
     void theManagementNodeIsTheFirstThatAnswersAsLiveAndIsRemembered() {
-        try (Harness h = Harness.of(true, false)) {
+        try (Harness h = Harness.pair(true, false)) {
             Cluster.Management first = h.cluster.management(deadline());
 
             assertThat(first.node().id()).isEqualTo(NodeId.of("node-2"));
@@ -49,8 +51,56 @@ class ClusterTest {
     }
 
     @Test
+    void liveGivesOneNodePerGroupAndRemembersEachOne() {
+        try (Harness h = Harness.of(Map.of(ActiveMqOptions.STORE_GROUPS, "node-1,node-2"), true, false, false)) {
+            List<Cluster.Live> live = h.cluster.live(deadline(), h.cluster.nodes());
+
+            assertThat(live).extracting(l -> l.group().id()).containsExactly("node-1+node-2", "node-3");
+            assertThat(live)
+                    .extracting(l -> l.management().node().id())
+                    .containsExactly(NodeId.of("node-2"), NodeId.of("node-3"));
+            assertThat(h.context.serving().last("node-1+node-2")).contains(NodeId.of("node-2"));
+            assertThat(h.context.serving().last("node-3")).contains(NodeId.of("node-3"));
+        }
+    }
+
+    @Test
+    void aGroupWithNoLiveNodeFailsAloneAndTheOthersAnswer() {
+        try (Harness h = Harness.of(Map.of(ActiveMqOptions.STORE_GROUPS, "node-1,node-2"), true, true, false)) {
+            List<Cluster.Live> live = h.cluster.live(deadline(), h.cluster.nodes());
+
+            assertThat(live.get(0).management()).isNull();
+            assertThat(live.get(0).failure().getMessage()).contains("standby");
+            assertThat(live.get(0).nodes()).hasSize(2);
+            assertThat(live.get(1).management().node().id()).isEqualTo(NodeId.of("node-3"));
+        }
+    }
+
+    @Test
+    void liveAmongOneNodeAsksOnlyThatNodesGroup() {
+        try (Harness h = Harness.of(false, false)) {
+            List<Cluster.Live> live =
+                    h.cluster.live(deadline(), List.of(h.cluster.nodes().get(1)));
+
+            assertThat(live).hasSize(1);
+            assertThat(live.getFirst().management().node().id()).isEqualTo(NodeId.of("node-2"));
+            assertThat(h.servers.get(0).received()).isEmpty();
+        }
+    }
+
+    @Test
+    void aSingleManagementNodeCannotBeChosenAmongSeveralBrokers() {
+        try (Harness h = Harness.of(false, false)) {
+            BrokerException e = catchThrowableOfType(BrokerException.class, () -> h.cluster.management(deadline()));
+
+            assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT);
+            assertThat(e.getMessage()).contains("2 brokers");
+        }
+    }
+
+    @Test
     void whenTheLiveNodeStopsAnsweringTheOtherTakesOver() {
-        try (Harness h = Harness.of(false, true)) {
+        try (Harness h = Harness.pair(false, true)) {
             assertThat(h.cluster.management(deadline()).node().id()).isEqualTo(NodeId.of("node-1"));
             h.servers.get(0).close();
             h.brokers.get(1).attributes(FakeBroker.BROKER).put("Slave", false);
@@ -71,7 +121,7 @@ class ClusterTest {
 
     @Test
     void whenNoNodeAnswersTheFirstFailureIsThrown() {
-        try (Harness h = Harness.of(false, false)) {
+        try (Harness h = Harness.pair(false, false)) {
             h.servers.forEach(s -> s.close());
 
             BrokerException e = catchThrowableOfType(BrokerException.class, () -> h.cluster.management(deadline()));
@@ -84,7 +134,7 @@ class ClusterTest {
 
     @Test
     void onlyStandbysIsUnavailable() {
-        try (Harness h = Harness.of(true, true)) {
+        try (Harness h = Harness.pair(true, true)) {
             BrokerException e = catchThrowableOfType(BrokerException.class, () -> h.cluster.management(deadline()));
 
             assertThat(e.status()).isEqualTo(Status.UNAVAILABLE);
@@ -94,7 +144,7 @@ class ClusterTest {
 
     @Test
     void describeSaysWhichNodeServesAndWhichIsStandby() {
-        try (Harness h = Harness.of(true, false)) {
+        try (Harness h = Harness.pair(true, false)) {
             Partial<List<NodeDescription>> described = new ActiveMqNodes(h.cluster).describe(Scope.whole());
 
             assertThat(described.isComplete()).isTrue();
@@ -102,7 +152,7 @@ class ClusterTest {
                     .extracting(d -> d.membership().serving())
                     .containsExactly(Serving.STANDBY, Serving.ACTIVE);
             NodeDescription live = described.value().get(1);
-            assertThat(live.membership().group()).contains(ActiveMqNodes.GROUP);
+            assertThat(live.membership().group()).contains("node-1+node-2");
             assertThat(live.membership().designation()).isEqualTo(Designation.NONE);
             assertThat(live.version()).contains("6.4.0");
             assertThat(live.nativeId()).isEqualTo("localhost");
@@ -130,7 +180,7 @@ class ClusterTest {
 
     @Test
     void aNodeThatCannotBeReadIsPartialNotFatal() {
-        try (Harness h = Harness.of(false, true)) {
+        try (Harness h = Harness.pair(false, true)) {
             h.servers.get(1).close();
 
             Partial<List<NodeDescription>> described = new ActiveMqNodes(h.cluster).describe(Scope.whole());
@@ -154,7 +204,7 @@ class ClusterTest {
 
     @Test
     void twoNodesServingAtOnceIsAFailedPrecondition() {
-        try (Harness h = Harness.of(false, false)) {
+        try (Harness h = Harness.pair(false, false)) {
             BrokerException e = catchThrowableOfType(
                     BrokerException.class, () -> new ActiveMqNodes(h.cluster).describe(Scope.whole()));
 
@@ -164,13 +214,13 @@ class ClusterTest {
     }
 
     @Test
-    void theDeclaredNodesAreOneGroupOfUndesignatedMembers() {
-        try (Harness h = Harness.of(false, true)) {
+    void aDeclaredStoreGroupIsOneMemberOfUndesignatedReplicas() {
+        try (Harness h = Harness.pair(false, true)) {
             Partial<List<ClusterMember>> members = new ActiveMqNodes(h.cluster).members(Scope.whole());
 
             assertThat(members.value()).hasSize(1);
             ClusterMember group = members.value().getFirst();
-            assertThat(group.nativeId()).isEqualTo(ActiveMqNodes.GROUP);
+            assertThat(group.nativeId()).isEqualTo("node-1+node-2");
             assertThat(group.replicas())
                     .hasSize(2)
                     .allSatisfy(r -> assertThat(r.designation()).isEqualTo(Designation.NONE));
