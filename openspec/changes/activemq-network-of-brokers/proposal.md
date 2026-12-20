@@ -33,7 +33,7 @@ Three smaller gaps sit next to it:
   scoped to a node runs on that node's group; a whole-cluster listing reads the live node of every group and reports
   each node's outcome; a whole-cluster write runs on every group with per-node outcomes; a browse on a cluster of more
   than one group must be scoped to one node; a send goes to one live node.
-- **ActiveMQ Classic: network links.** A new kind `activemq.network_bridge` (class `ROUTE`, route class `LINK`) lists
+- **ActiveMQ Classic: network links.** A new kind `activemq.network-bridge` (class `ROUTE`, route class `LINK`) lists
   each live bridge a broker's network connectors hold, read through Jolokia, with the remote broker as a
   `RouteEndpoint.Remote`.
 - **ActiveMQ Classic: dead-letter queues by name.** A queue is a dead-letter queue when the broker says so, or when it

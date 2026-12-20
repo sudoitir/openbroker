@@ -94,7 +94,7 @@ joined with `+` (`broker-a1+broker-a2`). It is `ClusterMember.nativeId` and `Mem
 ```java
 public final class ActiveMqKinds {
     /** A live bridge a broker's network connector holds to a remote broker. */
-    public static final KindId NETWORK_BRIDGE = KindId.of("activemq.network_bridge");
+    public static final KindId NETWORK_BRIDGE = KindId.of("activemq.network-bridge");
     /** The network connector that made the bridge. */
     public static final String NETWORK_CONNECTOR = "activemq.network_connector";
     /** True when the bridge is the accepting side of a duplex connector. */
@@ -104,7 +104,7 @@ public final class ActiveMqKinds {
 
 The kind is `ResourceClass.ROUTE`, verbs `LIST` only. One row per bridge per node:
 
-- id: `activemq.network_bridge/<remote broker name>`, one placement `Placement.instance(<node read>)`;
+- id: `activemq.network-bridge/<remote broker name>`, one placement `Placement.instance(<node read>)`;
 - `StandardAttributes.ROUTE_CLASS = RouteClass.LINK`;
 - `StandardAttributes.ROUTE_TARGET = new RouteEndpoint.Remote(<remote address as tcp://host:port or ssl://host:port,
   or the bridge's reported URI>, <remote broker name>)`; no `ROUTE_SOURCE` (a bridge forwards on demand, for every

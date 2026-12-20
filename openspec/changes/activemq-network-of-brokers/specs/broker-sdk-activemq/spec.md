@@ -139,7 +139,7 @@ connection of one group the whole-cluster scope SHALL work as before.
 ### Requirement: Network bridges are listed as links
 
 The driver SHALL list each live bridge of a broker's network connectors, read through Jolokia, as a resource of kind
-`activemq.network_bridge` (class `ROUTE`, list only) named by the remote broker and placed on the node holding it,
+`activemq.network-bridge` (class `ROUTE`, list only) named by the remote broker and placed on the node holding it,
 with route class `LINK`, a remote target naming the remote broker, the connector's name and its duplex flag. A
 connector whose peer is down SHALL yield no row.
 

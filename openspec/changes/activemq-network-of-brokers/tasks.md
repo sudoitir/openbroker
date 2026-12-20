@@ -83,8 +83,8 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
 
 - [x] 5.1 Write `docs/adr/0052-an-activemq-classic-connection-is-a-network-of-store-groups.md` (design.md, "ADR"), and
   add it to the ADR index if `docs/adr/README.md` lists ADRs.
-- [ ] 5.2 README, ActiveMQ Classic section: the `activemq.store_groups` option with a pair and a network example, the
-  migration, the `activemq.network_bridge` kind, the dead-letter names; Kafka section: the refusal metadata and the
+- [x] 5.2 README, ActiveMQ Classic section: the `activemq.store_groups` option with a pair and a network example, the
+  migration, the `activemq.network-bridge` kind, the dead-letter names; Kafka section: the refusal metadata and the
   unanswered partition attributes.
 - [ ] 5.3 Commits: `feat(activemq)!: connect a network of brokers through store groups` with the `BREAKING CHANGE:`
   migration paragraph; `fix(activemq): recognise ActiveMQ.DLQ by its name`; `fix(artemis): report every message a
