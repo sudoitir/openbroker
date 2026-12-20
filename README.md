@@ -357,7 +357,7 @@ store. The options are `activemq.watch_interval` (how often the polling watch re
   (a message by id names its node in its shard). A send on the whole cluster goes to the broker that served last,
   then the others.
 - **Network links.** `activemq.network-bridge` (class `ROUTE`, route class `LINK`, listing only) lists each live
-  bridge a broker's network connectors hold, with the remote broker as the route's target, the connector's name
+  bridge a broker's network connectors hold, named `<connector>/<remote broker>`, with the remote broker as the route's target, the connector's name
   (`activemq.network_connector`), `activemq.duplex` and the bridge's counters. A connector whose peer is down holds
   no bridge, so it lists none. Match a bridge's remote broker name to a node's `BrokerName` to draw a link between
   members.

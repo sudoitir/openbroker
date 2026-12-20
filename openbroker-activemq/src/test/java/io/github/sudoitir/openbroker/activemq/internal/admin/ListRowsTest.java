@@ -60,7 +60,7 @@ class ListRowsTest {
     }
 
     @Test
-    void aBridgeIsALinkRouteNamedByTheRemoteBrokerAndSaysWhatTheBrokerDidNotReport() {
+    void aBridgeIsALinkRouteNamedByItsConnectorAndTheRemoteBrokerAndSaysWhatTheBrokerDidNotReport() {
         String name = B + ",connector=duplexNetworkConnectors,networkConnectorName=a-to-b,networkBridge=\"b\"";
         JsonNode attributes = json("""
                 {"RemoteBrokerName":"broker-b","RemoteAddress":"localhost/127.0.0.1:61616","LocalBrokerName":"broker-a",\
@@ -70,7 +70,7 @@ class ListRowsTest {
         Resource bridge =
                 parse("activemq.network-bridge", Map.of(name, attributes)).getFirst();
 
-        assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "broker-b"));
+        assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "a-to-b", "broker-b"));
         assertThat(bridge.attributes().get(StandardAttributes.ROUTE_CLASS)).contains(RouteClass.LINK);
         assertThat(bridge.attributes().get(StandardAttributes.ROUTE_SOURCE)).isEmpty();
         assertThat(bridge.attributes().get(StandardAttributes.ROUTE_TARGET))
@@ -81,6 +81,22 @@ class ListRowsTest {
         assertThat(bridge.attributes().get(MetricKeys.ACKNOWLEDGED)).isEmpty();
         assertThat(parse("activemq.network-bridge", Map.of(name, json("{\"RemoteAddress\":\"tcp://x:1\"}"))))
                 .isEmpty();
+    }
+
+    @Test
+    void twoConnectorsToOneBrokerAreTwoBridges() {
+        JsonNode attributes = json("{\"RemoteBrokerName\":\"broker-b\",\"RemoteAddress\":\"tcp://b:61616\"}");
+        Map<String, JsonNode> mbeans = new LinkedHashMap<>();
+        mbeans.put(B + ",connector=networkConnectors,networkConnectorName=queues,networkBridge=\"b1\"", attributes);
+        mbeans.put(B + ",connector=networkConnectors,networkConnectorName=topics,networkBridge=\"b2\"", attributes);
+
+        List<Resource> bridges = parse("activemq.network-bridge", mbeans);
+
+        assertThat(bridges)
+                .extracting(Resource::id)
+                .containsExactlyInAnyOrder(
+                        ResourceId.of("activemq.network-bridge", "queues", "broker-b"),
+                        ResourceId.of("activemq.network-bridge", "topics", "broker-b"));
     }
 
     @Test

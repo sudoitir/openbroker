@@ -169,7 +169,10 @@ public final class ListRows {
         return ResourcePath.of(topic, client, name);
     }
 
-    /** A bridge, named by the broker it reaches; a bridge that does not say which broker it reaches is not listed. */
+    /**
+     * A bridge, named by its network connector and the broker it reaches, so two connectors to one broker are two
+     * bridges; a bridge that does not say which broker it reaches is not listed.
+     */
     private static @Nullable ResourcePath bridge(Map<String, String> keys, JsonNode a, Attributes.Builder out) {
         String remote = text(a, "RemoteBrokerName");
         if (remote == null) {
@@ -186,7 +189,7 @@ public final class ListRows {
         out.putRaw(ActiveMqKinds.DUPLEX, flag(a, "CreatedByDuplex"));
         reported(out, MetricKeys.ENQUEUED, a, "EnqueueCounter");
         reported(out, MetricKeys.ACKNOWLEDGED, a, "DequeueCounter");
-        return ResourcePath.of(remote);
+        return connector == null ? ResourcePath.of(remote) : ResourcePath.of(connector, remote);
     }
 
     /**

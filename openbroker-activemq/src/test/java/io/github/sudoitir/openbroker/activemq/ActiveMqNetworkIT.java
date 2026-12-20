@@ -180,7 +180,7 @@ class ActiveMqNetworkIT {
 
         assertThat(onA).hasSize(1);
         Resource bridge = onA.getFirst();
-        assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "broker-b"));
+        assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "a-to-b", "broker-b"));
         assertThat(bridge.attributes().get(StandardAttributes.ROUTE_CLASS)).contains(RouteClass.LINK);
         assertThat(bridge.attributes().get(StandardAttributes.ROUTE_TARGET))
                 .hasValueSatisfying(t -> assertThat(t)
