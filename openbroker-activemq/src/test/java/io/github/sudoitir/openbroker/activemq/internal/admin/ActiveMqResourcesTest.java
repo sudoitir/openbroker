@@ -177,7 +177,7 @@ class ActiveMqResourcesTest {
 
             assertThat(page.value().items()).hasSize(1);
             Resource bridge = page.value().items().getFirst();
-            assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "broker-b"));
+            assertThat(bridge.id()).isEqualTo(ResourceId.of("activemq.network-bridge", "a-to-b", "broker-b"));
             assertThat(bridge.attributes().get(StandardAttributes.ROUTE_CLASS)).contains(RouteClass.LINK);
             assertThat(bridge.attributes().get(StandardAttributes.ROUTE_TARGET))
                     .contains(new RouteEndpoint.Remote(URI.create("tcp://broker-b:61616"), "broker-b"));
