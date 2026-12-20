@@ -83,7 +83,8 @@ class KafkaPreKRaftIT {
 
         assertThat(quorum.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
         assertThat(protocol.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
-        assertThat(protocol.reason()).contains("Kafka 4.0 or later");
+        assertThat(protocol.cause()).hasValue(Assessment.Cause.MODE);
+        assertThat(protocol.reason()).startsWith("Only on KRaft clusters");
     }
 
     @Test
