@@ -8,9 +8,16 @@ import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Partial;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.messaging.Disposition;
+import io.github.sudoitir.openbroker.messaging.Message;
+import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.Receiver;
+import io.github.sudoitir.openbroker.messaging.ReceiverOptions;
+import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.NodeDescription;
@@ -182,5 +189,33 @@ class ActiveMqNetworkIT {
                                 r -> assertThat(r.name()).isEqualTo("broker-b")));
         assertThat(bridge.attributes().raw(ActiveMqKinds.NETWORK_CONNECTOR)).contains("a-to-b");
         assertThat(bridge.placements().getFirst().node()).isEqualTo(A);
+    }
+
+    @Test
+    void aMessageDeadLetteredOnABrokerCanBeRetriedFromActiveMqDlqAlthoughItsFlagWasNeverRead() {
+        ResourceId orders = ResourceId.of("activemq.queue", "network.dlq-source");
+        ResourceId dlq = ResourceId.of("activemq.queue", "ActiveMQ.DLQ");
+        connection.messages().send(SendTarget.subscription(orders), Scope.node(B), text("poison"));
+        try (Receiver receiver =
+                connection.transport().orElseThrow().receiver(orders, Scope.node(B), ReceiverOptions.consume())) {
+            List<Message> got = receiver.receive(1, Duration.ofSeconds(15));
+            assertThat(got).hasSize(1);
+            receiver.settle(got.getFirst(), new Disposition.Reject(Optional.empty()));
+        }
+        eventually(() -> queues("ActiveMQ.DLQ"), rows -> !rows.isEmpty());
+
+        Partial<BulkOutcome> retried = connection
+                .messages()
+                .bulk(dlq, Scope.node(B), new Selection.All(Optional.empty()), new MessageAction.Retry());
+
+        assertThat(retried.value().done()).isEqualTo(1);
+        assertThat(eventually(
+                        () -> connection
+                                .messages()
+                                .count(orders, Scope.node(B), Optional.empty())
+                                .value()
+                                .count(),
+                        count -> count.equals(Count.exact(1))))
+                .isEqualTo(Count.exact(1));
     }
 }

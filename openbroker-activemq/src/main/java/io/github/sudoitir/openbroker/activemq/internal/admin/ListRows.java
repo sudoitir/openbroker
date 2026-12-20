@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.activemq.internal.admin;
 
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
+import io.github.sudoitir.openbroker.activemq.internal.DeadLetters;
 import io.github.sudoitir.openbroker.activemq.internal.jolokia.MBeans;
 import io.github.sudoitir.openbroker.model.AttributeKey;
 import io.github.sudoitir.openbroker.model.Attributes;
@@ -118,7 +119,7 @@ public final class ListRows {
         out.put(StandardAttributes.DURABLE, true)
                 .put(StandardAttributes.PAUSED, flag(a, "Paused"))
                 .put(StandardAttributes.DELIVERY, new DeliveryModes(Set.of(Delivery.POINT_TO_POINT)))
-                .putRaw(ActiveMqKinds.DEAD_LETTER, flag(a, "DLQ"));
+                .putRaw(ActiveMqKinds.DEAD_LETTER, DeadLetters.is(name, flag(a, "DLQ")));
         metric(out, MetricKeys.BACKLOG, a, "QueueSize");
         metric(out, MetricKeys.CONSUMER_COUNT, a, "ConsumerCount");
         metric(out, MetricKeys.PRODUCER_COUNT, a, "ProducerCount");

@@ -9,6 +9,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.activemq.JolokiaRequest;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
+import io.github.sudoitir.openbroker.activemq.internal.DeadLetters;
 import io.github.sudoitir.openbroker.activemq.internal.Names;
 import io.github.sudoitir.openbroker.activemq.internal.NodeHandle;
 import io.github.sudoitir.openbroker.activemq.internal.QueueAdmin;
@@ -82,7 +83,7 @@ final class ActiveMqAdmin implements QueueAdmin {
 
     @Override
     public boolean isDeadLetterQueue(ResourceId queue, Scope scope) {
-        return ListRows.flag(attributes(queue, scope, "DLQ"), "DLQ");
+        return DeadLetters.is(queue.name(), ListRows.flag(attributes(queue, scope, "DLQ"), "DLQ"));
     }
 
     @Override
@@ -186,7 +187,7 @@ final class ActiveMqAdmin implements QueueAdmin {
     }
 
     private void requireRetryable(Session s, ResourceId queue, MessageAction action) {
-        if (action instanceof MessageAction.Retry && !isDeadLetter(s)) {
+        if (action instanceof MessageAction.Retry && !isDeadLetter(s, queue)) {
             throw new BrokerException(
                     Status.FAILED_PRECONDITION,
                     ErrorInfo.of(ErrorReasons.PRECONDITION_FAILED),
@@ -197,12 +198,12 @@ final class ActiveMqAdmin implements QueueAdmin {
         }
     }
 
-    private boolean isDeadLetter(Session s) {
+    private boolean isDeadLetter(Session s, ResourceId queue) {
         JolokiaResponse read = s.jolokia.single(JolokiaRequest.read(s.mbean, "DLQ"));
         if (!read.ok()) {
             throw JolokiaErrors.refusal(s.jolokia.node(), read, "read DLQ");
         }
-        return ListRows.flag(read.value(), "DLQ");
+        return DeadLetters.is(queue.name(), ListRows.flag(read.value(), "DLQ"));
     }
 
     private JsonNode attributes(ResourceId queue, Scope scope, String... attributes) {

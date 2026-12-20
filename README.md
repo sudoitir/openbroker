@@ -368,7 +368,10 @@ store. The options are `activemq.watch_interval` (how often the polling watch re
   there says so in `BrowsePage.bound()`, with the configuration that widens it (ADR-0047). The total of all
   messages is exact; a filtered total is exact only when the window covered the queue.
 - **Message actions report each message.** Actions by id list every message not done; actions by filter use the
-  broker's matching operations; retry runs only on a dead-letter queue.
+  broker's matching operations; retry runs only on a dead-letter queue. A queue is one when the broker says so
+  (`DLQ=true`, which is so only after something was dead-lettered into it) or when it is named `ActiveMQ.DLQ` or
+  starts with `ActiveMQ.DLQ.`, the defaults of the shared and the individual strategy; `activemq.dead_letter` follows
+  the same rule. A custom dead-letter prefix is recognised by the broker's flag alone.
 - **Honest declarations.** No deduplication, so a resend after recovery can duplicate. Retries are managed in the
   client, since the broker counts none itself. A send to a topic with no subscriber succeeds. Scheduled delivery,
   receiving from topics and durable subscriptions, and XPath selectors are `UNIMPLEMENTED`.

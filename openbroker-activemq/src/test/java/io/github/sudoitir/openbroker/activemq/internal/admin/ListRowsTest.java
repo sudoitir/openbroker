@@ -84,6 +84,29 @@ class ListRowsTest {
     }
 
     @Test
+    void aQueueIsADeadLetterQueueWhenTheBrokerSaysSoOrItsNameDoes() {
+        Map<String, JsonNode> mbeans = new LinkedHashMap<>();
+        for (String name : List.of("ActiveMQ.DLQ", "ActiveMQ.DLQ.Queue.orders", "ActiveMQ.DLQX", "rd.compat.dlqtest")) {
+            mbeans.put(
+                    B + ",destinationType=Queue,destinationName=" + name,
+                    json("{\"Name\":\"" + name + "\",\"DLQ\":false}"));
+        }
+        mbeans.put(B + ",destinationType=Queue,destinationName=custom", json("{\"Name\":\"custom\",\"DLQ\":true}"));
+
+        List<Resource> rows = parse("activemq.queue", mbeans);
+
+        assertThat(rows)
+                .extracting(r -> r.id().name() + "="
+                        + r.attributes().raw(ActiveMqKinds.DEAD_LETTER).orElseThrow())
+                .containsExactly(
+                        "ActiveMQ.DLQ=true",
+                        "ActiveMQ.DLQ.Queue.orders=true",
+                        "ActiveMQ.DLQX=false",
+                        "rd.compat.dlqtest=false",
+                        "custom=true");
+    }
+
+    @Test
     void aQueueIsDurablePointToPointWithItsCounters() {
         JsonNode attributes = json("""
                 {"Name":"q1","QueueSize":3,"EnqueueCount":31,"DequeueCount":28,"ConsumerCount":1,"ProducerCount":2,\

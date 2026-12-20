@@ -70,6 +70,41 @@ class ActiveMqAdminTest {
     }
 
     @Test
+    void aQueueNamedActiveMqDlqIsADeadLetterQueueWhateverItsFlagSaysAndRetryIsSent() {
+        try (Harness h = harness()) {
+            FakeBroker broker = h.brokers.getFirst();
+            broker.queue("ActiveMQ.DLQ", Map.of("DLQ", false));
+            broker.queue("ActiveMQ.DLQ.Queue.orders", Map.of("DLQ", false));
+            broker.queue("rd.compat.dlqtest", Map.of("DLQ", false));
+            broker.operation("retryMessages", a -> 1L);
+            ActiveMqAdmin admin = new ActiveMqAdmin(h.cluster);
+
+            assertThat(admin.isDeadLetterQueue(ResourceId.of("activemq.queue", "ActiveMQ.DLQ"), Scope.whole()))
+                    .isTrue();
+            assertThat(admin.isDeadLetterQueue(
+                            ResourceId.of("activemq.queue", "ActiveMQ.DLQ.Queue.orders"), Scope.whole()))
+                    .isTrue();
+            assertThat(admin.isDeadLetterQueue(ResourceId.of("activemq.queue", "rd.compat.dlqtest"), Scope.whole()))
+                    .isFalse();
+            assertThat(admin.actOnMatching(
+                                    ResourceId.of("activemq.queue", "ActiveMQ.DLQ"),
+                                    Scope.whole(),
+                                    Optional.empty(),
+                                    new MessageAction.Retry())
+                            .done())
+                    .isEqualTo(1);
+            BrokerException refused = catchThrowableOfType(
+                    BrokerException.class,
+                    () -> admin.actOnMatching(
+                            ResourceId.of("activemq.queue", "rd.compat.dlqtest"),
+                            Scope.whole(),
+                            Optional.empty(),
+                            new MessageAction.Retry()));
+            assertThat(refused.getMessage()).contains("not a dead-letter queue");
+        }
+    }
+
+    @Test
     void theBrowseWindowIsReadWithTheSizeAndAbsentWhenTheBrokerDoesNotSayIt() {
         try (Harness h = harness()) {
             h.brokers.getFirst().queue("q2", Map.of("QueueSize", 7, "MaxBrowsePageSize", 400));

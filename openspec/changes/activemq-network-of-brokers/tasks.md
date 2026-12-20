@@ -41,7 +41,7 @@ the TCK and the ITs against real brokers. Paths are relative to the repo root; `
   (class `ROUTE`, `LIST` only); read bridges in `ActiveMqResources` (one search and one batched read per live node,
   both connector types) and map them in `ListRows` (design.md, "network bridges"). Check: `-Dtest=ListRowsTest` with a
   recorded Jolokia answer for a bridge.
-- [ ] 2.2 One rule for dead-letter queues (`DLQ` attribute, `ActiveMQ.DLQ`, prefix `ActiveMQ.DLQ.`) used by
+- [x] 2.2 One rule for dead-letter queues (`DLQ` attribute, `ActiveMQ.DLQ`, prefix `ActiveMQ.DLQ.`) used by
   `ListRows.queue` and `ActiveMqAdmin.isDeadLetter`/`isDeadLetterQueue`. Check: `-Dtest=ListRowsTest` and
   `-Dtest=ActiveMqAdminTest` (retry from `ActiveMQ.DLQ` with `DLQ=false` is sent; from `rd.compat.dlqtest` refused).
 - [x] 2.3 Fixture: a two-broker network with a duplex network connector (two containers from `TestBroker`, an
