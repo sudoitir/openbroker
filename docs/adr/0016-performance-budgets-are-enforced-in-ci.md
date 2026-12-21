@@ -1,6 +1,6 @@
 # ADR-0016: Performance budgets are enforced in CI
 
-- **Status**: accepted
+- **Status**: accepted; its gate on the p99 latency is replaced by [ADR-0053](0053-p99-latency-is-reported-not-gated.md)
 - **Date**: 2026-10-21
 - **Deciders**: Mahdi Amirabdollahi
 
