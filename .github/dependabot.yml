@@ -18,6 +18,14 @@ updates:
     cooldown:
       default-days: 3
       semver-major-days: 14
+    ignore:
+      # Built on the versions Spring Boot manages, so they move with Boot, by hand (ADR-0053).
+      - dependency-name: "tools.jackson:jackson-bom"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "com.rabbitmq:amqp-client"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: "io.opentelemetry:*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]

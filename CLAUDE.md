@@ -52,7 +52,7 @@ Change one with a reason, everywhere it applies. Secure by default (4) and namin
 - SemVer. `0.x`: a breaking API change raises the minor version; `scripts/ci/api-check.sh` checks it
   with japicmp against the last release's tag. `@Incubating` types are exempt. A release is a run of the `Release`
   workflow with the version, started by whoever holds the rights to run it; it runs the whole broker matrix,
-  publishes to Maven Central and tags `vX.Y.Z`, and a tag never causes a release (ADR-0048, ADR-0054).
+  publishes to Maven Central and tags `vX.Y.Z`, and a tag never causes a release (ADR-0048, ADR-0055).
 - CI: `verify.yml` holds the jobs and `.github/ci/matrix.json` the broker images; a row marked `full` runs only before a
   release. A test that needed a rerun is listed in the job summary: fix its cause.
 - Commits: `.claude/rules/05-commits.md`.

@@ -244,7 +244,7 @@ jobs:
         run: scripts/ci/flaky-tests.py "$TITLE"
 
   # The messaging client against its performance budgets: allocation per message is a hard gate, throughput has a wide
-  # margin and p99 latency is reported (ADR-0053). The recorded budgets file is the candidate for new baselines.
+  # margin and p99 latency is reported (ADR-0054). The recorded budgets file is the candidate for new baselines.
   bench:
     needs: build
     if: needs.build.outputs.code == 'true' && github.event_name != 'push'

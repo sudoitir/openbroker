@@ -35,7 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>Throughput may not fall below 50% of the baseline. Shared runners are noisy, so this catches
  *       a collapse, not drift.
  *   <li>The p99 latency is reported beside its baseline and marked above twice it, and never fails
- *       the run: on a shared runner it follows the neighbours, not the code (ADR-0053).
+ *       the run: on a shared runner it follows the neighbours, not the code (ADR-0054).
  * </ul>
  *
  * A benchmark with no baseline prints its measured values and passes. {@code -Dbudgets.record=path}

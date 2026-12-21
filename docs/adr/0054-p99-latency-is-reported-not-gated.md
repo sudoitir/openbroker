@@ -1,4 +1,4 @@
-# ADR-0053: The p99 latency is reported, not gated
+# ADR-0054: The p99 latency is reported, not gated
 
 - **Status**: accepted; amends [ADR-0016](0016-performance-budgets-are-enforced-in-ci.md)
 - **Date**: 2026-12-21

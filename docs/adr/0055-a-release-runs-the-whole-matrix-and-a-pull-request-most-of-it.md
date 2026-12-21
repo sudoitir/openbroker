@@ -1,4 +1,4 @@
-# ADR-0054: A release runs the whole matrix, a pull request most of it
+# ADR-0055: A release runs the whole matrix, a pull request most of it
 
 - **Status**: accepted; amends [ADR-0017](0017-chaos-is-part-of-the-tck.md) and
   [ADR-0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md)

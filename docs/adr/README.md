@@ -54,5 +54,6 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0050](0050-client-quotas-and-kafka-connect-are-kafka-facets.md) Client quotas and Kafka Connect are Kafka facets
 - [0051](0051-kafka-2-1-is-the-floor-and-features-are-read-from-every-brokers-api-versions.md) Kafka 2.1 is the floor, and features are read from every broker's API versions (supersedes 0032)
 - [0052](0052-an-activemq-classic-connection-is-a-network-of-store-groups.md) An ActiveMQ Classic connection is a network of store groups (supersedes the shared-store group of 0046)
-- [0053](0053-p99-latency-is-reported-not-gated.md) The p99 latency is reported, not gated (amends 0016)
-- [0054](0054-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md) A release runs the whole matrix, a pull request most of it (amends 0017 and 0048)
+- [0053](0053-libraries-shared-with-spring-boot-are-built-on-the-versions-it-manages.md) Libraries shared with Spring Boot are built on the versions it manages
+- [0054](0054-p99-latency-is-reported-not-gated.md) The p99 latency is reported, not gated (amends 0016)
+- [0055](0055-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md) A release runs the whole matrix, a pull request most of it (amends 0017 and 0048)

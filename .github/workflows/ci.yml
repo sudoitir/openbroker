@@ -1,7 +1,7 @@
 name: CI
 
 # Pull requests carry the verification (verify.yml); a push to main only builds and saves the Maven cache. A release is
-# a run of the Release workflow, which runs the whole matrix first (release.yml, ADR-0048 and ADR-0054).
+# a run of the Release workflow, which runs the whole matrix first (release.yml, ADR-0048 and ADR-0055).
 on:
   push:
     branches: [main]

@@ -1,7 +1,7 @@
 # ADR-0017: Chaos is part of the TCK
 
 - **Status**: accepted; when chaos runs on the oldest broker is amended by
-  [ADR-0054](0054-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md)
+  [ADR-0055](0055-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md)
 - **Date**: 2026-10-21
 - **Deciders**: Mahdi Amirabdollahi
 
