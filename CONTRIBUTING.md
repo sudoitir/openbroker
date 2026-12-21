@@ -13,7 +13,7 @@ Java 25 and the Maven wrapper:
 ```
 
 `./mvnw verify` also runs the TCK against real brokers with Testcontainers, so it needs Docker and is slow. CI runs it on
-every pull request; on a workstation run only the part you changed.
+every pull request.
 
 ## Run one test
 
@@ -32,8 +32,8 @@ carries `!` and a `BREAKING CHANGE:` paragraph with the migration. Open a pull r
 
 ## Decisions
 
-A significant decision gets an ADR in [docs/adr/](docs/adr/README.md), written from [the template](docs/adr/000-template.md) with the next free
-number. An accepted ADR is superseded by a new one, never edited. A driver gap is fixed in the SDK for every driver, never worked around in one driver.
+[docs/adr/](docs/adr/README.md) records past decisions and why they were made. You may propose a better one: write an ADR from
+[the template](docs/adr/000-template.md) when a later reader would be surprised, and mark the old one superseded. A driver gap is fixed in the SDK for every driver, never worked around in one driver.
 
 ## A new driver
 
