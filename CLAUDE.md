@@ -21,7 +21,9 @@ Apache-2.0, public.
 | `openbroker-spring-boot-autoconfigure` | Spring Boot 4 auto-configuration: connections, health, metrics, tracing, lifecycle | api; Spring Boot, the drivers and telemetry optional |
 | `openbroker-spring-boot-starter` | Pom of the autoconfigure module and `openbroker-support`; applications add the drivers | autoconfigure, support |
 
-## Non-negotiables
+## Design rules
+
+Change one with a reason, everywhere it applies. Secure by default (4) and naming no consumer (6) are fixed.
 
 1. **Framework-free.** No Spring, no DI container, no logging framework (`System.Logger`).
    `openbroker-api` depends on nothing but JSpecify. The one exception is the two Spring modules
@@ -44,7 +46,8 @@ Apache-2.0, public.
 
 ## Process
 
-- OpenSpec for every change (`openspec/`); ADRs in `docs/adr/` (Nygard, `000-template.md`).
+- `docs/adr/` and `openspec/specs/` are reference: what was decided and why at the time. They do not bind new work. Write an
+  ADR when a later reader would be surprised, and mark the one it replaces as superseded.
 - Library facts through `npx ctx7@latest`, never memory.
 - SemVer. `0.x`: a breaking API change raises the minor version; japicmp checks it against
   `openbroker.previous.version`. `@Incubating` types are exempt. A release is a run of the `Release`
@@ -56,7 +59,7 @@ Apache-2.0, public.
 
 ```bash
 ./mvnw -pl openbroker-api test         # one module; run one test class with -Dtest=<Class>
-./mvnw verify                          # build, unit tests, TCK against real brokers (needs Docker); CI runs it, not a workstation
+./mvnw verify                          # build, unit tests, TCK against real brokers (needs Docker); CI runs it too
 ./mvnw process-sources                 # format (Palantir; the BOM has no formatter, so not spotless:apply)
 ./mvnw -DskipTests install             # install a local SNAPSHOT for a consumer under development (skips the ITs too)
 ```
