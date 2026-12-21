@@ -280,7 +280,7 @@ public abstract class OpenBrokerTck {
         }
     }
 
-    /** Everything the driver logs, at any level, while a sign-in is refused. */
+    /** What reaches {@code java.util.logging}, at any level, while the management plane refuses a sign-in. */
     @Test
     void aWrongPasswordNeverReachesTheLogs() {
         String wrong = "tck-wrong-" + UUID.randomUUID();
@@ -298,7 +298,7 @@ public abstract class OpenBrokerTck {
             public void close() {}
         };
         recorder.setLevel(Level.ALL);
-        Logger logger = Logger.getLogger("io.github.sudoitir.openbroker");
+        Logger logger = Logger.getLogger("");
         Level before = logger.getLevel();
         logger.setLevel(Level.ALL);
         logger.addHandler(recorder);

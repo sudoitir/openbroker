@@ -147,8 +147,9 @@ public final class AmqpFactory {
         } else {
             factory.setSslContextFactory(name -> material.context());
             factory.setSocketFactory(material.context().getSocketFactory());
-            // Either setter turns host name verification on by adding to the socket configurator; the default one
-            // does not verify, and the certificate is still checked against the material's trust.
+            // Setting a TLS context turns host name verification on through the socket configurator (so does the
+            // socket factory from 5.38). The default configurator does not verify the name; the certificate is still
+            // checked against the material's trust.
             factory.setSocketConfigurator(SocketConfigurators.defaultConfigurator());
         }
         if (!material.protocols().isEmpty() || !material.cipherSuites().isEmpty()) {

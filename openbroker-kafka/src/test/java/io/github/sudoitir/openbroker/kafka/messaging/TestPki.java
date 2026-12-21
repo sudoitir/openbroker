@@ -114,6 +114,23 @@ final class TestPki {
         return dir.resolve(name);
     }
 
+    /** The client certificate with the JVM's own trust, which does not have this authority. */
+    SSLContext distrustingContext() {
+        try {
+            KeyStore keys = KeyStore.getInstance("PKCS12");
+            try (var in = Files.newInputStream(file("client.p12"))) {
+                keys.load(in, PASSWORD.toCharArray());
+            }
+            KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+            keyManagers.init(keys, PASSWORD.toCharArray());
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(keyManagers.getKeyManagers(), null, null);
+            return context;
+        } catch (Exception e) {
+            throw new IllegalStateException("Could not build the TLS context", e);
+        }
+    }
+
     /** A TLS context that trusts the authority and, when {@code client} is true, presents the client certificate. */
     SSLContext context(boolean client) {
         try {

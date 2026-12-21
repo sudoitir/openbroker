@@ -141,13 +141,18 @@ final class TestBroker {
     }
 
     static SSLContext clientContext() {
+        return clientContext(true);
+    }
+
+    /** The client certificate; without {@code trusting}, with the JVM's own trust, which lacks the test authority. */
+    static SSLContext clientContext(boolean trusting) {
         try {
             KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             keyManagers.init(store("tls/client.p12"), STORE_PASSWORD.toCharArray());
             TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             trust.init(store("tls/truststore.p12"));
             SSLContext context = SSLContext.getInstance("TLS");
-            context.init(keyManagers.getKeyManagers(), trust.getTrustManagers(), null);
+            context.init(keyManagers.getKeyManagers(), trusting ? trust.getTrustManagers() : null, null);
             return context;
         } catch (GeneralSecurityException | IOException e) {
             throw new IllegalStateException("The test TLS stores cannot be read; run tls/regenerate.sh", e);

@@ -29,7 +29,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 /**
  * The Core TLS acceptor: a certificate for another host is refused, and verification is off only where the caller's
  * TLS material says so. The broker's certificate names {@code localhost} and {@code 127.0.0.1}; the test host also
- * answers on {@code 127.0.0.2}, which it does not name.
+ * answers on {@code 127.0.0.2}, which it does not name. The Core client reports a failed handshake only as not connected,
+ * so each refusal here differs from an accepted case in one thing: the host, the verification or the trust.
  */
 @Testcontainers
 class ArtemisTlsIT {
@@ -84,8 +85,8 @@ class ArtemisTlsIT {
     }
 
     @Test
-    void anAuthorityTheMaterialDoesNotTrustIsRefusedEvenWithoutHostNameVerification() throws Exception {
-        TlsMaterial untrusting = material(SSLContext.getDefault(), false);
+    void anAuthorityTheMaterialDoesNotTrustIsRefusedEvenWithoutHostNameVerification() {
+        TlsMaterial untrusting = material(TestBroker.clientContext(false), false);
         assertThatThrownBy(() -> send(BROKER.getHost(), untrusting)).isInstanceOf(BrokerException.class);
     }
 }

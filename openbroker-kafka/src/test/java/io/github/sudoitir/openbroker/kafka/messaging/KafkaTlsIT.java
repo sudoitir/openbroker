@@ -14,6 +14,7 @@ import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Endpoint;
+import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.TlsMaterial;
 import io.github.sudoitir.openbroker.TlsProvider;
@@ -39,7 +40,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
-import javax.net.ssl.SSLContext;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.junit.jupiter.api.AfterAll;
@@ -209,6 +209,10 @@ class KafkaTlsIT {
         }
     }
 
+    private static void refusedByTls(BrokerException e) {
+        assertThat(e.reason()).isEqualTo(ErrorReasons.TLS_HANDSHAKE_FAILED);
+    }
+
     /** Kafka's transport always verifies: the test host also answers on 127.0.0.2, which the certificate omits. */
     @Test
     void aHostTheCertificateDoesNotNameIsRefusedEvenWhenTheMaterialTurnsVerificationOff() {
@@ -221,21 +225,20 @@ class KafkaTlsIT {
                             send(connection, subscription);
                         }
                     })
-                    .isInstanceOf(BrokerException.class)
-                    .hasStackTraceContaining("127.0.0.2");
+                    .isInstanceOfSatisfying(BrokerException.class, KafkaTlsIT::refusedByTls);
         }
     }
 
     @Test
-    void anAuthorityTheMaterialDoesNotTrustIsRefused() throws Exception {
+    void anAuthorityTheMaterialDoesNotTrustIsRefused() {
         ResourceId subscription = SharedKafka.group(topic());
-        TlsMaterial untrusting = TlsMaterial.of("untrusting", SSLContext.getDefault());
+        TlsMaterial untrusting = TlsMaterial.of("untrusting", pki.distrustingContext());
         assertThatThrownBy(() -> {
                     try (ClusterConnection connection = connect(TlsProvider.of(untrusting))) {
                         send(connection, subscription);
                     }
                 })
-                .isInstanceOf(BrokerException.class);
+                .isInstanceOfSatisfying(BrokerException.class, KafkaTlsIT::refusedByTls);
     }
 
     @Test
