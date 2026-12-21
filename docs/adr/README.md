@@ -17,8 +17,8 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0013](0013-push-processing-runs-in-lanes-on-virtual-threads.md) Push processing runs in lanes on virtual threads
 - [0014](0014-retries-default-to-the-systems-policy-managed-retries-run-in-the-client.md) Retries default to the system's policy; managed retries run in the client (superseded in part by 0021)
 - [0015](0015-telemetry-goes-through-a-hook-with-opentelemetry-in-an-optional-module.md) Telemetry goes through a hook, with OpenTelemetry in an optional module
-- [0016](0016-performance-budgets-are-enforced-in-ci.md) Performance budgets are enforced in CI
-- [0017](0017-chaos-is-part-of-the-tck.md) Chaos is part of the TCK
+- [0016](0016-performance-budgets-are-enforced-in-ci.md) Performance budgets are enforced in CI (its p99 gate is replaced by 0053)
+- [0017](0017-chaos-is-part-of-the-tck.md) Chaos is part of the TCK (amended by 0054)
 - [0018](0018-the-kafka-mapping-and-its-honest-destructive-operations.md) The Kafka mapping and its honest destructive operations (superseded in part by 0031)
 - [0019](0019-kafka-settles-by-offset-and-runs-keys-in-lanes.md) Kafka settles by offset and runs keys in lanes
 - [0020](0020-deduplication-is-declared-as-a-scope.md) Deduplication is declared as a scope
@@ -49,8 +49,10 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0045](0045-a-topic-delete-removes-its-groups-offsets.md) A topic delete removes its groups' offsets
 - [0046](0046-the-activemq-classic-mapping-jolokia-openwire-and-a-declared-shared-store-group.md) The ActiveMQ Classic mapping: Jolokia, OpenWire and a declared shared-store group
 - [0047](0047-a-browse-page-says-when-the-system-bounded-it.md) A browse page says when the system bounded it
-- [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009)
+- [0048](0048-a-release-is-run-through-the-workflow-by-whoever-holds-the-rights.md) A release is run through the workflow by whoever holds the rights (supersedes 0009, amended by 0054)
 - [0049](0049-a-node-reports-its-message-store-quota-apart-from-its-disk.md) A node reports its message store quota apart from its disk
 - [0050](0050-client-quotas-and-kafka-connect-are-kafka-facets.md) Client quotas and Kafka Connect are Kafka facets
 - [0051](0051-kafka-2-1-is-the-floor-and-features-are-read-from-every-brokers-api-versions.md) Kafka 2.1 is the floor, and features are read from every broker's API versions (supersedes 0032)
 - [0052](0052-an-activemq-classic-connection-is-a-network-of-store-groups.md) An ActiveMQ Classic connection is a network of store groups (supersedes the shared-store group of 0046)
+- [0053](0053-p99-latency-is-reported-not-gated.md) The p99 latency is reported, not gated (amends 0016)
+- [0054](0054-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md) A release runs the whole matrix, a pull request most of it (amends 0017 and 0048)
