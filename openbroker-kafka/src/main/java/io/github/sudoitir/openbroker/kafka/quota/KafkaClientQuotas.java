@@ -43,6 +43,7 @@ public final class KafkaClientQuotas implements ClientQuotas {
             "A default also covers every entity without a quota of its own, and the cluster cannot list those.";
     private static final long SETTLE_MILLIS = 5_000;
     private static final long POLL_MILLIS = 100;
+    private static final int SETTLED_READS = 5;
 
     private final KafkaCluster cluster;
 
@@ -124,15 +125,25 @@ public final class KafkaClientQuotas implements ClientQuotas {
         });
     }
 
-    /** The entity's limits once they read as {@code expected}, or as they read after a few seconds. */
+    /**
+     * The entity's limits once they read as {@code expected}, or as they read after a few seconds. Each read goes to a
+     * broker the client picks, and one broker trails another by a moment, so several reads in a row must agree: the
+     * caller's next preview may be answered by the last one to hear of the change.
+     */
     private Map<String, Double> settled(
             Admin admin, Await await, Deadline deadline, QuotaEntity entity, Map<String, Double> expected) {
         long until = System.nanoTime() + SETTLE_MILLIS * 1_000_000;
         Map<String, Double> read =
                 describe(admin, await, ClientQuotaFilter.all()).getOrDefault(entity, Map.of());
-        while (!read.equals(expected)
+        int agreed = read.equals(expected) ? 1 : 0;
+        while (agreed < SETTLED_READS
                 && System.nanoTime() < until
                 && !deadline.expired(cluster.options().clock())) {
+            if (agreed > 0) {
+                read = describe(admin, await, ClientQuotaFilter.all()).getOrDefault(entity, Map.of());
+                agreed = read.equals(expected) ? agreed + 1 : 0;
+                continue;
+            }
             try {
                 Thread.sleep(POLL_MILLIS);
             } catch (InterruptedException e) {
@@ -140,6 +151,7 @@ public final class KafkaClientQuotas implements ClientQuotas {
                 throw Deadlines.cancelled(KafkaCluster.CLUSTER, e);
             }
             read = describe(admin, await, ClientQuotaFilter.all()).getOrDefault(entity, Map.of());
+            agreed = read.equals(expected) ? 1 : 0;
         }
         return read;
     }
