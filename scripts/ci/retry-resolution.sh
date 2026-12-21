@@ -21,7 +21,9 @@ done
 attempts=3
 pause=${RETRY_PAUSE:-15}
 mirror=$(cd "$(dirname "$0")/../.." && pwd)/.github/ci/maven-mirror.xml
-# Only Maven's own resolution errors count: a test that fails on a reset connection must still fail.
+# Only Maven's own resolution errors count, and the wrapper's when it cannot fetch Maven itself: a test that fails on a
+# reset connection must still fail.
+wrapper='^(wget|curl): Failed to fetch '
 pattern='Could not transfer artifact|could not be resolved|Non-resolvable (import|parent) POM|Could not resolve (dependencies|artifact)|HTTP Status: (429|5[0-9][0-9])'
 log=$(mktemp "${TMPDIR:-/tmp}/retry-resolution.XXXXXX")
 trap 'rm -f "$log"' EXIT
@@ -31,13 +33,12 @@ while :; do
   if [ "$n" -eq 1 ]; then
     "$@" 2>&1 | tee "$log"
   else
-    "$@" -s "$mirror" 2>&1 | tee "$log"
+    MVNW_REPOURL="https://maven-central.storage-download.googleapis.com/maven2" "$@" -s "$mirror" 2>&1 | tee "$log"
   fi
   code=${PIPESTATUS[0]}
   [ "$code" -eq 0 ] && exit 0
-  if [ "$n" -ge "$attempts" ] || ! grep -E '^\[ERROR\]' "$log" | grep -Eq "$pattern"; then
-    exit "$code"
-  fi
+  [ "$n" -lt "$attempts" ] || exit "$code"
+  grep -Eq "$wrapper" "$log" || grep -E '^\[ERROR\]' "$log" | grep -Eq "$pattern" || exit "$code"
   echo "::warning::attempt $n of $attempts failed on a download; trying a mirror of Maven Central in $pause seconds"
   # A failed lookup is cached as a .lastUpdated marker and would fail the next attempt the same way.
   find "$HOME/.m2/repository" -name '*.lastUpdated' -delete 2>/dev/null || true
