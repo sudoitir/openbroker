@@ -16,7 +16,7 @@ JDBC-style drivers for message brokers: one Java API, and one vocabulary, to ins
 
 | System | Driver artifact | Supported versions | Tested by the TCK in CI |
 | --- | --- | --- | --- |
-| Apache Kafka | `openbroker-kafka` | 2.8 and later | 3.0, 3.9, 4.0 and 4.4 (2.8 is covered by an integration test in CI, not by the TCK) |
+| Apache Kafka | `openbroker-kafka` | 2.1 and later | 2.1, 3.0, 3.9, 4.0 and 4.4 (2.8 is covered by an integration test in CI, not by the TCK) |
 | RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13 and 4.4 |
 | Apache ActiveMQ Artemis | `openbroker-artemis` | 2.33 and later | 2.33 and 2.57 |
 | Apache ActiveMQ Classic | `openbroker-activemq` | 5.18 and later | 5.18 and 6.4 |
@@ -132,7 +132,7 @@ These are the requests the driver tests build against real clusters
 | `openbroker-support` | Shared helpers for drivers and consumers: the portable filter dialect, polling notifications, counter rates. |
 | `openbroker-tck` | Abstract JUnit contract tests a driver extends. |
 | `openbroker-artemis` | The Apache ActiveMQ Artemis driver: management over Jolokia, messages and notifications over Core. |
-| `openbroker-kafka` | The Apache Kafka driver (2.8 and later): management over Admin, messages over the producer, consumer and share consumer. |
+| `openbroker-kafka` | The Apache Kafka driver (2.1 and later): management over Admin, messages over the producer, consumer and share consumer. |
 | `openbroker-rabbitmq` | The RabbitMQ driver (3.13 and later): management over the management HTTP API, messages over AMQP 0-9-1. |
 | `openbroker-activemq` | The Apache ActiveMQ Classic driver (5.18 and later): management over Jolokia, messages over OpenWire. |
 | `openbroker-opentelemetry` | Optional: maps the messaging observer to OpenTelemetry spans, metrics and W3C trace context. |
