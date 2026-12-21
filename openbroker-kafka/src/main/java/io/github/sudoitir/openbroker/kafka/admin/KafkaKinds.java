@@ -142,6 +142,12 @@ public final class KafkaKinds {
      */
     public static final String OFFSETS_DELETED = "kafka.offsets_deleted.";
 
+    /**
+     * How many groups the preview of a topic's deletion or truncation could not read before its deadline, so that more
+     * groups than those it names may be affected. Absent when every group was read.
+     */
+    public static final String GROUPS_UNREAD = "kafka.groups_unread";
+
     public static final String COORDINATOR = "kafka.coordinator";
     public static final String ASSIGNOR = "kafka.assignor";
     /** Why a group's offsets cannot be changed through this driver; absent when they can. */

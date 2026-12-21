@@ -16,7 +16,6 @@ import java.util.OptionalLong;
 import java.util.Set;
 import org.apache.kafka.clients.admin.AlterConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.DeleteConsumerGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsSpec;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.common.GroupType;
@@ -48,19 +47,12 @@ final class ConsumerSubscriptions extends Subscriptions {
         }
         Map<String, ListConsumerGroupOffsetsSpec> specs = new HashMap<>();
         groups.forEach(g -> specs.put(g, new ListConsumerGroupOffsetsSpec()));
-        Map<String, Map<TopicPartition, OffsetAndMetadata>> found = context.await()
-                .get(context.admin()
-                        .listConsumerGroupOffsets(
-                                specs,
-                                new ListConsumerGroupOffsetsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
         Map<String, Map<TopicPartition, Standing>> out = new HashMap<>();
-        found.forEach((group, offsets) -> {
+        GroupOffsets.consumers(context, specs).forEach((group, offsets) -> {
             Map<TopicPartition, Standing> at = new HashMap<>();
             offsets.forEach((tp, o) -> {
                 if (o != null) {
-                    at.put(tp, new Standing(o.offset(), OptionalLong.empty()));
+                    at.put(tp, new Standing(o, OptionalLong.empty()));
                 }
             });
             out.put(group, at);
