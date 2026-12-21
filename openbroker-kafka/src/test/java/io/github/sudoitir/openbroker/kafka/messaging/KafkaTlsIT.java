@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
+import javax.net.ssl.SSLContext;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.NewTopic;
 import org.junit.jupiter.api.AfterAll;
@@ -118,17 +119,21 @@ class KafkaTlsIT {
         broker.stop();
     }
 
-    private static ClusterSpec spec() {
+    private static ClusterSpec spec(String host) {
         return new ClusterSpec(
                 List.of(),
-                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, "localhost:" + port)),
+                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, host + ":" + port)),
                 Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SSL));
     }
 
     private static ClusterConnection connect(TlsProvider tls) {
+        return connect("localhost", tls);
+    }
+
+    private static ClusterConnection connect(String host, TlsProvider tls) {
         return drivers.connect(new ConnectRequest(
                 KafkaDriver.SYSTEM,
-                spec(),
+                spec(host),
                 CredentialSource.none(),
                 ConnectOptions.defaults().withTls(tls)));
     }
@@ -193,6 +198,44 @@ class KafkaTlsIT {
                 receiver.settle(got.getFirst(), Disposition.accept());
             }
         }
+    }
+
+    private static void send(ClusterConnection connection, ResourceId subscription) {
+        try (Sender sender = connection
+                .transport()
+                .orElseThrow()
+                .sender(SendTarget.subscription(subscription), Scope.whole(), SenderOptions.defaults())) {
+            sender.send(KafkaMessagingIT.message(1));
+        }
+    }
+
+    /** Kafka's transport always verifies: the test host also answers on 127.0.0.2, which the certificate omits. */
+    @Test
+    void aHostTheCertificateDoesNotNameIsRefusedEvenWhenTheMaterialTurnsVerificationOff() {
+        ResourceId subscription = SharedKafka.group(topic());
+        for (boolean verification : new boolean[] {true, false}) {
+            TlsMaterial material =
+                    new TlsMaterial("unnamed-" + verification, pki.context(true), verification, List.of(), List.of());
+            assertThatThrownBy(() -> {
+                        try (ClusterConnection connection = connect("127.0.0.2", TlsProvider.of(material))) {
+                            send(connection, subscription);
+                        }
+                    })
+                    .isInstanceOf(BrokerException.class)
+                    .hasStackTraceContaining("127.0.0.2");
+        }
+    }
+
+    @Test
+    void anAuthorityTheMaterialDoesNotTrustIsRefused() throws Exception {
+        ResourceId subscription = SharedKafka.group(topic());
+        TlsMaterial untrusting = TlsMaterial.of("untrusting", SSLContext.getDefault());
+        assertThatThrownBy(() -> {
+                    try (ClusterConnection connection = connect(TlsProvider.of(untrusting))) {
+                        send(connection, subscription);
+                    }
+                })
+                .isInstanceOf(BrokerException.class);
     }
 
     @Test

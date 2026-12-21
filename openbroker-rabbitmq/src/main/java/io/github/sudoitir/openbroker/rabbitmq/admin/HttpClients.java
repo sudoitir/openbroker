@@ -12,7 +12,8 @@ import javax.net.ssl.SSLParameters;
 /**
  * One {@link HttpClient} per TLS material id, shared through {@link DriverContext#shared}: no redirects, HTTP/1.1, the
  * connect timeout from the call options. A reload of the material gives it a new id, and the client for the old id is
- * evicted.
+ * evicted. Over https the server's host name is always verified, {@link TlsMaterial#hostnameVerification()} or not:
+ * the JDK client has no way to turn that off for one client.
  */
 final class HttpClients {
 
@@ -50,9 +51,8 @@ final class HttpClients {
             if (!material.cipherSuites().isEmpty()) {
                 parameters.setCipherSuites(material.cipherSuites().toArray(String[]::new));
             }
-            if (material.hostnameVerification()) {
-                parameters.setEndpointIdentificationAlgorithm("HTTPS");
-            }
+            // The JDK client verifies the host name whatever is asked for here, so the setting is not consulted.
+            parameters.setEndpointIdentificationAlgorithm("HTTPS");
             builder.sslParameters(parameters);
         });
         return builder.build();

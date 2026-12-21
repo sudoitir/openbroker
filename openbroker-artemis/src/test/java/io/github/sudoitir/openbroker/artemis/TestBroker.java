@@ -98,6 +98,22 @@ final class TestBroker {
                 ConnectOptions.defaults().withTls(tls));
     }
 
+    /** Through the TLS acceptor under {@code dataHost}, with this material; the console stays on the usual host. */
+    static ConnectRequest mutualTls(GenericContainer<?> broker, String dataHost, TlsMaterial material) {
+        CredentialSource credentials =
+                plane -> plane == Plane.DATA ? new Credentials.None() : Credentials.usernamePassword(USER, PASSWORD);
+        NodeSpec node = new NodeSpec(
+                NodeId.of("primary"),
+                List.of(
+                        node(broker, MUTUAL_TLS).endpoints().getFirst(),
+                        Endpoint.of(Plane.DATA, "core", "tcp://" + dataHost + ":" + broker.getMappedPort(MUTUAL_TLS))));
+        return new ConnectRequest(
+                "artemis",
+                ClusterSpec.ofNodes(List.of(node)),
+                credentials,
+                ConnectOptions.defaults().withTls(TlsProvider.of(material)));
+    }
+
     /** The test client certificate, under the given id: material with another id is a rotation. */
     static TlsMaterial clientMaterial(GenericContainer<?> broker, String id) {
         return new TlsMaterial(id, clientContext(), isLoopback(broker.getHost()), List.of(), List.of());
@@ -124,7 +140,7 @@ final class TestBroker {
         return host.equals("localhost") || host.equals("127.0.0.1");
     }
 
-    private static SSLContext clientContext() {
+    static SSLContext clientContext() {
         try {
             KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             keyManagers.init(store("tls/client.p12"), STORE_PASSWORD.toCharArray());

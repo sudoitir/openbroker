@@ -4,6 +4,7 @@ import com.rabbitmq.client.Address;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.DefaultSaslConfig;
 import com.rabbitmq.client.SocketConfigurator;
+import com.rabbitmq.client.SocketConfigurators;
 import io.github.sudoitir.openbroker.ClusterSpec;
 import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.Endpoint;
@@ -146,6 +147,9 @@ public final class AmqpFactory {
         } else {
             factory.setSslContextFactory(name -> material.context());
             factory.setSocketFactory(material.context().getSocketFactory());
+            // Either setter turns host name verification on by adding to the socket configurator; the default one
+            // does not verify, and the certificate is still checked against the material's trust.
+            factory.setSocketConfigurator(SocketConfigurators.defaultConfigurator());
         }
         if (!material.protocols().isEmpty() || !material.cipherSuites().isEmpty()) {
             SocketConfigurator base = factory.getSocketConfigurator();

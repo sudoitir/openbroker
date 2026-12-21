@@ -42,6 +42,7 @@ class HttpClientsTest {
         assertThat(HttpClients.forTls(context, Optional.of(lax), Duration.ofSeconds(3))
                         .sslParameters()
                         .getEndpointIdentificationAlgorithm())
-                .isNull();
+                .as("the JDK client verifies regardless, and the parameters say so")
+                .isEqualTo("HTTPS");
     }
 }
