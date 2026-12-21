@@ -487,6 +487,11 @@ A driver implements `io.github.sudoitir.openbroker.spi.BrokerDriver` and is regi
 connection options, and extends the TCK's contract tests with a `TckEnvironment` for a real broker. The guide
 is [docs/writing-a-driver.md](docs/writing-a-driver.md); `openbroker-artemis` is the reference.
 
+## Security
+
+[SECURITY.md](SECURITY.md) says how to report a vulnerability, what a driver promises, and how to verify a jar from Maven
+Central.
+
 ## Decisions
 
 The design is recorded in [`docs/adr/`](docs/adr/); the [index](docs/adr/README.md) lists every decision in order.
