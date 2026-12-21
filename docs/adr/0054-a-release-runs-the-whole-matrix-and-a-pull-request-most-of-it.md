@@ -21,8 +21,9 @@ started more jobs than the runners take at once, for broker versions that lie be
 - A push to main builds and checks the API only. Main takes only pull requests that were verified on top of it.
 - The API is compared with the highest release tag, read from the repository. A release compares its own version, so a
   patch release that breaks the API is refused.
-- A release that finds its version on Maven Central already finishes the tag and the GitHub release without
-  uploading or attesting again.
+- Re-running a release that failed after the upload finishes the tag and the GitHub release without uploading or
+  attesting again. A new run for a version that Maven Central already serves is refused: main may have moved, and the
+  tag would name a commit that was never published.
 
 ## Consequences
 

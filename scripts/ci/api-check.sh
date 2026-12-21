@@ -11,14 +11,17 @@ cd "$(dirname "$0")/../.."
 
 previous=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*/v##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1) || true
 [ -n "$previous" ] || { echo "origin has no vX.Y.Z tag, so there is no release to compare with." >&2; exit 1; }
-current=${1:-}
-if [ -z "$current" ]; then
-  # The parent's own version: the first <version> of the root pom.
-  current=$(sed -n 's#.*<version>\(.*\)</version>.*#\1#p' pom.xml | head -n 1)
-fi
+# The parent's own version: the first <version> of the root pom.
+pom=$(sed -n 's#.*<version>\(.*\)</version>.*#\1#p' pom.xml | head -n 1)
+current=${1:-$pom}
 
 major() { echo "$1" | cut -d. -f1; }
 minor() { echo "$1" | cut -d. -f2; }
+# japicmp reads the new version from the jar's name, which is the poms', and allows any break between two major versions.
+[ "$(major "$pom")" -ge "$(major "$previous")" ] || {
+  echo "The poms are at $pom and the last release is $previous: raise the poms to $(major "$previous").x first." >&2
+  exit 1
+}
 strict=true
 if [ "$(major "$previous")" = 0 ] \
   && { [ "$(major "$current")" -gt 0 ] || [ "$(minor "$current")" -gt "$(minor "$previous")" ]; }; then

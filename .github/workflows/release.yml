@@ -6,8 +6,9 @@ name: Release
 # commit on every broker of the matrix (ADR-0054), publishes every module at that version, then tags the commit
 # vX.Y.Z and creates the GitHub release. The pom stays a SNAPSHOT in git; the version is set in this working tree only.
 #
-# A run that failed after Central took the upload can be run again: it finds the version on Central, skips the upload,
-# and finishes with the tag and the release.
+# If a run fails after Central took the upload, re-run the failed jobs of that same run: it finds the version on Central,
+# skips the upload, and tags the commit that was published. A new run for the same version is refused, because main may
+# have moved on.
 on:
   workflow_dispatch:
     inputs:
@@ -81,6 +82,7 @@ jobs:
           status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 "$pom")
           case "$status" in
             200)
+              [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] || { echo "Maven Central already serves $VERSION. Re-run the failed jobs of the run that uploaded it, so the tag lands on the commit that was published."; exit 1; }
               echo "published=true" >> "$GITHUB_OUTPUT"
               echo "::warning::Maven Central already serves $VERSION: the upload and the attestation are skipped, since jars built now may differ from the published ones." ;;
             404) echo "published=false" >> "$GITHUB_OUTPUT" ;;

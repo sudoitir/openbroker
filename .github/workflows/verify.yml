@@ -50,7 +50,9 @@ jobs:
             # A rename counts as both of its paths, so code moved into docs/ is still a change to the code.
             changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
             echo "$changed"
-            if [ -n "$changed" ] && ! echo "$changed" | grep -Evq '^(docs|openspec|\.claude)/|^[^/]+\.md$'; then
+            # README.md is code here: ReadmeYamlTest binds its YAML against the drivers.
+            if [ -n "$changed" ] && ! echo "$changed" | grep -Fxq README.md \
+              && ! echo "$changed" | grep -Evq '^(docs|openspec|\.claude)/|^[^/]+\.md$'; then
               code=false
               echo "Only documentation changed: there is nothing to build or test." | tee -a "$GITHUB_STEP_SUMMARY"
             fi
