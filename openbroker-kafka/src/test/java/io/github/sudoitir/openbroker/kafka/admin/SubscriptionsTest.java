@@ -59,6 +59,22 @@ class SubscriptionsTest {
                 });
     }
 
+    @Test
+    void onlyTheMembersThatReadTheTopicAreItsConsumers() {
+        List<GroupInfo.Member> members = List.of(
+                new GroupInfo.Member("m-1", "app", "10.0.0.1", Set.of("t")),
+                new GroupInfo.Member("m-2", "app", "10.0.0.2", Set.of("other")),
+                new GroupInfo.Member("m-3", "app", "10.0.0.3", Set.of()));
+
+        assertThat(Subscriptions.readers(group(GroupState.STABLE, members), "t"))
+                .isEqualTo(1);
+        assertThat(Subscriptions.readers(group(GroupState.STABLE, members), "left"))
+                .isZero();
+        // Nobody holds a partition in a rebalance, and that is no reason to say that nobody reads.
+        assertThat(Subscriptions.readers(group(GroupState.PREPARING_REBALANCE, members), "left"))
+                .isEqualTo(3);
+    }
+
     private static final TopicPartition FIRST = new TopicPartition("t", 0);
     private static final TopicPartition SECOND = new TopicPartition("t", 1);
 

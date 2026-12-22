@@ -42,6 +42,7 @@ import java.util.OptionalLong;
 import java.util.Set;
 import java.util.TreeMap;
 import org.apache.kafka.clients.admin.GroupListing;
+import org.apache.kafka.common.GroupState;
 import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.TopicPartition;
 
@@ -213,7 +214,7 @@ abstract class Subscriptions implements Handler {
         }
         Attributes.Builder attributes = Attributes.builder()
                 .put(MetricKeys.BACKLOG, new MetricValue(total, Precision.ESTIMATE, Optional.empty(), breakdown))
-                .put(MetricKeys.CONSUMER_COUNT, MetricValue.exact(info.members().size()))
+                .put(MetricKeys.CONSUMER_COUNT, MetricValue.exact(readers(info, topic)))
                 .put(StandardAttributes.DESTINATION, Topics.id(topic))
                 .put(StandardAttributes.PARENT, GroupInfo.resourceId(info.id()))
                 .put(StandardAttributes.DURABLE, true)
@@ -243,6 +244,19 @@ abstract class Subscriptions implements Handler {
                 conditions,
                 candidate.placements(),
                 context.now());
+    }
+
+    /**
+     * The members that read the topic. A member can read other topics of its group only, or have no partition because
+     * there are more members than partitions. While the group is not stable nobody's assignment stands, and every member
+     * counts: a rebalance is not a topic that nobody reads.
+     */
+    static long readers(GroupInfo group, String topic) {
+        return group.state() != GroupState.STABLE
+                ? group.members().size()
+                : group.members().stream()
+                        .filter(m -> m.topics().contains(topic))
+                        .count();
     }
 
     /**
