@@ -186,12 +186,16 @@ class KafkaSubscriptionsIT {
         String group = Kafka.unique("g");
         admin.alterConsumerGroupOffsets(group, at(topic, 4)).all().get();
 
-        assertThat(read(subscription(group, topic))
-                        .attributes()
-                        .get(MetricKeys.BACKLOG)
+        Resource resource = read(subscription(group, topic));
+        assertThat(resource.attributes().get(MetricKeys.BACKLOG).orElseThrow().asLong())
+                .isEqualTo(6);
+        assertThat(resource.attributes().get(MetricKeys.ENQUEUED).orElseThrow().asLong())
+                .isEqualTo(10);
+        assertThat(resource.attributes()
+                        .get(MetricKeys.ACKNOWLEDGED)
                         .orElseThrow()
                         .asLong())
-                .isEqualTo(6);
+                .isEqualTo(4);
     }
 
     @Test

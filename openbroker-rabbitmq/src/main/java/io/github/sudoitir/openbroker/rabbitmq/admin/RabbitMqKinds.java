@@ -122,7 +122,7 @@ public final class RabbitMqKinds {
                         ResourceClass.SUBSCRIPTION,
                         queue,
                         VHOST,
-                        queueAttributes()),
+                        with(queueAttributes(), counters())),
                 kind(
                         QUORUM_QUEUE,
                         "Quorum queue",
@@ -131,7 +131,7 @@ public final class RabbitMqKinds {
                         queue,
                         VHOST,
                         with(
-                                queueAttributes(),
+                                with(queueAttributes(), counters()),
                                 AttributeSpec.config(DELIVERY_LIMIT, true, false),
                                 AttributeSpec.status(LEADER))),
                 kind(
@@ -264,6 +264,14 @@ public final class RabbitMqKinds {
             AttributeSpec.metric(MetricKeys.BACKLOG_SIZE.name(), Instrument.GAUGE, BYTES),
             AttributeSpec.metric(MetricKeys.IN_FLIGHT.name(), Instrument.GAUGE, MESSAGE),
             AttributeSpec.metric(MetricKeys.CONSUMER_COUNT.name(), Instrument.GAUGE, "{consumer}")
+        };
+    }
+
+    /** What passes through a queue whose messages are settled one by one, which a stream's are not. */
+    private static AttributeSpec[] counters() {
+        return new AttributeSpec[] {
+            AttributeSpec.metric(MetricKeys.ENQUEUED.name(), Instrument.COUNTER, MESSAGE),
+            AttributeSpec.metric(MetricKeys.ACKNOWLEDGED.name(), Instrument.COUNTER, MESSAGE)
         };
     }
 

@@ -219,6 +219,7 @@ abstract class Subscriptions implements Handler {
                 .put(StandardAttributes.DURABLE, true)
                 .putRaw(KafkaKinds.GROUP_STATE, info.state().toString().toLowerCase(Locale.ROOT))
                 .putRaw(KafkaKinds.OFFSETS, Map.copyOf(offsets));
+        counted(partitions, positions, start, end, attributes);
         info.epoch().ifPresent(e -> attributes.putRaw(KafkaKinds.GROUP_EPOCH, (long) e));
         if (!unavailable.isEmpty()) {
             attributes.putRaw(KafkaKinds.LAG_UNAVAILABLE, Map.copyOf(unavailable));
@@ -242,6 +243,41 @@ abstract class Subscriptions implements Handler {
                 conditions,
                 candidate.placements(),
                 context.now());
+    }
+
+    /**
+     * How far the log and the group have come, as counters: the sum of the end offsets, and of the offsets the group
+     * stands at. Each is given only when every partition has its part in it. A partition that is missing from one read
+     * and back in the next would otherwise look like that many new messages.
+     */
+    static void counted(
+            List<TopicPartition> partitions,
+            Map<TopicPartition, Standing> positions,
+            Map<TopicPartition, Long> start,
+            Map<TopicPartition, Long> end,
+            Attributes.Builder attributes) {
+        if (partitions.isEmpty() || !end.keySet().containsAll(partitions)) {
+            return;
+        }
+        long produced = 0;
+        long settled = 0;
+        boolean everywhere = true;
+        for (TopicPartition tp : partitions) {
+            long last = end.get(tp);
+            Standing at = positions.get(tp);
+            produced += last;
+            if (at != null) {
+                settled += at.offset();
+            } else if (Long.valueOf(last).equals(start.get(tp))) {
+                settled += last; // nothing to read, so the group stands at the end without having said so
+            } else {
+                everywhere = false;
+            }
+        }
+        attributes.put(MetricKeys.ENQUEUED, MetricValue.estimate(produced));
+        if (everywhere) {
+            attributes.put(MetricKeys.ACKNOWLEDGED, MetricValue.estimate(settled));
+        }
     }
 
     @Override
