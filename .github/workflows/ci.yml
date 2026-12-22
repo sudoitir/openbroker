@@ -1,6 +1,7 @@
 name: CI
 
-# Pull requests carry the verification; a release is a run of the Release workflow (release.yml, ADR-0048).
+# Pull requests carry the verification (verify.yml); a push to main only builds and saves the Maven cache. A release is
+# a run of the Release workflow, which runs the whole matrix first (release.yml, ADR-0048 and ADR-0055).
 on:
   push:
     branches: [main]
@@ -14,219 +15,18 @@ permissions:
   contents: read
 
 jobs:
-  # Build, unit tests, and the TCK against the oldest and newest supported Artemis, Kafka, RabbitMQ and
-  # ActiveMQ Classic. A
-  # driver's entries build its module and what it needs; each driver's integration tests run only on its own
-  # entries.
   verify:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { driver: artemis, image: "apache/activemq-artemis:2.33.0" }
-          - { driver: artemis, image: "apache/artemis:2.57.0" }
-          # The oldest supported broker (Kafka 2.1), then a later pre-KRaft one (3.0), in ZooKeeper mode.
-          - { driver: kafka, image: "confluentinc/cp-kafka:5.1.4", profile: "-Pzookeeper" }
-          - { driver: kafka, image: "confluentinc/cp-kafka:7.0.16", profile: "-Pzookeeper" }
-          # The tests that start Kafka 2.0 (refused), 2.1 and 2.8 themselves; the image names the oldest they start.
-          - { driver: kafka, image: "confluentinc/cp-kafka:5.0.4", profile: "-Pversions" }
-          - { driver: kafka, image: "apache/kafka:3.9.2" }
-          - { driver: kafka, image: "apache/kafka:4.0.2" }
-          - { driver: kafka, image: "apache/kafka:4.4.0" }
-          - { driver: rabbitmq, image: "rabbitmq:3.13.7-management" }
-          - { driver: rabbitmq, image: "rabbitmq:4.4.0-management" }
-          - { driver: activemq, image: "apache/activemq:5.18.7" }
-          - { driver: activemq, image: "apache/activemq:6.4.0" }
-    name: verify (${{ matrix.image }})
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - if: matrix.driver == 'artemis'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl '!openbroker-kafka,!openbroker-coverage,!openbroker-rabbitmq,!openbroker-activemq,!openbroker-benchmarks,!openbroker-spring-boot-autoconfigure,!openbroker-spring-boot-starter' -Dartemis.image=${{ matrix.image }}
-      - if: matrix.driver == 'kafka'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-kafka,openbroker-coverage -am ${{ matrix.profile }} -Dkafka.image=${{ matrix.image }}
-      - if: matrix.driver == 'rabbitmq'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-rabbitmq -am -Drabbitmq.image=${{ matrix.image }}
-      - if: matrix.driver == 'activemq'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-activemq -am -Dactivemq.image=${{ matrix.image }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.image == 'apache/artemis:2.57.0'
-        with:
-          name: coverage
-          path: openbroker-artemis/target/site/jacoco-aggregate
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.image == 'apache/kafka:4.4.0'
-        with:
-          name: coverage-kafka
-          path: openbroker-coverage/target/site/jacoco-aggregate
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.image == 'rabbitmq:4.4.0-management'
-        with:
-          name: coverage-rabbitmq
-          path: openbroker-rabbitmq/target/site/jacoco-aggregate
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.image == 'apache/activemq:6.4.0'
-        with:
-          name: coverage-activemq
-          path: openbroker-activemq/target/site/jacoco-aggregate
-
-  # Spring lives only in the two Spring modules (ADR-0027): the Enforcer bans it everywhere else, and
-  # this proves the ban holds by adding Spring to the API, which must fail the build on the ban.
-  framework-free:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - name: Spring in the API must fail the build
-        run: |
-          if ./mvnw -B -pl openbroker-api -Pspring-ban-proof validate > ban.log 2>&1; then
-            echo "Spring in openbroker-api was accepted: the Enforcer ban is not working."; exit 1
-          fi
-          grep -q "org.springframework:spring-core.*banned" ban.log || { cat ban.log; echo "The build failed, but not on the ban."; exit 1; }
-
-  # The Spring Boot starter on a real broker, wired by @ServiceConnection with no openbroker.* key. The module
-  # needs both drivers, so the driver legs above leave it out and it runs here, one broker per entry: the
-  # Kafka entry runs the Kafka integration test and the Artemis entry the Artemis one. Its unit tests run on
-  # both. The upstream modules are built with their unit tests only.
-  spring:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { driver: artemis, image: "apache/artemis:2.57.0", it: SpringBootArtemisIT, property: artemis.image }
-          - { driver: kafka, image: "apache/kafka:4.4.0", it: SpringBootKafkaIT, property: kafka.image }
-    name: spring (${{ matrix.image }})
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - run: >-
-          scripts/ci/retry-resolution.sh ./mvnw -B verify
-          -pl openbroker-spring-boot-autoconfigure,openbroker-spring-boot-starter -am
-          -Dit.test=${{ matrix.it }} -Dit.failIfNoSpecifiedTests=false
-          -D${{ matrix.property }}=${{ matrix.image }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage-spring-${{ matrix.driver }}
-          path: openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate
-
-  # The API may not break without the right version bump (SemVer; minor while 0.x), compared with
-  # openbroker.previous.version, the last release on Central.
-  api-check:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - name: Compare with the last release
-        run: |
-          previous=$(./mvnw -B -q help:evaluate -Dexpression=openbroker.previous.version -DforceStdout | tail -n 1)
-          if [ -z "$previous" ]; then echo "No release yet; nothing to compare."; exit 0; fi
-          current=$(./mvnw -B -q help:evaluate -Dexpression=project.version -DforceStdout | tail -n 1)
-          strict=true
-          # While 0.x, raising the minor version declares a break (ADR-0008).
-          if [ "${current%%.*}" = 0 ] && [ "$(echo "$current" | cut -d. -f2)" -gt "$(echo "$previous" | cut -d. -f2)" ]; then
-            echo "$previous -> $current raises the minor version: breaking changes are declared."
-            strict=false
-          fi
-          scripts/ci/retry-resolution.sh ./mvnw -B -Papi-check -DskipTests -Dopenbroker.api.strictZero="$strict" verify
-
-  # The chaos TCK: brokers are killed, partitioned and healed. It takes minutes per image, so verify
-  # leaves *ChaosIT out and the chaos profile runs it alone.
-  chaos:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { driver: artemis, image: "apache/activemq-artemis:2.33.0" }
-          - { driver: artemis, image: "apache/artemis:2.57.0" }
-          - { driver: kafka, image: "apache/kafka:4.4.0" }
-          - { driver: rabbitmq, image: "rabbitmq:4.4.0-management" }
-          - { driver: activemq, image: "apache/activemq:5.18.7" }
-          - { driver: activemq, image: "apache/activemq:6.4.0" }
-    name: chaos (${{ matrix.image }})
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - if: matrix.driver == 'artemis'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-artemis -am verify -Pchaos -Dit.test=ArtemisChaosIT -Dartemis.image=${{ matrix.image }}
-      - if: matrix.driver == 'kafka'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-kafka -am verify -Pchaos -Dit.test=KafkaChaosIT -Dkafka.image=${{ matrix.image }}
-      - if: matrix.driver == 'rabbitmq'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-rabbitmq -am verify -Pchaos -Dit.test=RabbitMqChaosIT -Drabbitmq.image=${{ matrix.image }}
-      - if: matrix.driver == 'activemq'
-        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-activemq -am verify -Pchaos -Dit.test=ActiveMqChaosIT -Dactivemq.image=${{ matrix.image }}
-
-  # The messaging client against its performance budgets (allocation per message is a hard gate;
-  # throughput and p99 have wide margins). The recorded budgets file is the candidate for new baselines.
-  bench:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
-        with:
-          distribution: temurin
-          java-version: "25"
-          cache: maven
-      - name: Package the benchmarks
-        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-benchmarks -am package -DskipTests
-      - name: Run the budgets
-        run: >-
-          java
-          -Dbudgets.json=openbroker-benchmarks/target/jmh-result.json
-          -Dbudgets.record=openbroker-benchmarks/target/budgets.recorded.json
-          -jar openbroker-benchmarks/target/benchmarks.jar
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
-        with:
-          name: benchmarks
-          path: |
-            openbroker-benchmarks/target/jmh-result.json
-            openbroker-benchmarks/target/budgets.recorded.json
-          if-no-files-found: warn
+    uses: ./.github/workflows/verify.yml
 
   sonar:
     runs-on: ubuntu-latest
-    needs: [verify, spring]
+    timeout-minutes: 10
+    needs: verify
     # Dependabot runs cannot read Actions secrets, so SONAR_TOKEN is empty and the scanner
     # answers "not authorized". Maintainer pull requests still analyse.
     if: >-
-      github.event_name == 'pull_request'
+      needs.verify.outputs.code == 'true'
+      && github.event_name == 'pull_request'
       && github.event.pull_request.head.repo.full_name == github.repository
       && github.actor != 'dependabot[bot]'
     steps:
@@ -238,7 +38,13 @@ jobs:
         with:
           distribution: temurin
           java-version: "25"
-          cache: maven
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: coverage
@@ -270,13 +76,15 @@ jobs:
           scripts/ci/retry-resolution.sh ./mvnw -B -DskipTests -Dspotless.apply.skip test-compile
           org.sonarsource.scanner.maven:sonar-maven-plugin:5.8.0.7211:sonar
 
-  # The one required status check.
+  # The one required status check. Skipped and cancelled count as failures; a pull request that changes only
+  # documentation succeeds in verify's build job.
   ci-ok:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     if: always()
-    needs: [verify, spring, framework-free, api-check, chaos, bench]
+    needs: verify
     steps:
-      - run: |
-          for r in "${{ needs.verify.result }}" "${{ needs.spring.result }}" "${{ needs.framework-free.result }}" "${{ needs.api-check.result }}" "${{ needs.chaos.result }}" "${{ needs.bench.result }}"; do
-            case "$r" in success|skipped) ;; *) echo "A required job ended as $r"; exit 1;; esac
-          done
+      - env:
+          RESULT: ${{ needs.verify.result }}
+        run: |
+          [ "$RESULT" = success ] || { echo "The verification ended as $RESULT"; exit 1; }

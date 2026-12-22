@@ -144,6 +144,8 @@
                         <!-- The pre-KRaft tests start a ZooKeeper-mode cluster (Confluent Platform images) and reach it
                              through the Admin API only: the zookeeper and versions profiles run them. -->
                         <exclude>**/*PreKRaftIT.java</exclude>
+                        <!-- It starts the two releases it names, whatever the image: the versions profile runs it once. -->
+                        <exclude>**/KafkaReplicationVersionsIT.java</exclude>
                     </excludes>
                 </configuration>
             </plugin>
@@ -190,7 +192,11 @@
                                 <include>**/KafkaMessagingTckIT.java</include>
                                 <include>**/KafkaPreKRaftIT.java</include>
                                 <include>**/KafkaTopicLifecyclePreKRaftIT.java</include>
+                                <include>**/KafkaTruncatePreKRaftIT.java</include>
                             </includes>
+                            <!-- The messaging TCK first: the rest then run on a cluster that holds many groups, as a
+                                 real one does, and in the same order on every machine. -->
+                            <runOrder>reversealphabetical</runOrder>
                         </configuration>
                     </plugin>
                 </plugins>
@@ -198,7 +204,8 @@
         </profile>
         <!--
             The tests that start a broker of one named release themselves: Kafka 2.1 (the oldest supported), 2.8 (no
-            metadata.version, no transaction listing) and 2.0 (refused). They ignore -Dkafka.image.
+            metadata.version, no transaction listing), 3.9 (the first with tiered offsets) and 2.0 (refused). They
+            ignore -Dkafka.image.
             ./mvnw -pl openbroker-kafka verify -Pversions
         -->
         <profile>
@@ -214,6 +221,7 @@
                                 <include>**/Kafka21PreKRaftIT.java</include>
                                 <include>**/Kafka28PreKRaftIT.java</include>
                                 <include>**/KafkaBelowFloorPreKRaftIT.java</include>
+                                <include>**/KafkaReplicationVersionsIT.java</include>
                             </includes>
                         </configuration>
                     </plugin>

@@ -19,11 +19,13 @@ import io.github.sudoitir.openbroker.kafka.quota.QuotaFilter;
 import io.github.sudoitir.openbroker.kafka.quota.QuotaPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.operation.Precondition;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /** Client quotas against a real cluster: reading them, previewing without writing, and applying on an etag. */
@@ -47,6 +49,27 @@ class KafkaClientQuotasIT {
     static void stop() {
         connection.close();
         drivers.close();
+    }
+
+    /**
+     * An etag covers every quota of the cluster, and one broker still hears of the last test's removals when another
+     * already has: a preview and an apply that ask different brokers then disagree. Each test starts once the quotas
+     * have read the same for half a second, whichever broker answered.
+     */
+    @BeforeEach
+    void everyBrokerHasHeardOfTheLastTest() throws InterruptedException {
+        long limit = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        List<ClientQuota> last = quotas.list(QuotaFilter.all());
+        long since = System.nanoTime();
+        while (System.nanoTime() - since < Duration.ofMillis(500).toNanos()) {
+            assertThat(System.nanoTime()).as("the quotas never settled").isLessThan(limit);
+            Thread.sleep(10);
+            List<ClientQuota> now = quotas.list(QuotaFilter.all());
+            if (!now.equals(last)) {
+                last = now;
+                since = System.nanoTime();
+            }
+        }
     }
 
     private static QuotaEntity user(String name) {

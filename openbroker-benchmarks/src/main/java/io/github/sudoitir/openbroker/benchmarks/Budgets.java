@@ -32,8 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
  *       broker sets, so it measures the machine and not the SDK.
  *   <li>Allocation ({@code gc.alloc.rate.norm}, bytes per operation) is a hard gate at the
  *       baseline plus the larger of 10% and 64 B. It is deterministic.
- *   <li>Throughput may not fall below 50% of the baseline; p99 latency may not exceed twice it.
- *       Shared runners are noisy, so these catch collapses, not drift.
+ *   <li>Throughput may not fall below 50% of the baseline. Shared runners are noisy, so this catches
+ *       a collapse, not drift.
+ *   <li>The p99 latency is reported beside its baseline and marked above twice it, and never fails
+ *       the run: on a shared runner it follows the neighbours, not the code (ADR-0054).
  * </ul>
  *
  * A benchmark with no baseline prints its measured values and passes. {@code -Dbudgets.record=path}
@@ -47,7 +49,7 @@ public final class Budgets {
     private static final double ALLOCATION_RELATIVE = 0.10;
     private static final double ALLOCATION_ABSOLUTE = 64;
     private static final double THROUGHPUT_FLOOR = 0.5;
-    private static final double LATENCY_CEILING = 2.0;
+    private static final double LATENCY_NOTED = 2.0;
     private static final String NONE = "ObserverBench.sendWithoutObserver";
     private static final String COUNTING = "ObserverBench.sendWithCountingObserver";
 
@@ -137,9 +139,8 @@ public final class Budgets {
             }
         }
         if (m.latency()) {
-            double ceiling = base.score() * LATENCY_CEILING;
-            if (m.score() > ceiling) {
-                problems.add(String.format("p99 %.1f us over %.1f", m.score(), ceiling));
+            if (problems.isEmpty() && m.score() > base.score() * LATENCY_NOTED) {
+                return String.format("ok (p99 is %.1f times the baseline, not gated)", m.score() / base.score());
             }
         } else {
             double floor = base.score() * THROUGHPUT_FLOOR;

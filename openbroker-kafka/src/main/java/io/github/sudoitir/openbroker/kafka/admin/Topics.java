@@ -45,13 +45,6 @@ import org.apache.kafka.clients.admin.DeleteTopicsOptions;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import org.apache.kafka.clients.admin.DescribeConfigsOptions;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
-import org.apache.kafka.clients.admin.GroupListing;
-import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsSpec;
-import org.apache.kafka.clients.admin.ListShareGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
-import org.apache.kafka.clients.admin.ListStreamsGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListStreamsGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.ListTopicsOptions;
 import org.apache.kafka.clients.admin.NewPartitions;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -381,12 +374,20 @@ final class Topics implements Handler {
                         Optional.empty()));
                 diff.add(new AttributeChange(
                         KafkaKinds.REPLICATION_FACTOR, Optional.of(replicationFactor(topic)), Optional.empty()));
-                groupsHolding(context, id.name())
+                GroupOffsets.Standings holding = groupsHolding(context, id.name());
+                holding.offsets()
+                        .keySet()
                         .forEach(group -> diff.add(new AttributeChange(
                                 KafkaKinds.OFFSETS_DELETED + group,
                                 Optional.empty(),
                                 Optional.of("offsets deleted with the topic"))));
-                diff.add(new AttributeChange(KafkaKinds.NOTE, Optional.empty(), Optional.of(DELETE_NOTE)));
+                String note = DELETE_NOTE;
+                if (holding.unread() > 0) {
+                    diff.add(new AttributeChange(
+                            KafkaKinds.GROUPS_UNREAD, Optional.empty(), Optional.of((long) holding.unread())));
+                    note = holding.note("hold offsets on this topic") + " " + DELETE_NOTE;
+                }
+                diff.add(new AttributeChange(KafkaKinds.NOTE, Optional.empty(), Optional.of(note)));
                 return new Preview(
                         diff,
                         Set.of(),
@@ -762,55 +763,12 @@ final class Topics implements Handler {
         return total;
     }
 
-    /** Groups that have committed or start offsets on the topic. A short read fails the preview. */
-    private static Set<String> groupsHolding(Context context, String topic) {
+    /** The groups that have committed or start offsets on the topic. */
+    private static GroupOffsets.Standings groupsHolding(Context context, String topic) {
         List<TopicPartition> partitions = Offsets.partitions(context, topic);
-        if (partitions.isEmpty()) {
-            return Set.of();
-        }
-        Map<String, ListConsumerGroupOffsetsSpec> consumers = new LinkedHashMap<>();
-        Map<String, ListShareGroupOffsetsSpec> shares = new LinkedHashMap<>();
-        Map<String, ListStreamsGroupOffsetsSpec> streams = new LinkedHashMap<>();
-        for (GroupListing group : GroupInfo.list(context)) {
-            switch (GroupInfo.typeOf(group)) {
-                case SHARE -> shares.put(group.groupId(), new ListShareGroupOffsetsSpec().topicPartitions(partitions));
-                case STREAMS ->
-                    streams.put(group.groupId(), new ListStreamsGroupOffsetsSpec().topicPartitions(partitions));
-                default ->
-                    consumers.put(group.groupId(), new ListConsumerGroupOffsetsSpec().topicPartitions(partitions));
-            }
-        }
-        Set<String> named = new TreeSet<>();
-        int timeout = context.await().timeoutMs();
-        if (!consumers.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .listConsumerGroupOffsets(
-                                    consumers, new ListConsumerGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> keep(named, group, topic, offsets.keySet()));
-        }
-        if (!streams.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .listStreamsGroupOffsets(streams, new ListStreamsGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> keep(named, group, topic, offsets.keySet()));
-        }
-        if (!shares.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .listShareGroupOffsets(shares, new ListShareGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> keep(named, group, topic, offsets.keySet()));
-        }
-        return named;
-    }
-
-    private static void keep(Set<String> named, String group, String topic, Set<TopicPartition> partitions) {
-        if (partitions.stream().anyMatch(partition -> topic.equals(partition.topic()))) {
-            named.add(group);
-        }
+        return partitions.isEmpty()
+                ? new GroupOffsets.Standings(Map.of(), 0)
+                : GroupOffsets.on(context, GroupInfo.list(context), partitions);
     }
 
     private static void increase(Context context, ResourceId id, int partitions, boolean validateOnly) {

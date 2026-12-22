@@ -2,9 +2,13 @@ name: Release
 
 # A release is a run of this workflow, started on main with the version (X.Y.Z) by whoever holds the rights
 # to run it: Actions → Release → Run workflow, or `gh workflow run release.yml -f version=X.Y.Z`. Maven
-# Central limits how much a namespace publishes, so nothing publishes on its own (ADR-0048). The run publishes every module at that version, then tags
-# the commit vX.Y.Z and creates the GitHub release. The pom stays a SNAPSHOT in git; the version is set
-# in this working tree only.
+# Central limits how much a namespace publishes, so nothing publishes on its own (ADR-0048). The run verifies the
+# commit on every broker of the matrix (ADR-0055), publishes every module at that version, then tags the commit
+# vX.Y.Z and creates the GitHub release. The pom stays a SNAPSHOT in git; the version is set in this working tree only.
+#
+# If a run fails after Central took the upload, re-run the failed jobs of that same run: it finds the version on Central,
+# skips the upload, and tags the commit that was published. A new run for the same version is refused, because main may
+# have moved on.
 on:
   workflow_dispatch:
     inputs:
@@ -21,33 +25,48 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  request:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - name: Check the request
         id: version
         env:
           VERSION: ${{ inputs.version }}
           REF: ${{ github.ref }}
+          REPOSITORY: ${{ github.server_url }}/${{ github.repository }}
         run: |
           [ "$REF" = "refs/heads/main" ] || { echo "Release from main, not $REF"; exit 1; }
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "Not a version: $VERSION"; exit 1; }
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $VERSION"; exit 1; }
+          tags=$(git ls-remote --tags "$REPOSITORY" "refs/tags/v$VERSION")
+          [ -z "$tags" ] || { echo "v$VERSION is already released"; exit 1; }
           echo "value=$VERSION" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: request
+    uses: ./.github/workflows/verify.yml
+    with:
+      full: true
+      version: ${{ needs.request.outputs.version }}
+
+  publish:
+    needs: [request, verify]
+    runs-on: ubuntu-latest
+    # Central has taken more than half an hour to validate a bundle, and the plugin waits for it (waitMaxTime).
+    timeout-minutes: 120
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.request.outputs.version }}
+    steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Refuse a version already released
-        env:
-          VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          if git ls-remote --exit-code --tags origin "refs/tags/v$VERSION" >/dev/null; then
-            echo "v$VERSION is already released"; exit 1
-          fi
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -55,22 +74,43 @@ jobs:
           server-id: central
           server-username-env-var: MAVEN_USERNAME
           server-password-env-var: MAVEN_PASSWORD
+      # An earlier run may have published this version and failed before the tag. Central never takes a version twice.
+      - name: Look for the version on Maven Central
+        id: central
+        run: |
+          pom="https://repo1.maven.org/maven2/io/github/sudoitir/openbroker-parent/$VERSION/openbroker-parent-$VERSION.pom"
+          status=$(curl -sS -o /dev/null -w '%{http_code}' --retry 3 "$pom")
+          case "$status" in
+            200)
+              [ "$GITHUB_RUN_ATTEMPT" -gt 1 ] || { echo "Maven Central already serves $VERSION. Re-run the failed jobs of the run that uploaded it, so the tag lands on the commit that was published."; exit 1; }
+              echo "published=true" >> "$GITHUB_OUTPUT"
+              echo "::warning::Maven Central already serves $VERSION: the upload and the attestation are skipped, since jars built now may differ from the published ones." ;;
+            404) echo "published=false" >> "$GITHUB_OUTPUT" ;;
+            *) echo "Maven Central answered $status for $pom"; exit 1 ;;
+          esac
+      # Everything the deploy needs is downloaded and built here, where a failed download is tried again and nothing
+      # has been uploaded; it goes as far as install, whose plugin a deploy runs too. No secret is in this step, and no cache: what is published is built from fresh downloads.
+      - name: Build the release without publishing it
+        if: steps.central.outputs.published != 'true'
+        run: |
+          scripts/ci/retry-resolution.sh ./mvnw -B org.codehaus.mojo:versions-maven-plugin:2.26.0:set -DnewVersion="$VERSION" -DprocessAllModules=true -DgenerateBackupPoms=false
+          scripts/ci/retry-resolution.sh ./mvnw -B -Prelease -Dgpg.skip -DskipTests install
       - name: Publish to Maven Central
+        if: steps.central.outputs.published != 'true'
         env:
           MAVEN_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
           MAVEN_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
           MAVEN_GPG_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
-        run: |
-          ./mvnw -B versions:set -DnewVersion="${{ steps.version.outputs.value }}" -DprocessAllModules=true -DgenerateBackupPoms=false
-          ./mvnw -B -Prelease -DskipTests -Dgpg.signer=bc deploy
+        run: ./mvnw -B -Prelease -DskipTests -Dgpg.signer=bc deploy
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        if: steps.central.outputs.published != 'true'
         with:
           subject-path: |
             openbroker-*/target/openbroker-*.jar
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
-          tag_name: v${{ steps.version.outputs.value }}
+          tag_name: v${{ needs.request.outputs.version }}
           target_commitish: ${{ github.sha }}
           prerelease: false
           generate_release_notes: true

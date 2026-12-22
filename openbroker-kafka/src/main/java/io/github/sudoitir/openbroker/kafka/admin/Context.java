@@ -14,4 +14,10 @@ record Context(
         Admin admin,
         Await await,
         Instant now,
-        @Nullable Reads reads) {}
+        @Nullable Reads reads) {
+
+    /** The same call with another limit on its time. */
+    Context with(Await other) {
+        return new Context(cluster, topology, admin, other, now, reads);
+    }
+}

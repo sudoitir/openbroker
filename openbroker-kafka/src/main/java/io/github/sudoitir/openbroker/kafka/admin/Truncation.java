@@ -13,7 +13,6 @@ import io.github.sudoitir.openbroker.operation.OperationResult;
 import io.github.sudoitir.openbroker.operation.PreconditionEnforcement;
 import io.github.sudoitir.openbroker.operation.Preview;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -26,16 +25,7 @@ import java.util.TreeMap;
 import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.DeleteRecordsOptions;
 import org.apache.kafka.clients.admin.DescribeConfigsOptions;
-import org.apache.kafka.clients.admin.GroupListing;
-import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListConsumerGroupOffsetsSpec;
-import org.apache.kafka.clients.admin.ListShareGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
-import org.apache.kafka.clients.admin.ListStreamsGroupOffsetsOptions;
-import org.apache.kafka.clients.admin.ListStreamsGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.RecordsToDelete;
-import org.apache.kafka.clients.consumer.OffsetAndMetadata;
-import org.apache.kafka.common.GroupType;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 
@@ -54,8 +44,7 @@ final class Truncation {
     private Truncation() {}
 
     /** What a truncation would do. */
-    private record Plan(
-            Map<TopicPartition, Long> start, Map<TopicPartition, Long> target, Map<String, Long> unreadLost) {
+    private record Plan(Map<TopicPartition, Long> start, Map<TopicPartition, Long> target) {
 
         long removed() {
             return target.entrySet().stream()
@@ -79,7 +68,7 @@ final class Truncation {
                 target.put(tp, offset);
             }
         });
-        return new Plan(start, target, target.isEmpty() ? Map.of() : unreadLost(context, start, target));
+        return new Plan(start, target);
     }
 
     private static Map<TopicPartition, Long> sorted() {
@@ -113,79 +102,22 @@ final class Truncation {
      * For every group, the records it has not read that the truncation removes: on each partition,
      * those from where the group stands (or the log start, if it stands before) up to the new start.
      */
-    private static Map<String, Long> unreadLost(
-            Context context, Map<TopicPartition, Long> start, Map<TopicPartition, Long> target) {
-        Collection<TopicPartition> partitions = target.keySet();
-        List<GroupListing> groups = GroupInfo.list(context);
+    private static Map<String, Long> unreadLost(GroupOffsets.Standings standings, Plan plan) {
         Map<String, Long> lost = new TreeMap<>();
-        int timeout = context.await().timeoutMs();
-        Map<String, ListConsumerGroupOffsetsSpec> consumers = new HashMap<>();
-        Map<String, ListShareGroupOffsetsSpec> shares = new HashMap<>();
-        Map<String, ListStreamsGroupOffsetsSpec> streams = new HashMap<>();
-        for (GroupListing group : groups) {
-            String type = group.type().orElse(GroupType.UNKNOWN).toString();
-            switch (type) {
-                case "Share" ->
-                    shares.put(group.groupId(), new ListShareGroupOffsetsSpec().topicPartitions(partitions));
-                case "Streams" ->
-                    streams.put(group.groupId(), new ListStreamsGroupOffsetsSpec().topicPartitions(partitions));
-                case "Unknown" -> {}
-                default ->
-                    consumers.put(group.groupId(), new ListConsumerGroupOffsetsSpec().topicPartitions(partitions));
+        standings.offsets().forEach((group, offsets) -> {
+            long total = 0;
+            for (Map.Entry<TopicPartition, Long> e : plan.target().entrySet()) {
+                Long at = offsets.get(e.getKey());
+                if (at != null) {
+                    long from = Math.max(at, plan.start().get(e.getKey()));
+                    total += Math.max(0, e.getValue() - from);
+                }
             }
-        }
-        if (!consumers.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .listConsumerGroupOffsets(
-                                    consumers, new ListConsumerGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> add(lost, group, start, target, offsets));
-        }
-        if (!streams.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .listStreamsGroupOffsets(streams, new ListStreamsGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> add(lost, group, start, target, offsets));
-        }
-        if (!shares.isEmpty()) {
-            Map<String, Map<TopicPartition, OffsetAndMetadata>> converted = new HashMap<>();
-            context.await()
-                    .get(context.admin()
-                            .listShareGroupOffsets(shares, new ListShareGroupOffsetsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((group, offsets) -> {
-                        Map<TopicPartition, OffsetAndMetadata> at = new HashMap<>();
-                        offsets.forEach((tp, info) -> {
-                            if (info != null) {
-                                at.put(tp, new OffsetAndMetadata(info.startOffset()));
-                            }
-                        });
-                        converted.put(group, at);
-                    });
-            converted.forEach((group, offsets) -> add(lost, group, start, target, offsets));
-        }
+            if (total > 0) {
+                lost.put(group, total);
+            }
+        });
         return lost;
-    }
-
-    private static void add(
-            Map<String, Long> lost,
-            String group,
-            Map<TopicPartition, Long> start,
-            Map<TopicPartition, Long> target,
-            Map<TopicPartition, OffsetAndMetadata> offsets) {
-        long total = 0;
-        for (Map.Entry<TopicPartition, Long> e : target.entrySet()) {
-            OffsetAndMetadata at = offsets.get(e.getKey());
-            if (at != null) {
-                long from = Math.max(at.offset(), start.get(e.getKey()));
-                total += Math.max(0, e.getValue() - from);
-            }
-        }
-        if (total > 0) {
-            lost.put(group, total);
-        }
     }
 
     static Preview preview(
@@ -197,9 +129,19 @@ final class Truncation {
                         KafkaKinds.LOG_START_OFFSET + "." + tp.partition(),
                         Optional.of(plan.start().get(tp)),
                         Optional.of(offset))));
-        plan.unreadLost()
-                .forEach((group, count) ->
-                        diff.add(new AttributeChange(UNREAD_LOST + group, Optional.of(0L), Optional.of(count))));
+        if (!plan.target().isEmpty()) {
+            GroupOffsets.Standings standings = GroupOffsets.on(
+                    context, GroupInfo.list(context), plan.target().keySet());
+            unreadLost(standings, plan)
+                    .forEach((group, count) ->
+                            diff.add(new AttributeChange(UNREAD_LOST + group, Optional.of(0L), Optional.of(count))));
+            if (standings.unread() > 0) {
+                diff.add(new AttributeChange(
+                        KafkaKinds.GROUPS_UNREAD, Optional.empty(), Optional.of((long) standings.unread())));
+                diff.add(new AttributeChange(
+                        KafkaKinds.NOTE, Optional.empty(), Optional.of(standings.note("lose unread records"))));
+            }
+        }
         return new Preview(
                 diff,
                 Set.of(),

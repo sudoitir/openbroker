@@ -268,6 +268,44 @@ class ConnectEndpointIT {
     }
 
     @Test
+    void aReadWaitsOutTheRebalanceItsOwnChangeStartedAndAWriteIsSentOnce() {
+        Answer rebalance = new Answer(
+                500,
+                "{\"error_code\":500,\"message\":\"Request cannot be completed because a rebalance is expected\"}");
+        AtomicInteger writes = new AtomicInteger();
+        AtomicInteger refusals = new AtomicInteger();
+        script = (method, path) -> {
+            if (method.equals("PUT") && path.equals("/connectors/c/config")) {
+                writes.incrementAndGet();
+                return new Answer(200, "{}");
+            }
+            boolean changed = writes.get() > 0 && path.equals("/connectors/c/config");
+            return changed && refusals.getAndIncrement() < 3 ? rebalance : running(method, path);
+        };
+        try (ClusterConnection connection = connection(Map.of())) {
+            Connector updated =
+                    catalog(connection).update("c", ConfigEdit.set(Map.of("topics", "u")), Precondition.none());
+            assertThat(updated.name()).isEqualTo("c");
+            assertThat(refusals.get())
+                    .as("three refusals and the read that worked")
+                    .isGreaterThanOrEqualTo(4);
+            assertThat(writes).hasValue(1);
+
+            script = (method, path) -> {
+                if (method.equals("PUT") && path.equals("/connectors/c/config")) {
+                    writes.incrementAndGet();
+                    return rebalance;
+                }
+                return running(method, path);
+            };
+            BrokerException refused = failure(
+                    () -> catalog(connection).update("c", ConfigEdit.set(Map.of("topics", "u")), Precondition.none()));
+            assertThat(refused.info().metadata()).containsEntry("connect.rebalancing", "true");
+            assertThat(writes).hasValue(2);
+        }
+    }
+
+    @Test
     void anInvalidConfigurationIsAnInvalidArgumentWithConnectsMessage() {
         try (ClusterConnection connection = connection(Map.of())) {
             ConnectCatalog catalog = catalog(connection);

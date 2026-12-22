@@ -70,6 +70,12 @@ final class ApiRequirements {
     static final int CREATE_TOPICS = 19;
 
     static final int CREATE_TOPICS_DEFAULTS = 4;
+    /** {@code OffsetFetch} and {@code FindCoordinator}, and the versions that take many groups in one request (KIP-709 and KIP-699, 3.0). */
+    static final int OFFSET_FETCH = 9;
+
+    static final int OFFSET_FETCH_BATCHED = 8;
+    static final int FIND_COORDINATOR = 10;
+    static final int FIND_COORDINATOR_BATCHED = 4;
     static final int PRODUCE = 0;
     static final int FETCH = 1;
 

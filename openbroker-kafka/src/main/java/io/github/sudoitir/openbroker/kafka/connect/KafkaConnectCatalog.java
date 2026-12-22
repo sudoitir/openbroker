@@ -58,8 +58,10 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
     private static final int TRACE_CAP = 8192;
     private static final Duration INSTALLED_FOR = Duration.ofSeconds(2);
     private static final String NO_CLASS = "Failed to find any class that implements Connector";
-    private static final int READ_BACK_TRIES = 3;
-    private static final Duration READ_BACK_PAUSE = Duration.ofMillis(200);
+    private static final Duration READ_BACK = Duration.ofSeconds(5);
+    private static final Duration REBALANCE = Duration.ofSeconds(5);
+    private static final Duration PAUSE = Duration.ofMillis(200);
+    private static final String REBALANCING = "connect.rebalancing";
     private static final String NAME = "name";
     private static final String CONNECTOR_CLASS = "connector.class";
     private static final String CONNECTORS = "/connectors/";
@@ -323,7 +325,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                     ErrorReasons.UNEXPECTED_SYSTEM,
                     Dispatch.REJECTED,
                     message(reply, secrets),
-                    Map.of("connect.rebalancing", "true"));
+                    Map.of(REBALANCING, "true"));
         }
         ok(reply, true, secrets, true);
         return readBack(connector);
@@ -489,18 +491,15 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
      * failure after the write was accepted is never "not sent": the change is in, only the answer is missing.
      */
     private Connector readBack(String name) {
-        BrokerException last = null;
-        for (int attempt = 0; attempt < READ_BACK_TRIES; attempt++) {
+        long until = System.nanoTime() + READ_BACK.toNanos();
+        BrokerException last;
+        do {
             try {
                 return connector(name);
             } catch (BrokerException e) {
                 last = e;
-                if (e.status() != Status.NOT_FOUND) {
-                    break;
-                }
-                pause();
             }
-        }
+        } while (last.status() == Status.NOT_FOUND && System.nanoTime() < until && paused());
         throw new BrokerException(
                 last.status(),
                 last.info(),
@@ -509,11 +508,14 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                 "The change was accepted, but the connector could not be read back: " + last.getMessage());
     }
 
-    private static void pause() {
+    /** Waits a moment before a read is tried again; false when the thread was interrupted, and nothing is tried again. */
+    private static boolean paused() {
         try {
-            Thread.sleep(READ_BACK_PAUSE.toMillis());
+            Thread.sleep(PAUSE.toMillis());
+            return true;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+            return false;
         }
     }
 
@@ -827,7 +829,29 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
         return send(method, path, body, write, CappedHttp.REQUEST, secrets);
     }
 
+    /**
+     * Sends one request. Every change to a connector makes the workers share the work out again, and until they have,
+     * Connect refuses to read what it holds. That passes in a moment, so a read waits for it for a few seconds. A
+     * write is never sent twice: its failure says that the cluster is rebalancing, and the caller decides.
+     */
     private CappedHttp.Reply send(
+            String method, String path, byte[] body, boolean write, Duration limit, List<String> secrets) {
+        long until = System.nanoTime() + Math.min(limit.toNanos(), REBALANCE.toNanos());
+        CappedHttp.Reply reply = sendOnce(method, path, body, write, limit, secrets);
+        while (!write && rebalancing(reply) && until - System.nanoTime() > PAUSE.toNanos() && paused()) {
+            Duration left = Duration.ofNanos(Math.max(1, until - System.nanoTime()));
+            reply = sendOnce(method, path, body, false, left, secrets);
+        }
+        return reply;
+    }
+
+    /** Whether Connect refused a request because its workers are sharing the work out again. */
+    private boolean rebalancing(CappedHttp.Reply reply) {
+        return (reply.status() == 409 || reply.status() == 500)
+                && message(reply, List.of()).toLowerCase(Locale.ROOT).contains("rebalance");
+    }
+
+    private CappedHttp.Reply sendOnce(
             String method, String path, byte[] body, boolean write, Duration limit, List<String> secrets) {
         Redactor redactor = redactor();
         try {
@@ -886,7 +910,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                         ErrorReasons.UNEXPECTED_SYSTEM,
                         Dispatch.REJECTED,
                         said,
-                        Map.of("connect.rebalancing", "true"));
+                        Map.of(REBALANCING, "true"));
             }
             case 400, 422 ->
                 throw failure(
@@ -897,7 +921,7 @@ public final class KafkaConnectCatalog implements ConnectCatalog {
                         ErrorReasons.UNEXPECTED_SYSTEM,
                         write ? Dispatch.IN_DOUBT : Dispatch.REJECTED,
                         "The Connect cluster answered " + status + ": " + said,
-                        Map.of());
+                        rebalancing(reply) ? Map.of(REBALANCING, "true") : Map.of());
         }
     }
 

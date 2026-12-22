@@ -1,0 +1,28 @@
+{
+  "verify": [
+    { "driver": "artemis", "image": "apache/activemq-artemis:2.33.0" },
+    { "driver": "artemis", "image": "apache/artemis:2.57.0", "coverage": "coverage", "report": "openbroker-artemis" },
+    { "driver": "kafka", "image": "confluentinc/cp-kafka:5.1.4", "profile": "-Pzookeeper" },
+    { "driver": "kafka", "image": "confluentinc/cp-kafka:7.0.16", "profile": "-Pzookeeper", "full": true },
+    { "driver": "kafka", "image": "confluentinc/cp-kafka:5.0.4", "profile": "-Pversions" },
+    { "driver": "kafka", "image": "apache/kafka:3.9.2" },
+    { "driver": "kafka", "image": "apache/kafka:4.0.2", "full": true },
+    { "driver": "kafka", "image": "apache/kafka:4.4.0", "coverage": "coverage-kafka", "report": "openbroker-coverage" },
+    { "driver": "rabbitmq", "image": "rabbitmq:3.13.7-management" },
+    { "driver": "rabbitmq", "image": "rabbitmq:4.4.0-management", "coverage": "coverage-rabbitmq", "report": "openbroker-rabbitmq" },
+    { "driver": "activemq", "image": "apache/activemq:5.18.7" },
+    { "driver": "activemq", "image": "apache/activemq:6.4.0", "coverage": "coverage-activemq", "report": "openbroker-activemq" }
+  ],
+  "spring": [
+    { "driver": "artemis", "image": "apache/artemis:2.57.0", "it": "SpringBootArtemisIT" },
+    { "driver": "kafka", "image": "apache/kafka:4.4.0", "it": "SpringBootKafkaIT" }
+  ],
+  "chaos": [
+    { "driver": "artemis", "image": "apache/activemq-artemis:2.33.0", "it": "ArtemisChaosIT", "full": true },
+    { "driver": "artemis", "image": "apache/artemis:2.57.0", "it": "ArtemisChaosIT" },
+    { "driver": "kafka", "image": "apache/kafka:4.4.0", "it": "KafkaChaosIT" },
+    { "driver": "rabbitmq", "image": "rabbitmq:4.4.0-management", "it": "RabbitMqChaosIT" },
+    { "driver": "activemq", "image": "apache/activemq:5.18.7", "it": "ActiveMqChaosIT", "full": true },
+    { "driver": "activemq", "image": "apache/activemq:6.4.0", "it": "ActiveMqChaosIT" }
+  ]
+}

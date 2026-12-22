@@ -10,6 +10,7 @@ import io.github.sudoitir.openbroker.kafka.KafkaOptions;
 import io.github.sudoitir.openbroker.kafka.KafkaTestCluster;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
@@ -19,6 +20,7 @@ import org.apache.kafka.clients.admin.ScramMechanism;
 import org.apache.kafka.clients.admin.UserScramCredentialUpsertion;
 import org.apache.kafka.common.acl.AccessControlEntry;
 import org.apache.kafka.common.acl.AclBinding;
+import org.apache.kafka.common.acl.AclBindingFilter;
 import org.apache.kafka.common.acl.AclOperation;
 import org.apache.kafka.common.acl.AclPermissionType;
 import org.apache.kafka.common.resource.PatternType;
@@ -159,6 +161,9 @@ final class SaslKafka implements AutoCloseable {
                             user, new ScramCredentialInfo(ScramMechanism.SCRAM_SHA_256, 4096), password)))
                     .all()
                     .get();
+            await(
+                    "the credentials of " + user,
+                    () -> admin.describeUserScramCredentials().users().get().contains(user));
         } catch (InterruptedException | ExecutionException e) {
             throw new IllegalStateException("Could not set the password of " + user, e);
         }
@@ -166,43 +171,57 @@ final class SaslKafka implements AutoCloseable {
 
     /** Lets {@code user} use topics {@code t.*} and groups {@code g.*}. */
     void grant(String user) {
-        try (Admin admin = admin()) {
-            admin.createAcls(List.of(
-                            allow(user, ResourceType.TOPIC, "t.", PatternType.PREFIXED),
-                            allow(user, ResourceType.GROUP, "g.", PatternType.PREFIXED)))
-                    .all()
-                    .get();
-        } catch (InterruptedException | ExecutionException e) {
-            throw new IllegalStateException("Could not grant " + user, e);
-        }
+        grant(List.of(
+                allow(user, ResourceType.TOPIC, "t.", PatternType.PREFIXED),
+                allow(user, ResourceType.GROUP, "g.", PatternType.PREFIXED)));
     }
 
     /** Lets {@code user} use exactly the topic {@code topic}, and groups {@code g.*}. */
     void grantOnly(String user, String topic) {
+        grant(List.of(
+                allow(user, ResourceType.TOPIC, topic, PatternType.LITERAL),
+                allow(user, ResourceType.GROUP, "g.", PatternType.PREFIXED)));
+    }
+
+    /**
+     * Creates the ACLs and waits until the broker's authorizer lists them. The controller accepts them first, and the
+     * broker refuses the account until it has heard of them.
+     */
+    private void grant(List<AclBinding> acls) {
         try (Admin admin = admin()) {
-            admin.createAcls(List.of(
-                            allow(user, ResourceType.TOPIC, topic, PatternType.LITERAL),
-                            allow(user, ResourceType.GROUP, "g.", PatternType.PREFIXED)))
-                    .all()
-                    .get();
+            admin.createAcls(acls).all().get();
+            await(
+                    "the ACLs " + acls,
+                    () -> admin.describeAcls(AclBindingFilter.ANY)
+                            .values()
+                            .get()
+                            .containsAll(acls));
         } catch (InterruptedException | ExecutionException e) {
-            throw new IllegalStateException("Could not grant " + user, e);
+            throw new IllegalStateException("Could not grant " + acls, e);
+        }
+    }
+
+    private interface Check {
+        boolean holds() throws InterruptedException, ExecutionException;
+    }
+
+    private static void await(String what, Check check) throws InterruptedException, ExecutionException {
+        long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!check.holds()) {
+            if (System.nanoTime() > until) {
+                throw new IllegalStateException("The broker never heard of " + what);
+            }
+            Thread.sleep(50);
         }
     }
 
     private void prepare() {
-        try (Admin admin = admin()) {
-            admin.createAcls(List.of(
-                            allow(APP, ResourceType.TOPIC, "t.", PatternType.PREFIXED),
-                            allow(APP, ResourceType.GROUP, "g.", PatternType.PREFIXED),
-                            allow(APP, ResourceType.TRANSACTIONAL_ID, "openbroker-", PatternType.PREFIXED),
-                            allow(LIMITED, ResourceType.TOPIC, "t.ok.", PatternType.PREFIXED),
-                            allow(LIMITED, ResourceType.GROUP, "g.", PatternType.PREFIXED)))
-                    .all()
-                    .get();
-        } catch (InterruptedException | ExecutionException e) {
-            throw new IllegalStateException("Could not set up the accounts", e);
-        }
+        grant(List.of(
+                allow(APP, ResourceType.TOPIC, "t.", PatternType.PREFIXED),
+                allow(APP, ResourceType.GROUP, "g.", PatternType.PREFIXED),
+                allow(APP, ResourceType.TRANSACTIONAL_ID, "openbroker-", PatternType.PREFIXED),
+                allow(LIMITED, ResourceType.TOPIC, "t.ok.", PatternType.PREFIXED),
+                allow(LIMITED, ResourceType.GROUP, "g.", PatternType.PREFIXED)));
         scramPassword(APP, APP_PASSWORD);
     }
 

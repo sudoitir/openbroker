@@ -116,9 +116,12 @@ final class KafkaReplicationChecks {
                     apply(connection, id, cancel);
                     cancelled = true;
                 } catch (BrokerException refused) {
-                    // Only "there is nothing in progress to cancel" is tolerated: any other failure is the test's.
-                    assertThat(refused.info().metadata())
-                            .containsEntry(KafkaErrors.NATIVE_CODE, "NoReassignmentInProgressException");
+                    // Only "there is nothing in progress to cancel" is tolerated: any other failure is the test's. The
+                    // broker says so when the move ends after the driver looked, and the driver when it ended before.
+                    boolean over = refused.getMessage().contains("has no reassignment to cancel")
+                            || "NoReassignmentInProgressException"
+                                    .equals(refused.info().metadata().get(KafkaErrors.NATIVE_CODE));
+                    assertThat(over).as(refused.toString()).isTrue();
                     cancelled = false;
                 }
                 if (!cancelled) {

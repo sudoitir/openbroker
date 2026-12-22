@@ -1,6 +1,7 @@
 # ADR-0048: A release is run through the workflow by whoever holds the rights
 
-- **Status**: accepted; supersedes [ADR-0009](0009-a-maintainer-runs-each-release.md)
+- **Status**: accepted; supersedes [ADR-0009](0009-a-maintainer-runs-each-release.md); amended by
+  [ADR-0055](0055-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md): a release verifies the commit first
 - **Date**: 2026-12-16
 - **Deciders**: Mahdi Amirabdollahi
 

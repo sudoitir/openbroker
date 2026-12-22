@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -114,6 +115,20 @@ class KafkaConnectIT {
         return value;
     }
 
+    private static List<String> names(Connectors connectors) {
+        return connectors.items().stream().map(Connector::name).toList();
+    }
+
+    /** The connector as the list shows it. Connect leaves one out until its first status is in. */
+    private static Connector listed(String name) {
+        return eventually(
+                        () -> catalog.connectors(100).items().stream()
+                                .filter(c -> c.name().equals(name))
+                                .findFirst(),
+                        Optional::isPresent)
+                .orElseThrow();
+    }
+
     /** The connector and every task of it are running; Connect reports the connector first and its tasks a moment later. */
     private static boolean allRunning(Connector connector) {
         return connector.state() == ConnectorState.RUNNING
@@ -185,8 +200,7 @@ class KafkaConnectIT {
                     .isNotEmpty()
                     .allSatisfy(task -> assertThat(task.state()).isEqualTo(ConnectorState.RUNNING));
 
-            assertThat(catalog.connectors(100).items())
-                    .extracting(Connector::name)
+            assertThat(eventually(() -> names(catalog.connectors(100)), names -> names.contains(name)))
                     .contains(name);
             assertThat(catalog.previewCreate(name, config).valid()).isFalse();
             assertThatThrownBy(() -> catalog.create(name, config, Precondition.none()))
@@ -213,10 +227,7 @@ class KafkaConnectIT {
             assertThat(one.config()).containsEntry("topics", new ConfigValue.Plain("t1"));
             assertThat(one.toString()).doesNotContain(SECRET);
 
-            Connector listed = catalog.connectors(100).items().stream()
-                    .filter(c -> c.name().equals(name))
-                    .findFirst()
-                    .orElseThrow();
+            Connector listed = listed(name);
             assertThat(listed.config()).containsEntry("db.password", new ConfigValue.Masked());
             assertThat(listed.toString()).doesNotContain(SECRET);
 
@@ -253,10 +264,7 @@ class KafkaConnectIT {
             catalog.create(name, config, Precondition.none());
             assertThat(catalog.connector(name).config()).containsEntry("ssl.keystore.key", new ConfigValue.Masked());
             assertThat(catalog.connector(name).toString()).doesNotContain(SECRET);
-            Connector listed = catalog.connectors(100).items().stream()
-                    .filter(c -> c.name().equals(name))
-                    .findFirst()
-                    .orElseThrow();
+            Connector listed = listed(name);
             assertThat(listed.config()).containsEntry("ssl.keystore.key", new ConfigValue.Masked());
             assertThat(listed.toString()).doesNotContain(SECRET);
             ConnectorPreview preview = catalog.previewUpdate(name, ConfigEdit.set(Map.of("topics", "t2")));
@@ -457,7 +465,8 @@ class KafkaConnectIT {
         try {
             create(first, sink("a"));
             create(second, sink("a"));
-            Connectors one = catalog.connectors(1);
+            // Connect leaves a connector out of the list until its first status is in.
+            Connectors one = eventually(() -> catalog.connectors(1), found -> found.total() >= 2);
             assertThat(one.items()).hasSize(1);
             assertThat(one.total()).isGreaterThanOrEqualTo(2);
             assertThat(one.truncated()).isTrue();

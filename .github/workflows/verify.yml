@@ -1,0 +1,283 @@
+name: Verify
+
+# The verification a pull request, main and a release share. ci.yml calls it for pull requests and main, release.yml
+# with full: true. The brokers are in .github/ci/matrix.json: a row marked "full" runs only before a release.
+on:
+  workflow_call:
+    inputs:
+      full:
+        description: "Run every row of the matrix, those marked full too"
+        type: boolean
+        default: false
+      version:
+        description: "The version about to be released, for the API check; empty takes the poms' version"
+        type: string
+        default: ""
+    outputs:
+      code:
+        description: "false when the pull request changes only documentation"
+        value: ${{ jobs.build.outputs.code }}
+
+permissions:
+  contents: read
+
+jobs:
+  # Compiles every module once, so nothing below starts on a tree that does not build, and is the only job that saves
+  # the Maven cache. When every job saved it, the first to finish did, with almost nothing in it, and a cache key is
+  # never written twice: each job then downloaded everything, and Maven Central answered 429.
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      code: ${{ steps.scope.outputs.code }}
+      verify: ${{ steps.scope.outputs.verify }}
+      spring: ${{ steps.scope.outputs.spring }}
+      chaos: ${{ steps.scope.outputs.chaos }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # On a pull request HEAD is the merge commit and HEAD^1 its base.
+          fetch-depth: 2
+          persist-credentials: false
+      - name: What to run
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          FULL: ${{ inputs.full }}
+        run: |
+          code=true
+          if [ "$EVENT" = pull_request ]; then
+            # A rename counts as both of its paths, so code moved into docs/ is still a change to the code.
+            changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+            echo "$changed"
+            # README.md is code here: ReadmeYamlTest binds its YAML against the drivers.
+            if [ -n "$changed" ] && ! echo "$changed" | grep -Fxq README.md \
+              && ! echo "$changed" | grep -Evq '^(docs|openspec|\.claude)/|^[^/]+\.md$'; then
+              code=false
+              echo "Only documentation changed: there is nothing to build or test." | tee -a "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          for job in verify spring chaos; do
+            rows=$(jq -c --arg job "$job" --argjson full "$FULL" \
+              '[.[$job][] | select($full or (.full | not)) | del(.full)]' .github/ci/matrix.json)
+            echo "$job=$rows" >> "$GITHUB_OUTPUT"
+          done
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        if: steps.scope.outputs.code == 'true'
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        if: steps.scope.outputs.code == 'true'
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      # Downloads what every other job needs, apart from the provider Surefire and Failsafe run JUnit with.
+      - name: Build, and compare the API with the last release
+        if: steps.scope.outputs.code == 'true'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: scripts/ci/api-check.sh "$VERSION"
+      - name: Fetch the JUnit provider
+        if: steps.scope.outputs.code == 'true'
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-api test -Dtest=ConnectionSchemaTest
+      # Spring lives only in the two Spring modules (ADR-0027): the Enforcer bans it everywhere else, and
+      # this proves the ban holds by adding Spring to the API, which must fail the build on the ban.
+      - name: Spring in the API must fail the build
+        if: steps.scope.outputs.code == 'true'
+        run: |
+          if ./mvnw -B -pl openbroker-api -Pspring-ban-proof validate > ban.log 2>&1; then
+            echo "Spring in openbroker-api was accepted: the Enforcer ban is not working."; exit 1
+          fi
+          grep -q "org.springframework:spring-core.*banned" ban.log || { cat ban.log; echo "The build failed, but not on the ban."; exit 1; }
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: steps.scope.outputs.code == 'true' && steps.cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+  # A push to main stops here: main only takes pull requests that were verified on top of it. Its build saves the
+  # cache every pull request starts from.
+  #
+  # Unit tests and the TCK against the oldest and newest supported broker of each driver. A driver's rows build its
+  # module and what it needs; each driver's integration tests run only on its own rows. The cp-kafka rows run in
+  # ZooKeeper mode: 5.1.4 is Kafka 2.1, the oldest supported, and 7.0.16 is 3.0. The -Pversions row holds the tests
+  # that start brokers of releases they name themselves; its image names the oldest of them.
+  verify:
+    needs: build
+    if: needs.build.outputs.code == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.verify) }}
+    name: verify (${{ matrix.image }})
+    env:
+      IMAGE: ${{ matrix.image }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      - if: matrix.driver == 'artemis'
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl '!openbroker-kafka,!openbroker-coverage,!openbroker-rabbitmq,!openbroker-activemq,!openbroker-benchmarks,!openbroker-spring-boot-autoconfigure,!openbroker-spring-boot-starter' -Dartemis.image="$IMAGE"
+      - if: matrix.driver == 'kafka'
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-kafka,openbroker-coverage -am ${PROFILE:+"$PROFILE"} -Dkafka.image="$IMAGE"
+      - if: matrix.driver == 'rabbitmq'
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-rabbitmq -am -Drabbitmq.image="$IMAGE"
+      - if: matrix.driver == 'activemq'
+        run: scripts/ci/retry-resolution.sh ./mvnw -B verify -pl openbroker-activemq -am -Dactivemq.image="$IMAGE"
+      - name: Tests that needed a rerun
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: ${{ github.job }} (${{ matrix.image }})
+        run: scripts/ci/flaky-tests.py "$TITLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.coverage != ''
+        with:
+          name: ${{ matrix.coverage }}
+          path: ${{ matrix.report }}/target/site/jacoco-aggregate
+
+  # The Spring Boot starter on a real broker, wired by @ServiceConnection with no openbroker.* key. The module
+  # needs both drivers, so the driver rows above leave it out and it runs here, one broker per entry: the
+  # Kafka entry runs the Kafka integration test and the Artemis entry the Artemis one. Its unit tests run on
+  # both. The upstream modules are built with their unit tests only.
+  spring:
+    needs: build
+    if: needs.build.outputs.code == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.spring) }}
+    name: spring (${{ matrix.image }})
+    env:
+      DRIVER: ${{ matrix.driver }}
+      IMAGE: ${{ matrix.image }}
+      IT: ${{ matrix.it }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      - run: >-
+          scripts/ci/retry-resolution.sh ./mvnw -B verify
+          -pl openbroker-spring-boot-autoconfigure,openbroker-spring-boot-starter -am
+          -Dit.test="$IT" -Dit.failIfNoSpecifiedTests=false
+          "-D$DRIVER.image=$IMAGE"
+      - name: Tests that needed a rerun
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: ${{ github.job }} (${{ matrix.image }})
+        run: scripts/ci/flaky-tests.py "$TITLE"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-spring-${{ matrix.driver }}
+          path: openbroker-spring-boot-autoconfigure/target/site/jacoco-aggregate
+
+  # The chaos TCK: brokers are killed, partitioned and healed. It takes minutes per image, so verify leaves *ChaosIT
+  # out and the chaos profile runs it alone: the newest broker on a pull request, the oldest too before a release.
+  chaos:
+    needs: build
+    if: needs.build.outputs.code == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.build.outputs.chaos) }}
+    name: chaos (${{ matrix.image }})
+    env:
+      DRIVER: ${{ matrix.driver }}
+      IMAGE: ${{ matrix.image }}
+      IT: ${{ matrix.it }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      - run: scripts/ci/retry-resolution.sh ./mvnw -B -pl "openbroker-$DRIVER" -am verify -Pchaos -Dit.test="$IT" "-D$DRIVER.image=$IMAGE"
+      - name: Tests that needed a rerun
+        if: ${{ !cancelled() }}
+        env:
+          TITLE: ${{ github.job }} (${{ matrix.image }})
+        run: scripts/ci/flaky-tests.py "$TITLE"
+
+  # The messaging client against its performance budgets: allocation per message is a hard gate, throughput has a wide
+  # margin and p99 latency is reported (ADR-0054). The recorded budgets file is the candidate for new baselines.
+  bench:
+    needs: build
+    if: needs.build.outputs.code == 'true' && github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      - name: Package the benchmarks
+        run: scripts/ci/retry-resolution.sh ./mvnw -B -pl openbroker-benchmarks -am package -DskipTests
+      - name: Run the budgets
+        run: >-
+          java
+          -Dbudgets.json=openbroker-benchmarks/target/jmh-result.json
+          -Dbudgets.record=openbroker-benchmarks/target/budgets.recorded.json
+          -jar openbroker-benchmarks/target/benchmarks.jar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: benchmarks
+          path: |
+            openbroker-benchmarks/target/jmh-result.json
+            openbroker-benchmarks/target/budgets.recorded.json
+          if-no-files-found: warn

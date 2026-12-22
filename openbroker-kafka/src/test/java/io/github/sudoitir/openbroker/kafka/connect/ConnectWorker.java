@@ -52,11 +52,12 @@ final class ConnectWorker implements AutoCloseable {
                 .withCreateContainerCmdModifier(cmd -> cmd.withEntrypoint("sh", "/tmp/run.sh"))
                 .withExposedPorts(PORT)
                 .waitingFor(
-                        // GET / answers before the worker has joined its group; /connectors waits for it, as a real
-                        // call does.
-                        Wait.forHttp("/connectors")
+                        // GET / and /connectors answer before the worker has joined its group. A connector's settings
+                        // are read by the thread that joins it, so an answer to that means the worker is ready.
+                        Wait.forHttp("/connectors/none/config")
                                 .forPort(PORT)
-                                .forStatusCode(200)
+                                .forStatusCode(404)
+                                .forResponsePredicate(body -> body.contains("Connector none not found"))
                                 .withStartupTimeout(Duration.ofMinutes(3)));
         container.start();
     }

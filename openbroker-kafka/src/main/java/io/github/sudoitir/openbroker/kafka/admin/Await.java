@@ -1,10 +1,12 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -29,6 +31,26 @@ public final class Await {
         return (int) Math.clamp(deadline.remaining(clock).toMillis(), 1, Integer.MAX_VALUE);
     }
 
+    boolean expired() {
+        return deadline.expired(clock);
+    }
+
+    /**
+     * The same wait with an earlier end, which leaves {@code reserve} of the time to what follows, or a quarter of it
+     * when that is less.
+     */
+    Await reserving(Duration reserve) {
+        Duration left = deadline.remaining(clock);
+        Duration quarter = left.dividedBy(4);
+        return new Await(
+                Deadline.after(left.minus(quarter.compareTo(reserve) < 0 ? quarter : reserve), clock), clock, node);
+    }
+
+    /** The failure of a call whose time ran out. */
+    BrokerException exceeded() {
+        return Deadlines.exceeded(node, Dispatch.IN_DOUBT);
+    }
+
     public <T> T get(KafkaFuture<T> future) {
         return get(future, null);
     }
@@ -40,7 +62,7 @@ public final class Await {
         } catch (ExecutionException e) {
             throw KafkaErrors.of(e.getCause() == null ? e : e.getCause(), node, call);
         } catch (TimeoutException e) {
-            throw Deadlines.exceeded(node, Dispatch.IN_DOUBT);
+            throw exceeded();
         } catch (InterruptedException e) {
             throw Deadlines.cancelled(node, e);
         }

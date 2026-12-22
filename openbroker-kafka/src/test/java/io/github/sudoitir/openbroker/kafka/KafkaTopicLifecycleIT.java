@@ -24,6 +24,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.ListTopicsOptions;
 import org.apache.kafka.clients.admin.NewTopic;
@@ -32,6 +33,7 @@ import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.KafkaShareConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.TopicPartitionInfo;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
@@ -175,11 +177,13 @@ class KafkaTopicLifecycleIT {
         String search = Kafka.unique("search");
         commit(billing, name, 0, 0);
         commit(search, name, 1, 1);
+        String elsewhere = Kafka.unique("elsewhere");
+        commit(elsewhere, topicWith(1), 0);
         ResourceId id = topic(name);
 
         Preview preview = connection.operations().preview(id, Operation.delete(), Scope.whole());
 
-        assertThat(groups(preview)).contains(billing, search);
+        assertThat(groups(preview)).containsExactlyInAnyOrder(billing, search);
         assertThat(preview.estimate().count()).isInstanceOf(Count.Estimate.class);
         assertThat(note(preview)).contains("also deletes those groups").contains("overcount");
         connection
@@ -193,6 +197,21 @@ class KafkaTopicLifecycleIT {
             held = Kafka.eventually(() -> committedPartitions(billing, name), Set::isEmpty);
         }
         assertThat(held).isEmpty();
+    }
+
+    /** A cluster keeps the groups of every application it ever served: a preview reads them all within its deadline. */
+    @Test
+    void aDeletePreviewNamesEachOfManyGroupsBeforeItsDeadline() throws Exception {
+        String name = topicWith(1);
+        String prefix = Kafka.unique("many");
+        List<String> many =
+                IntStream.range(0, 150).mapToObj(i -> prefix + "-" + i).toList();
+        commit(many, name);
+
+        Preview preview = connection.operations().preview(topic(name), Operation.delete(), Scope.whole());
+
+        assertThat(groups(preview)).containsExactlyInAnyOrderElementsOf(many);
+        assertThat(preview.diff()).noneMatch(change -> change.key().equals(KafkaKinds.GROUPS_UNREAD));
     }
 
     @Test
@@ -499,6 +518,31 @@ class KafkaTopicLifecycleIT {
                         () -> {
                             try {
                                 admin.alterConsumerGroupOffsets(group, at).all().get();
+                                return true;
+                            } catch (Exception e) {
+                                if (causedByUnknownPartition(e)) {
+                                    return false;
+                                }
+                                throw new IllegalStateException(e);
+                            }
+                        },
+                        Boolean.TRUE::equals))
+                .isTrue();
+    }
+
+    /** Commits the start of the topic's first partition for every group, all at once. */
+    private static void commit(List<String> groups, String topic) {
+        Map<TopicPartition, OffsetAndMetadata> start = Map.of(new TopicPartition(topic, 0), new OffsetAndMetadata(0));
+        // A coordinator can still refuse the partition for a moment after the topic is there.
+        assertThat(Kafka.eventually(
+                        () -> {
+                            List<KafkaFuture<Void>> commits = groups.stream()
+                                    .map(group -> admin.alterConsumerGroupOffsets(group, start)
+                                            .all())
+                                    .toList();
+                            try {
+                                KafkaFuture.allOf(commits.toArray(KafkaFuture[]::new))
+                                        .get();
                                 return true;
                             } catch (Exception e) {
                                 if (causedByUnknownPartition(e)) {

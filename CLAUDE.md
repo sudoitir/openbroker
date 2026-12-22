@@ -49,10 +49,12 @@ Change one with a reason, everywhere it applies. Secure by default (4) and namin
 - `docs/adr/` and `openspec/specs/` are reference: what was decided and why at the time. They do not bind new work. Write an
   ADR when a later reader would be surprised, and mark the one it replaces as superseded.
 - Library facts through `npx ctx7@latest`, never memory.
-- SemVer. `0.x`: a breaking API change raises the minor version; japicmp checks it against
-  `openbroker.previous.version`. `@Incubating` types are exempt. A release is a run of the `Release`
-  workflow with the version, started by whoever holds the rights to run it; it publishes to Maven Central
-  and tags `vX.Y.Z`, and a tag never causes a release (ADR-0048).
+- SemVer. `0.x`: a breaking API change raises the minor version; `scripts/ci/api-check.sh` checks it
+  with japicmp against the last release's tag. `@Incubating` types are exempt. A release is a run of the `Release`
+  workflow with the version, started by whoever holds the rights to run it; it runs the whole broker matrix,
+  publishes to Maven Central and tags `vX.Y.Z`, and a tag never causes a release (ADR-0048, ADR-0055).
+- CI: `verify.yml` holds the jobs and `.github/ci/matrix.json` the broker images; a row marked `full` runs only before a
+  release. A test that needed a rerun is listed in the job summary: fix its cause.
 - Commits: `.claude/rules/05-commits.md`.
 
 ## Commands
@@ -60,6 +62,7 @@ Change one with a reason, everywhere it applies. Secure by default (4) and namin
 ```bash
 ./mvnw -pl openbroker-api test         # one module; run one test class with -Dtest=<Class>
 ./mvnw verify                          # build, unit tests, TCK against real brokers (needs Docker); CI runs it too
+scripts/ci/api-check.sh                # build without tests, and compare the API with the last release
 ./mvnw process-sources                 # format (Palantir; the BOM has no formatter, so not spotless:apply)
 ./mvnw -DskipTests install             # install a local SNAPSHOT for a consumer under development (skips the ITs too)
 ```
