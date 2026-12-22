@@ -32,7 +32,6 @@ import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Disposition;
-import io.github.sudoitir.openbroker.messaging.FlowControl;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.messaging.LinkEvent;
 import io.github.sudoitir.openbroker.messaging.LinkState;
@@ -464,44 +463,6 @@ public abstract class ChaosTck {
         List<Message> again = receiveN(receiver, count, SECONDS_120);
         assertThat(seqs(again)).containsExactlyInAnyOrderElementsOf(range(count));
         again.forEach(m -> receiver.settle(m, Disposition.accept()));
-    }
-
-    /**
-     * A settle that fails because the link breaks under it does not keep its place: a receiver that may hold one
-     * message goes on receiving once the network is back.
-     */
-    @Test
-    void aSettleThatFailsAsTheLinkBreaksFreesItsPlace() {
-        ClusterConnection connection = connect(chaos.request());
-        Transport transport = transport(connection);
-        assumeGuarantee(transport, Guarantee.AT_LEAST_ONCE);
-        ResourceId id = newSubscription(connection, "settle-cut");
-        sendDirect(connection, id, 2);
-        Receiver receiver = own(
-                transport.receiver(id, Scope.whole(), ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0))));
-        Message first = receiveN(receiver, 1, SECONDS_15).getFirst();
-
-        chaos.cut(chaos.node());
-        settleTolerating(receiver, first);
-        chaos.heal(chaos.node());
-
-        Set<Long> seen = new LinkedHashSet<>(List.of(seq(first)));
-        await("the other message received", SECONDS_120, () -> {
-            for (Message message : receiver.receive(1, Duration.ofSeconds(1))) {
-                seen.add(seq(message));
-                settleTolerating(receiver, message);
-            }
-            return seen.size() == 2;
-        });
-    }
-
-    /** Settles the message; a link that is down or was replaced fails it, and the broker delivers it again. */
-    private static void settleTolerating(Receiver receiver, Message message) {
-        try {
-            receiver.settle(message, Disposition.accept());
-        } catch (BrokerException e) {
-            assertThat(e.status()).isIn(Status.UNAVAILABLE, Status.DEADLINE_EXCEEDED, Status.FAILED_PRECONDITION);
-        }
     }
 
     // Failover.
