@@ -93,7 +93,10 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
     private volatile boolean closed;
 
     private record Held(
-            ClientMessage message, int generation, @Nullable Path file) {}
+            ClientMessage message,
+            Message delivered,
+            int generation,
+            @Nullable Path file) {}
 
     /**
      * Opens the receiver's link on {@code node}.
@@ -189,7 +192,8 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
                 return List.of();
             }
         }
-        int room = preAcknowledged ? max : Math.min(max, options.flow().maxUnsettled() - unsettled.size());
+        CoreSession.Attached<ClientConsumer> attached = serving.get();
+        int room = preAcknowledged ? max : Math.min(max, options.flow().maxUnsettled() - unsettledOn(attached));
         if (room <= 0) {
             return List.of();
         }
@@ -197,7 +201,6 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
         Observation observation = observer == MessagingObserver.none() ? null : observer.onReceive(receiveInfo);
         List<Message> out = new ArrayList<>();
         BrokerException failure = null;
-        CoreSession.Attached<ClientConsumer> attached = serving.get();
         try {
             ClientMessage next = attached.value().receive(Math.max(1, timeout.toMillis()));
             while (next != null) {
@@ -229,13 +232,23 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
         return out;
     }
 
+    /**
+     * The messages the serving session waits on. One of a lost session takes no place: the broker delivers it again, and
+     * a settle that failed as the link broke never comes back to free it.
+     */
+    private int unsettledOn(CoreSession.Attached<ClientConsumer> attached) {
+        return (int) unsettled.values().stream()
+                .filter(held -> held.generation() == attached.generation())
+                .count();
+    }
+
     private Message hold(CoreSession.Attached<ClientConsumer> attached, ClientMessage m)
             throws ActiveMQException, IOException {
         Path[] file = new Path[1];
         CoreBodies.Spool tracking = size -> file[0] = spool.file(size);
         Message read = CoreBodies.read(m, subscription, node.id(), Long.MAX_VALUE, Optional.of(tracking));
         Message message = Copies.withAttempt(read, m.getDeliveryCount());
-        unsettled.put(message.ref().position(), new Held(m, attached.generation(), file[0]));
+        unsettled.put(message.ref().position(), new Held(m, message, attached.generation(), file[0]));
         if (transacted) {
             touch(attached.generation());
         }
@@ -253,6 +266,10 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
                 return;
             }
             throw Queries.invalid("This receiver holds no unsettled message " + position + ".");
+        }
+        if (held.delivered() != message) {
+            // The broker delivered it again since: only the newer delivery can be settled.
+            throw LinkErrors.stale(node.id());
         }
         MessagingObserver observer = env.cluster().options().observer();
         Observation observation =
@@ -305,6 +322,9 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
                 }
             }
         } catch (ActiveMQException e) {
+            if (LinkErrors.linkLevel(e)) {
+                drop(position);
+            }
             throw failure(attached, e);
         }
     }

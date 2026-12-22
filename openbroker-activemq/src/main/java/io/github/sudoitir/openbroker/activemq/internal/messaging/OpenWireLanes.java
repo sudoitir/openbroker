@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.support.messaging.HandBack;
 import io.github.sudoitir.openbroker.support.messaging.ProcessorEngine;
 import java.time.Duration;
 import java.util.List;
@@ -155,7 +156,7 @@ final class OpenWireLanes implements ProcessorEngine.Lanes {
         @Override
         public void settle(Message message, Disposition disposition) {
             if (!transacted) {
-                receiver.settle(message, disposition);
+                HandBack.settle(receiver::settle, message, disposition);
                 return;
             }
             switch (disposition) {

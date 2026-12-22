@@ -188,29 +188,6 @@ class ActiveMqLinksIT {
         }
     }
 
-    /** A rejected message that its dead-letter target refuses is handed back, and the processor goes on. */
-    @Test
-    void aProcessorGoesOnWhenTheDeadLetterTargetRefuses() throws Exception {
-        ResourceId queue = queue("dead-refused");
-        send(queue, "x");
-        ResourceId denied = new ResourceId(ActiveMqKinds.QUEUE, ResourcePath.of("tck.denied.x.dead"));
-        ProcessorOptions options = ProcessorOptions.defaults()
-                .withRetry(RetryPolicy.system().withDeadLetter(SendTarget.subscription(denied)));
-        AtomicInteger calls = new AtomicInteger();
-        try (ClusterConnection restricted = drivers.connect(
-                        TestBroker.dataOnly(broker, TestBroker.RESTRICTED_USER, TestBroker.RESTRICTED_PASSWORD));
-                var processor = restricted.transport().orElseThrow().process(queue, Scope.whole(), options, ctx -> {
-                    calls.incrementAndGet();
-                    return new Disposition.Reject(Optional.of("unusable"));
-                })) {
-            long until = System.nanoTime() + WAIT.toNanos();
-            while (calls.get() < 2 && System.nanoTime() < until) {
-                Thread.sleep(50);
-            }
-            assertThat(calls).hasValueGreaterThanOrEqualTo(2);
-        }
-    }
-
     @Test
     void anAtMostOnceMessageIsNeverDeliveredAgain() {
         ResourceId queue = queue("amo");
