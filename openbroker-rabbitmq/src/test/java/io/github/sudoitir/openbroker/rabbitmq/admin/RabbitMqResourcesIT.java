@@ -160,10 +160,10 @@ class RabbitMqResourcesIT {
 
     @Test
     void theClusterSaysWhatALaterReleaseRemovesAndWhichFlagsItHas() {
-        assertThat(list(RabbitMqKinds.DEPRECATED_FEATURE).items())
+        assertThat(resources.read(ResourceQuery.of(RabbitMqKinds.DEPRECATED_FEATURE)).orThrow().items())
                 .extracting(r -> r.id().name())
                 .contains("global_qos", "transient_nonexcl_queues");
-        assertThat(list(RabbitMqKinds.FEATURE_FLAG).items())
+        assertThat(resources.read(ResourceQuery.of(RabbitMqKinds.FEATURE_FLAG)).orThrow().items())
                 .allSatisfy(flag -> assertThat(flag.attributes().asMap())
                         .containsKeys(RabbitMqKinds.FLAG_STATE, RabbitMqKinds.STABILITY));
     }
