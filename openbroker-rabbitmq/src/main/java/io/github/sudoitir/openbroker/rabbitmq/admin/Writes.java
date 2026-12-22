@@ -17,6 +17,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -279,8 +280,30 @@ final class Writes {
             put(out, RabbitMqKinds.WRITE, json.path(WRITE_FIELD));
             put(out, RabbitMqKinds.READ, json.path("read"));
         } else if (kind.equals(RabbitMqKinds.SHOVEL)) {
-            out.put(SHOVEL_DEFINITION, json.path("value").toString());
+            out.put(SHOVEL_DEFINITION, withoutCredentials(json.path("value")).toString());
         }
+    }
+
+    /**
+     * A shovel's definition with its addresses reduced to where they lead. An address can hold a password, and neither a
+     * preview nor the etag, a plain hash that would confirm a guess, may be made of it.
+     */
+    private static JsonNode withoutCredentials(JsonNode definition) {
+        if (!(definition.deepCopy() instanceof ObjectNode copy)) {
+            return definition;
+        }
+        for (Map.Entry<String, JsonNode> e : definition.properties()) {
+            if (!e.getKey().endsWith("uri")) {
+                continue;
+            }
+            if (e.getValue().isArray()) {
+                ArrayNode addresses = copy.putArray(e.getKey());
+                e.getValue().forEach(uri -> addresses.add(ReadSupport.withoutCredentials(uri.asString(""))));
+            } else {
+                copy.put(e.getKey(), ReadSupport.withoutCredentials(e.getValue().asString("")));
+            }
+        }
+        return copy;
     }
 
     private static void put(Map<String, Object> out, String key, JsonNode value) {

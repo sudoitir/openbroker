@@ -20,6 +20,9 @@ import tools.jackson.databind.JsonNode;
 /** Small readers of the management API's JSON that the families share. */
 final class ReadSupport {
 
+    /** What stands for an address that cannot be shown. */
+    private static final String UNKNOWN = "amqp://unknown";
+
     private ReadSupport() {}
 
     /** The non-empty text of {@code field}, or none. Numbers read as their text. */
@@ -148,15 +151,21 @@ final class ReadSupport {
      * attribute. Text that is not a URI at all becomes {@code amqp://unknown}.
      */
     static URI redacted(String uri) {
-        Optional<UriParts> parts = uriParts(uri);
-        if (parts.isPresent()) {
-            try {
-                return new URI(parts.get().scheme() + "://" + parts.get().hostAndPath());
-            } catch (URISyntaxException _) {
-                // Falls through to the placeholder below: nothing of a malformed address is worth keeping.
-            }
+        try {
+            return new URI(withoutCredentials(uri));
+        } catch (URISyntaxException _) {
+            // Nothing of a malformed address is worth keeping.
+            return URI.create(UNKNOWN);
         }
-        return URI.create("amqp://unknown");
+    }
+
+    /** {@link #redacted} as text, which can also say {@code amqp://}, an address that names neither host nor path. */
+    static String withoutCredentials(String uri) {
+        // An @ that is left follows a password with a slash that nobody encoded.
+        return uriParts(uri)
+                .filter(parts -> parts.hostAndPath().indexOf('@') < 0)
+                .map(parts -> parts.scheme() + "://" + parts.hostAndPath())
+                .orElse(UNKNOWN);
     }
 
     /** Whether {@code uri} names no host, which an {@code amqp://} address does for the cluster that holds it. */

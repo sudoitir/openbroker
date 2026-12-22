@@ -462,6 +462,38 @@ class RabbitMqOperationsTest {
     }
 
     @Test
+    void neitherThePreviewNorTheEtagOfAShovelIsMadeOfItsCredentials() {
+        ResourceId id = ResourceId.of("rabbitmq.shovel", "/", "move");
+        get("/api/parameters/shovel/%2F/move", shovel("first"));
+        get("/api/parameters/shovel/%2F/move", shovel("other"));
+        get("/api/parameters/shovel/%2F/move", shovel("other").replace("\"a\"", "\"b\""));
+        Preview preview = operations.preview(id, Operation.delete(), Scope.whole());
+        String rotated =
+                operations.preview(id, Operation.delete(), Scope.whole()).etag();
+        String rerouted =
+                operations.preview(id, Operation.delete(), Scope.whole()).etag();
+
+        assertThat(preview.diff().getFirst().before().orElseThrow().toString())
+                .contains("\"amqp://\"", "amqps://dr.example.com:5671/dr", "\"src-queue\":\"a\"")
+                .doesNotContain("first", "replicator", "cacertfile");
+        assertThat(rotated).isEqualTo(preview.etag());
+        assertThat(rerouted).isNotEqualTo(preview.etag());
+    }
+
+    @Test
+    void aPasswordWithASlashNobodyEncodedIsNotShownEither() {
+        assertThat(ReadSupport.withoutCredentials("amqp://app:pa/ss@old:5672/v"))
+                .isEqualTo("amqp://unknown");
+        assertThat(ReadSupport.redacted("amqp://app:pa/ss@old:5672/v")).hasToString("amqp://unknown");
+        assertThat(ReadSupport.withoutCredentials("not an address")).isEqualTo("amqp://unknown");
+    }
+
+    private static String shovel(String part) {
+        return "{\"name\":\"move\",\"value\":{\"src-uri\":\"amqp://\",\"src-queue\":\"a\",\"dest-uri\":["
+                + "\"amqps://replicator:" + part + "@dr.example.com:5671/dr?cacertfile=/etc/ca.pem&x=" + part + "\"]}}";
+    }
+
+    @Test
     void aServerErrorOnAWriteIsInDoubt() {
         get(QUEUE, queue("classic", 0, 0, "[]"));
         server.respond("DELETE", QUEUE, 500, JSON, "{\"error\":\"x\",\"reason\":\"boom\"}");
