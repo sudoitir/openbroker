@@ -10,7 +10,8 @@ on:
     - cron: "41 4 * * 1"
   workflow_dispatch:
 
-permissions: read-all
+permissions:
+  contents: read
 
 jobs:
   analysis:
