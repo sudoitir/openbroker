@@ -171,6 +171,46 @@ class ActiveMqLinksIT {
         ((AutoCloseable) session.invoke(attached)).close();
     }
 
+    /** A delayed message keeps its place, so a receiver of one message is given no other meanwhile. */
+    @Test
+    void aDelayedMessageKeepsItsPlace() {
+        ResourceId queue = queue("delay-place");
+        send(queue, "x", "y");
+        ReceiverOptions one = ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), one)) {
+            Message first = receive(receiver, 1, WAIT).getFirst();
+            receiver.settle(first, new Disposition.Release(Optional.of(Duration.ofSeconds(3)), false));
+
+            assertThat(receiver.receive(1, Duration.ofSeconds(1))).isEmpty();
+            assertThat(receive(receiver, 1, WAIT))
+                    .extracting(ActiveMqLinksIT::body)
+                    .containsExactly("x");
+        }
+    }
+
+    /** A rejected message that its dead-letter target refuses is handed back, and the processor goes on. */
+    @Test
+    void aProcessorGoesOnWhenTheDeadLetterTargetRefuses() throws Exception {
+        ResourceId queue = queue("dead-refused");
+        send(queue, "x");
+        ResourceId denied = new ResourceId(ActiveMqKinds.QUEUE, ResourcePath.of("tck.denied.x.dead"));
+        ProcessorOptions options = ProcessorOptions.defaults()
+                .withRetry(RetryPolicy.system().withDeadLetter(SendTarget.subscription(denied)));
+        AtomicInteger calls = new AtomicInteger();
+        try (ClusterConnection restricted = drivers.connect(
+                        TestBroker.dataOnly(broker, TestBroker.RESTRICTED_USER, TestBroker.RESTRICTED_PASSWORD));
+                var processor = restricted.transport().orElseThrow().process(queue, Scope.whole(), options, ctx -> {
+                    calls.incrementAndGet();
+                    return new Disposition.Reject(Optional.of("unusable"));
+                })) {
+            long until = System.nanoTime() + WAIT.toNanos();
+            while (calls.get() < 2 && System.nanoTime() < until) {
+                Thread.sleep(50);
+            }
+            assertThat(calls).hasValueGreaterThanOrEqualTo(2);
+        }
+    }
+
     @Test
     void anAtMostOnceMessageIsNeverDeliveredAgain() {
         ResourceId queue = queue("amo");

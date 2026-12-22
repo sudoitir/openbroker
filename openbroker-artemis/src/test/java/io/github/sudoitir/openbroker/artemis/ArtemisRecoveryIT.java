@@ -24,6 +24,7 @@ import io.github.sudoitir.openbroker.messaging.ProcessorOptions;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
 import io.github.sudoitir.openbroker.messaging.Receiver;
 import io.github.sudoitir.openbroker.messaging.ReceiverOptions;
+import io.github.sudoitir.openbroker.messaging.RetryPolicy;
 import io.github.sudoitir.openbroker.messaging.SendReceipt;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
@@ -50,6 +51,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -194,6 +196,40 @@ class ArtemisRecoveryIT {
         Method session = attached.getClass().getDeclaredMethod("session");
         session.setAccessible(true);
         ((AutoCloseable) session.invoke(attached)).close();
+    }
+
+    /** The message object from before the loss does not settle the delivery that came after it. */
+    @Test
+    void anOldMessageDoesNotSettleItsNewDelivery() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), ReceiverOptions.consume())) {
+            Message old = receiveOne(receiver);
+            closeClientConnections();
+            Message again = receiveOne(receiver);
+
+            assertThatThrownBy(() -> receiver.settle(old, Disposition.accept()))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.DELIVERY_STALE));
+            receiver.settle(again, Disposition.accept());
+        }
+    }
+
+    /** A rejected message that its dead-letter target refuses is handed back, and the processor goes on. */
+    @Test
+    void aProcessorGoesOnWhenTheDeadLetterTargetRefuses() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        ResourceId denied = new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of("tck.denied.dead"));
+        ProcessorOptions options = ProcessorOptions.defaults()
+                .withRetry(RetryPolicy.system().withDeadLetter(SendTarget.subscription(denied)));
+        AtomicInteger calls = new AtomicInteger();
+        try (Processor processor = transport.process(queue, Scope.whole(), options, ctx -> {
+            calls.incrementAndGet();
+            return new Disposition.Reject(Optional.of("unusable"));
+        })) {
+            await("the message handled again", () -> calls.get() >= 2);
+        }
     }
 
     /** A processor whose link is lost carries on, and the messages in the air are handled again, not lost. */
