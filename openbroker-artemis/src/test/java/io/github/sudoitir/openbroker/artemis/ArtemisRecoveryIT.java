@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Disposition;
+import io.github.sudoitir.openbroker.messaging.FlowControl;
 import io.github.sudoitir.openbroker.messaging.LinkEvent;
 import io.github.sudoitir.openbroker.messaging.LinkState;
 import io.github.sudoitir.openbroker.messaging.Message;
@@ -34,11 +35,14 @@ import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.operation.Operation;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -155,6 +159,41 @@ class ArtemisRecoveryIT {
         } catch (Exception e) {
             throw new AssertionError(e);
         }
+    }
+
+    /** A settle that fails because the session is gone frees its place, or a receiver of one message stops for good. */
+    @Test
+    void aReceiverOfOneMessageGoesOnAfterASettleThatFoundTheSessionGone() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        ReceiverOptions one = ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), one)) {
+            Message first = receiveOne(receiver);
+            breakUnnoticed(receiver);
+            assertThatThrownBy(() -> receiver.settle(first, Disposition.accept()))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNAVAILABLE));
+
+            Message again = receiveOne(receiver);
+            assertThat(seq(again)).isEqualTo(1);
+            receiver.settle(again, Disposition.accept());
+        }
+    }
+
+    /**
+     * Closes the session under the receiver, which does not notice: the state between a connection that broke and the
+     * driver hearing of it.
+     */
+    private static void breakUnnoticed(Receiver receiver) throws Exception {
+        Field core = receiver.getClass().getDeclaredField("core");
+        core.setAccessible(true);
+        Object link = core.get(receiver);
+        Method current = link.getClass().getDeclaredMethod("tryCurrent");
+        current.setAccessible(true);
+        Object attached = ((Optional<?>) current.invoke(link)).orElseThrow();
+        Method session = attached.getClass().getDeclaredMethod("session");
+        session.setAccessible(true);
+        ((AutoCloseable) session.invoke(attached)).close();
     }
 
     /** A processor whose link is lost carries on, and the messages in the air are handled again, not lost. */
