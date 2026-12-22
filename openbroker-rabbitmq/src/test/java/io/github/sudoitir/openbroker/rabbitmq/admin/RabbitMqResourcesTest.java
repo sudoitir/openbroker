@@ -56,6 +56,9 @@ class RabbitMqResourcesTest {
                 .json("GET", "/api/permissions", "permissions.json")
                 .json("GET", "/api/topic-permissions", "topic-permissions.json")
                 .json("GET", "/api/users", "users.json")
+                .json("GET", "/api/deprecated-features", "deprecated-features.json")
+                .json("GET", "/api/deprecated-features/used", "deprecated-features-used.json")
+                .json("GET", "/api/feature-flags", "feature-flags.json")
                 .json("GET", "/api/connections", "connections.json")
                 .json("GET", "/api/channels", "channels.json")
                 .json("GET", "/api/consumers", "consumers.json")
@@ -309,6 +312,31 @@ class RabbitMqResourcesTest {
         assertThat(named(users, "ops").attributes().asMap()).containsEntry(RabbitMqKinds.TAGS, "administrator");
         assertThat(named(users, "app").attributes().asMap()).containsEntry(RabbitMqKinds.TAGS, "monitoring,management");
         assertThat(users.items().toString()).doesNotContain("c2VjcmV0aGFzaA").doesNotContain("password");
+    }
+
+    @Test
+    void deprecatedFeaturesSayHowFarTheyAreAndWhetherTheyAreInUse() {
+        ResourcePage features = list(RabbitMqKinds.DEPRECATED_FEATURE);
+
+        assertThat(features.items()).hasSize(5);
+        assertThat(named(features, "classic_queue_mirroring").attributes().asMap())
+                .containsEntry(RabbitMqKinds.PHASE, "permitted_by_default")
+                .containsEntry(RabbitMqKinds.IN_USE, true)
+                .containsKey(RabbitMqKinds.DOC_URL);
+        assertThat(named(features, "global_qos").attributes().asMap()).containsEntry(RabbitMqKinds.IN_USE, false);
+    }
+
+    @Test
+    void featureFlagsSayTheirStateAndStability() {
+        ResourcePage flags = list(RabbitMqKinds.FEATURE_FLAG);
+
+        assertThat(named(flags, "khepri_db").attributes().asMap())
+                .containsEntry(RabbitMqKinds.FLAG_STATE, "disabled")
+                .containsEntry(RabbitMqKinds.STABILITY, "experimental");
+        assertThat(named(flags, "detailed_queues_endpoint").attributes().asMap())
+                .containsEntry(RabbitMqKinds.FLAG_STATE, "enabled")
+                .containsEntry(RabbitMqKinds.STABILITY, "stable")
+                .doesNotContainKey(RabbitMqKinds.DOC_URL);
     }
 
     @Test

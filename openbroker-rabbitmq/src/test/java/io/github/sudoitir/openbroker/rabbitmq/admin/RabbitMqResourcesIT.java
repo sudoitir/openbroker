@@ -159,6 +159,16 @@ class RabbitMqResourcesIT {
     }
 
     @Test
+    void theClusterSaysWhatALaterReleaseRemovesAndWhichFlagsItHas() {
+        assertThat(list(RabbitMqKinds.DEPRECATED_FEATURE).items())
+                .extracting(r -> r.id().name())
+                .contains("global_qos", "transient_nonexcl_queues");
+        assertThat(list(RabbitMqKinds.FEATURE_FLAG).items())
+                .allSatisfy(flag -> assertThat(flag.attributes().asMap())
+                        .containsKeys(RabbitMqKinds.FLAG_STATE, RabbitMqKinds.STABILITY));
+    }
+
+    @Test
     void thePagesOfAServerPagedListingFollowOneAnother() {
         ResourceQuery query = ResourceQuery.of(RabbitMqKinds.CLASSIC_QUEUE)
                 .where(Map.of("vhost", VHOST))

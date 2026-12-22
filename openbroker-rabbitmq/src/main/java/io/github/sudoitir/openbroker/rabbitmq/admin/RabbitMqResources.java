@@ -79,6 +79,7 @@ final class RabbitMqResources implements Resources {
     private final Clients clients;
     private final Shovels shovels;
     private final FederationLinks federationLinks;
+    private final Upgrades upgrades;
 
     RabbitMqResources(RabbitMqCluster cluster) {
         this.cluster = cluster;
@@ -92,6 +93,7 @@ final class RabbitMqResources implements Resources {
         this.clients = new Clients(cluster);
         this.shovels = new Shovels(cluster);
         this.federationLinks = new FederationLinks(cluster);
+        this.upgrades = new Upgrades(cluster);
     }
 
     @Override
@@ -289,9 +291,14 @@ final class RabbitMqResources implements Resources {
         List<Resource> out = new ArrayList<>();
         Pattern name =
                 query.namePattern().map(glob -> Pattern.compile(regex(glob))).orElse(null);
-        List<Resource> found = RabbitMqKinds.SHOVEL.equals(kind)
-                ? shovels(feed, query, deadline)
-                : listed(kind, feed, query, deadline);
+        List<Resource> found;
+        if (RabbitMqKinds.SHOVEL.equals(kind)) {
+            found = shovels(feed, query, deadline);
+        } else if (RabbitMqKinds.DEPRECATED_FEATURE.equals(kind)) {
+            found = deprecatedFeatures(feed, deadline);
+        } else {
+            found = listed(kind, feed, query, deadline);
+        }
         for (Resource resource : found) {
             if ((name == null || name.matcher(resource.id().name()).matches()) && onNodes(resource, nodes)) {
                 out.add(resource);
@@ -306,6 +313,18 @@ final class RabbitMqResources implements Resources {
             if (selected(feed, kind, item, query)) {
                 out.add(read(kind, item));
             }
+        }
+        return out;
+    }
+
+    private List<Resource> deprecatedFeatures(Feed feed, Deadline deadline) {
+        Set<String> used = new HashSet<>();
+        for (JsonNode feature : list(feed.all() + "/used", deadline)) {
+            used.add(feature.path(NAME).asString());
+        }
+        List<Resource> out = new ArrayList<>();
+        for (JsonNode feature : list(feed.all(), deadline)) {
+            out.add(upgrades.deprecated(feature, used));
         }
         return out;
     }
@@ -377,6 +396,8 @@ final class RabbitMqResources implements Resources {
             return federationLinks.read(item);
         } else if (RabbitMqKinds.SHOVEL.equals(kind)) {
             return shovels.read(item);
+        } else if (RabbitMqKinds.FEATURE_FLAG.equals(kind)) {
+            return upgrades.flag(item);
         }
         return clients.read(item);
     }
@@ -502,6 +523,8 @@ final class RabbitMqResources implements Resources {
                 RabbitMqKinds.TOPIC_PERMISSION,
                 new Feed("/api/topic-permissions", underVhost("topic-permissions"), false, byUser));
         out.put(RabbitMqKinds.USER, new Feed("/api/users", null, false, Map.of()));
+        out.put(RabbitMqKinds.DEPRECATED_FEATURE, new Feed("/api/deprecated-features", null, false, Map.of()));
+        out.put(RabbitMqKinds.FEATURE_FLAG, new Feed("/api/feature-flags", null, false, Map.of()));
         out.put(RabbitMqKinds.CONNECTION, new Feed("/api/connections", underVhost("connections"), true, vhostOnly));
         out.put(RabbitMqKinds.CHANNEL, new Feed("/api/channels", underVhost("channels"), true, vhostOnly));
         out.put(
