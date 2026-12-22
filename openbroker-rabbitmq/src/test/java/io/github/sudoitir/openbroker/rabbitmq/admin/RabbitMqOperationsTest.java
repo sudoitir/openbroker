@@ -29,6 +29,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -480,12 +483,39 @@ class RabbitMqOperationsTest {
         assertThat(rerouted).isNotEqualTo(preview.etag());
     }
 
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "amqp://app:pa/ss@old:5672/v",
+                "amqp://app:1234?x@old:5672/v",
+                "amqp://app:pa#ss@old/v",
+                "amqp://app:p@s?s@old/v",
+                "amqp://app:p@/ss@old",
+                "amqp://app%3Apw%40old/v",
+                "not an address"
+            })
+    void anAddressThatMayStillShowPartOfAPasswordIsNotShown(String address) {
+        assertThat(ReadSupport.withoutCredentials(address)).isEqualTo("amqp://unknown");
+        assertThat(ReadSupport.redacted(address)).hasToString("amqp://unknown");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "amqp://app:pw@old:5672/v, amqp://old:5672/v",
+        "amqps://old/v?password=x, amqps://old/v",
+        "amqp://h1/a@b, amqp://h1/a@b",
+        "amqp:///sales, amqp:///sales",
+        "amqp://, amqp://"
+    })
+    void anAddressIsShownWithoutItsCredentials(String address, String shown) {
+        assertThat(ReadSupport.withoutCredentials(address)).isEqualTo(shown);
+    }
+
     @Test
-    void aPasswordWithASlashNobodyEncodedIsNotShownEither() {
-        assertThat(ReadSupport.withoutCredentials("amqp://app:pa/ss@old:5672/v"))
-                .isEqualTo("amqp://unknown");
-        assertThat(ReadSupport.redacted("amqp://app:pa/ss@old:5672/v")).hasToString("amqp://unknown");
-        assertThat(ReadSupport.withoutCredentials("not an address")).isEqualTo("amqp://unknown");
+    void aPasswordIsNeverTakenForAVirtualHostOfThisCluster() {
+        assertThat(ReadSupport.isLocal("amqp://app:p@/ss@old")).isFalse();
+        assertThat(ReadSupport.isLocal("amqp:///sales")).isTrue();
+        assertThat(ReadSupport.isLocal("amqp://app:pw@/sales")).isTrue();
     }
 
     private static String shovel(String part) {
