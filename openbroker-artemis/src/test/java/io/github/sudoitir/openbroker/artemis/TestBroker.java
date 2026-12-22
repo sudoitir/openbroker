@@ -98,6 +98,22 @@ final class TestBroker {
                 ConnectOptions.defaults().withTls(tls));
     }
 
+    /** Through the TLS acceptor under {@code dataHost}, with this material; the console stays on the usual host. */
+    static ConnectRequest mutualTls(GenericContainer<?> broker, String dataHost, TlsMaterial material) {
+        CredentialSource credentials =
+                plane -> plane == Plane.DATA ? new Credentials.None() : Credentials.usernamePassword(USER, PASSWORD);
+        NodeSpec node = new NodeSpec(
+                NodeId.of("primary"),
+                List.of(
+                        node(broker, MUTUAL_TLS).endpoints().getFirst(),
+                        Endpoint.of(Plane.DATA, "core", "tcp://" + dataHost + ":" + broker.getMappedPort(MUTUAL_TLS))));
+        return new ConnectRequest(
+                "artemis",
+                ClusterSpec.ofNodes(List.of(node)),
+                credentials,
+                ConnectOptions.defaults().withTls(TlsProvider.of(material)));
+    }
+
     /** The test client certificate, under the given id: material with another id is a rotation. */
     static TlsMaterial clientMaterial(GenericContainer<?> broker, String id) {
         return new TlsMaterial(id, clientContext(), isLoopback(broker.getHost()), List.of(), List.of());
@@ -124,14 +140,19 @@ final class TestBroker {
         return host.equals("localhost") || host.equals("127.0.0.1");
     }
 
-    private static SSLContext clientContext() {
+    static SSLContext clientContext() {
+        return clientContext(true);
+    }
+
+    /** The client certificate; without {@code trusting}, with the JVM's own trust, which lacks the test authority. */
+    static SSLContext clientContext(boolean trusting) {
         try {
             KeyManagerFactory keyManagers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
             keyManagers.init(store("tls/client.p12"), STORE_PASSWORD.toCharArray());
             TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
             trust.init(store("tls/truststore.p12"));
             SSLContext context = SSLContext.getInstance("TLS");
-            context.init(keyManagers.getKeyManagers(), trust.getTrustManagers(), null);
+            context.init(keyManagers.getKeyManagers(), trusting ? trust.getTrustManagers() : null, null);
             return context;
         } catch (GeneralSecurityException | IOException e) {
             throw new IllegalStateException("The test TLS stores cannot be read; run tls/regenerate.sh", e);

@@ -9,7 +9,8 @@ import javax.net.ssl.SSLContext;
  * their transports, and new material (a reloaded bundle) gets a new id.
  *
  * @param hostnameVerification whether the server's certificate must match its host name; a driver
- *     whose transport cannot turn it off verifies regardless and says so
+ *     whose transport cannot turn it off verifies regardless and says so, as every https management
+ *     endpoint and Kafka do
  * @param protocols the TLS protocol versions allowed; empty means the context's defaults
  * @param cipherSuites the cipher suites allowed; empty means the context's defaults
  */

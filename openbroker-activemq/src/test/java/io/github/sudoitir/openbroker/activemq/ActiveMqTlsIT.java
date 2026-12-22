@@ -10,6 +10,7 @@ import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.TlsMaterial;
 import io.github.sudoitir.openbroker.TlsProvider;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
@@ -20,6 +21,7 @@ import io.github.sudoitir.openbroker.model.Scope;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
+import javax.net.ssl.SSLContext;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -57,6 +59,10 @@ class ActiveMqTlsIT {
     }
 
     private static ConnectRequest tlsTo(String host, boolean hostnameVerification) {
+        return tlsTo(host, TestBroker.material(pki, "test", hostnameVerification));
+    }
+
+    private static ConnectRequest tlsTo(String host, TlsMaterial material) {
         NodeSpec node = new NodeSpec(
                 NodeId.of("primary"),
                 List.of(Endpoint.of(
@@ -67,8 +73,7 @@ class ActiveMqTlsIT {
                 List.of(node),
                 TestBroker.USER,
                 TestBroker.PASSWORD,
-                ConnectOptions.defaults()
-                        .withTls(TlsProvider.of(TestBroker.material(pki, "test", hostnameVerification))));
+                ConnectOptions.defaults().withTls(TlsProvider.of(material)));
     }
 
     private static void send(ClusterConnection connection) {
@@ -92,6 +97,17 @@ class ActiveMqTlsIT {
     void aHostTheCertificateDoesNotNameIsRefusedWhenVerificationIsOn() {
         assertThatThrownBy(() -> {
                     try (ClusterConnection connection = drivers.connect(tlsTo(UNNAMED_HOST, true))) {
+                        send(connection);
+                    }
+                })
+                .isNotNull();
+    }
+
+    @Test
+    void anAuthorityTheMaterialDoesNotTrustIsRefusedEvenWithoutHostNameVerification() throws Exception {
+        TlsMaterial untrusting = new TlsMaterial("untrusting", SSLContext.getDefault(), false, List.of(), List.of());
+        assertThatThrownBy(() -> {
+                    try (ClusterConnection connection = drivers.connect(tlsTo(broker.getHost(), untrusting))) {
                         send(connection);
                     }
                 })

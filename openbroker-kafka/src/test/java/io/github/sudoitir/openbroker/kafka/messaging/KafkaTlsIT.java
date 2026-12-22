@@ -14,6 +14,7 @@ import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Endpoint;
+import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.TlsMaterial;
 import io.github.sudoitir.openbroker.TlsProvider;
@@ -118,17 +119,21 @@ class KafkaTlsIT {
         broker.stop();
     }
 
-    private static ClusterSpec spec() {
+    private static ClusterSpec spec(String host) {
         return new ClusterSpec(
                 List.of(),
-                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, "localhost:" + port)),
+                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, host + ":" + port)),
                 Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SSL));
     }
 
     private static ClusterConnection connect(TlsProvider tls) {
+        return connect("localhost", tls);
+    }
+
+    private static ClusterConnection connect(String host, TlsProvider tls) {
         return drivers.connect(new ConnectRequest(
                 KafkaDriver.SYSTEM,
-                spec(),
+                spec(host),
                 CredentialSource.none(),
                 ConnectOptions.defaults().withTls(tls)));
     }
@@ -193,6 +198,47 @@ class KafkaTlsIT {
                 receiver.settle(got.getFirst(), Disposition.accept());
             }
         }
+    }
+
+    private static void send(ClusterConnection connection, ResourceId subscription) {
+        try (Sender sender = connection
+                .transport()
+                .orElseThrow()
+                .sender(SendTarget.subscription(subscription), Scope.whole(), SenderOptions.defaults())) {
+            sender.send(KafkaMessagingIT.message(1));
+        }
+    }
+
+    private static void refusedByTls(BrokerException e) {
+        assertThat(e.reason()).isEqualTo(ErrorReasons.TLS_HANDSHAKE_FAILED);
+    }
+
+    /** Kafka's transport always verifies: the test host also answers on 127.0.0.2, which the certificate omits. */
+    @Test
+    void aHostTheCertificateDoesNotNameIsRefusedEvenWhenTheMaterialTurnsVerificationOff() {
+        ResourceId subscription = SharedKafka.group(topic());
+        for (boolean verification : new boolean[] {true, false}) {
+            TlsMaterial material =
+                    new TlsMaterial("unnamed-" + verification, pki.context(true), verification, List.of(), List.of());
+            assertThatThrownBy(() -> {
+                        try (ClusterConnection connection = connect("127.0.0.2", TlsProvider.of(material))) {
+                            send(connection, subscription);
+                        }
+                    })
+                    .isInstanceOfSatisfying(BrokerException.class, KafkaTlsIT::refusedByTls);
+        }
+    }
+
+    @Test
+    void anAuthorityTheMaterialDoesNotTrustIsRefused() {
+        ResourceId subscription = SharedKafka.group(topic());
+        TlsMaterial untrusting = TlsMaterial.of("untrusting", pki.distrustingContext());
+        assertThatThrownBy(() -> {
+                    try (ClusterConnection connection = connect(TlsProvider.of(untrusting))) {
+                        send(connection, subscription);
+                    }
+                })
+                .isInstanceOfSatisfying(BrokerException.class, KafkaTlsIT::refusedByTls);
     }
 
     @Test

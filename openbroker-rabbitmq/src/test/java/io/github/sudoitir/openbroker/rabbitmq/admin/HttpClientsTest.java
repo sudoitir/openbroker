@@ -42,6 +42,7 @@ class HttpClientsTest {
         assertThat(HttpClients.forTls(context, Optional.of(lax), Duration.ofSeconds(3))
                         .sslParameters()
                         .getEndpointIdentificationAlgorithm())
+                .as("the JDK client verifies regardless; see RabbitMqTlsIT")
                 .isNull();
     }
 }
