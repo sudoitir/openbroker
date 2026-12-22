@@ -12,7 +12,6 @@ import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
-import io.github.sudoitir.openbroker.support.messaging.HandBack;
 import io.github.sudoitir.openbroker.support.messaging.ProcessorEngine;
 import java.time.Duration;
 import java.util.List;
@@ -161,11 +160,25 @@ final class OpenWireLanes implements ProcessorEngine.Lanes {
             }
             switch (disposition) {
                 case Disposition.Accept a -> {
-                    receiver.settle(message, a);
+                    try {
+                        receiver.settle(message, a);
+                    } catch (RuntimeException e) {
+                        handBack(e);
+                        throw e;
+                    }
                     receiver.commit();
                 }
                 case Disposition.Release r -> receiver.rollback();
                 case Disposition.Reject r -> receiver.rollback();
+            }
+        }
+
+        /** Ends the transaction, or the message would keep the lane's only place. */
+        private void handBack(RuntimeException cause) {
+            try {
+                receiver.rollback();
+            } catch (RuntimeException e) {
+                cause.addSuppressed(e);
             }
         }
 

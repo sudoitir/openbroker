@@ -89,6 +89,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         final AtomicReference<@Nullable Enumeration<?>> rows = new AtomicReference<>();
     }
 
+    /** How long a receive that waits for a delay goes without looking whether the link is lost or closed. */
+    private static final Duration PARK = Duration.ofMillis(100);
+
     private record Held(jakarta.jms.Message jms, Message message, int generation) {}
 
     private record Delayed(String position, int generation, long dueNanos, boolean counted) {}
@@ -277,10 +280,12 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             }
             if (fresh <= 0) {
                 // Every place is taken by a delayed message: only one that falls due can be handed out.
-                if (delayed.isEmpty() || Thread.currentThread().isInterrupted()) {
+                if (delayed.isEmpty()
+                        || !serving(attached)
+                        || Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                LockSupport.parkNanos(wait);
+                LockSupport.parkNanos(Math.min(wait, PARK.toNanos()));
                 continue;
             }
             jakarta.jms.Message next =
@@ -299,6 +304,13 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             }
             out.add(hold(attached, next));
         }
+    }
+
+    private boolean serving(OpenWireSession.Attached<Source> attached) {
+        return !closed
+                && core.tryCurrent()
+                        .filter(now -> now.generation() == attached.generation())
+                        .isPresent();
     }
 
     /** The next message: waiting up to {@code millis}, or only what is ready when it is 0. */

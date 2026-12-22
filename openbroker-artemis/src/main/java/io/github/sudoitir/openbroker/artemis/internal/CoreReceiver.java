@@ -248,7 +248,10 @@ final class CoreReceiver implements Receiver, CoreSession.Hooks<ClientConsumer> 
         CoreBodies.Spool tracking = size -> file[0] = spool.file(size);
         Message read = CoreBodies.read(m, subscription, node.id(), Long.MAX_VALUE, Optional.of(tracking));
         Message message = Copies.withAttempt(read, m.getDeliveryCount());
-        unsettled.put(message.ref().position(), new Held(m, message, attached.generation(), file[0]));
+        Held replaced = unsettled.put(message.ref().position(), new Held(m, message, attached.generation(), file[0]));
+        if (replaced != null) {
+            spool.delete(replaced.file());
+        }
         if (transacted) {
             touch(attached.generation());
         }

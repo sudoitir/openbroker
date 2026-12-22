@@ -53,6 +53,7 @@ public final class ProcessorEngine implements Processor {
     private static final System.Logger LOG = System.getLogger(ProcessorEngine.class.getName());
     private static final Duration POLL = Duration.ofSeconds(1);
     private static final Duration FORCE_WAIT = Duration.ofSeconds(5);
+    private static final Duration AFTER_FAILED_SETTLE = Duration.ofSeconds(1);
 
     /** One receiver of the driver, holding at most one unsettled message. Used by one thread. */
     public interface Lane extends AutoCloseable {
@@ -306,11 +307,20 @@ public final class ProcessorEngine implements Processor {
                 return;
             }
         }
+        boolean settled;
         try {
-            settle(lane, message, decide(lane, message));
+            settled = settle(lane, message, decide(lane, message));
         } finally {
             if (group != null) {
                 group.unlock();
+            }
+        }
+        if (!settled) {
+            // What refused it, such as a full dead-letter target, refuses it again at once, and the message is back.
+            try {
+                context.sleeper().sleep(AFTER_FAILED_SETTLE);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
             }
         }
     }
@@ -427,17 +437,21 @@ public final class ProcessorEngine implements Processor {
         }
     }
 
-    private static void settle(Lane lane, Message message, Disposition disposition) {
+    /** Whether the message was settled, or is stale and so the broker's again. */
+    private static boolean settle(Lane lane, Message message, Disposition disposition) {
         try {
             lane.settle(message, disposition);
+            return true;
         } catch (BrokerException e) {
             boolean stale = ErrorReasons.DELIVERY_STALE.equals(e.reason());
             LOG.log(
                     stale ? System.Logger.Level.DEBUG : System.Logger.Level.WARNING,
                     "A message could not be settled",
                     e);
+            return stale;
         } catch (RuntimeException e) {
             LOG.log(System.Logger.Level.WARNING, "A message could not be settled", e);
+            return false;
         }
     }
 
