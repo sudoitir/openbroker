@@ -52,6 +52,8 @@ import org.apache.kafka.common.serialization.ByteArraySerializer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Sending, browsing and counting messages by hand. */
 class KafkaMessagesIT {
@@ -241,6 +243,28 @@ class KafkaMessagesIT {
 
     private static Set<String> groups() throws Exception {
         return admin.listGroups().all().get().stream().map(g -> g.groupId()).collect(Collectors.toSet());
+    }
+
+    /** The codecs are separate libraries with native code, and the build raises two of them past the client's own. */
+    @ParameterizedTest
+    @ValueSource(strings = {"gzip", "snappy", "lz4", "zstd"})
+    void aCompressedMessageIsBrowsed(String codec) throws Exception {
+        String topic = topicWith(1);
+        String body = codec + " ".repeat(900) + "end";
+        Map<String, Object> config = new HashMap<>();
+        config.put("bootstrap.servers", kafka.bootstrapServers());
+        config.put("compression.type", codec);
+        try (KafkaProducer<byte[], byte[]> producer =
+                new KafkaProducer<>(config, new ByteArraySerializer(), new ByteArraySerializer())) {
+            int size = producer.send(new ProducerRecord<>(topic, body.getBytes(StandardCharsets.UTF_8)))
+                    .get()
+                    .serializedValueSize();
+            assertThat(size).isEqualTo(body.length());
+        }
+
+        BrowsePage page = connection.messages().browse(topicId(topic), Scope.whole(), all(10));
+
+        assertThat(bodies(page)).containsExactly(body);
     }
 
     @Test

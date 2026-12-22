@@ -1,0 +1,58 @@
+name: OSV-Scanner
+
+# Known vulnerabilities in what each module brings to an application. The scan reads the dependency lists the release
+# build writes, because the scanner cannot resolve modules that are not published yet and would then check direct
+# dependencies only. A finding that has a fixed version fails the run; one without only warns.
+on:
+  push:
+    branches: [main]
+    paths: ['**/pom.xml', '.github/workflows/osv-scanner.yml', 'scripts/ci/osv-gate.sh']
+  pull_request:
+    paths: ['**/pom.xml', '.github/workflows/osv-scanner.yml', 'scripts/ci/osv-gate.sh']
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: osv-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  osv:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-v2-${{ hashFiles('**/pom.xml', '.mvn/**') }}
+          restore-keys: maven-v2-
+      - name: Write the dependency lists
+        run: |
+          scripts/ci/retry-resolution.sh ./mvnw -B -Prelease -Dgpg.skip -DskipTests -Dmaven.javadoc.skip -Dmaven.source.skip package
+          mkdir lists && cp openbroker-*/target/*.cdx.json lists/
+          ls lists
+      - name: Scan
+        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        # A scan with findings exits non-zero; the gate judges the results file.
+        continue-on-error: true
+        with:
+          scan-args: |-
+            --format=json
+            --output=results.json
+            --recursive
+            lists
+      - name: Fail on a finding that has a fix
+        run: scripts/ci/osv-gate.sh results.json
