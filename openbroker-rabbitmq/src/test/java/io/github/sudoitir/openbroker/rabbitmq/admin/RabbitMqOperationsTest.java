@@ -29,6 +29,9 @@ import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -459,6 +462,65 @@ class RabbitMqOperationsTest {
         ResourceId missing = ResourceId.of("rabbitmq.shovel", "/", "none");
         assertThat(failure(run(missing, Operation.delete())).reason()).isEqualTo(ErrorReasons.RESOURCE_GONE);
         assertThat(writes()).hasSize(1);
+    }
+
+    @Test
+    void neitherThePreviewNorTheEtagOfAShovelIsMadeOfItsCredentials() {
+        ResourceId id = ResourceId.of("rabbitmq.shovel", "/", "move");
+        get("/api/parameters/shovel/%2F/move", shovel("first"));
+        get("/api/parameters/shovel/%2F/move", shovel("other"));
+        get("/api/parameters/shovel/%2F/move", shovel("other").replace("\"a\"", "\"b\""));
+        Preview preview = operations.preview(id, Operation.delete(), Scope.whole());
+        String rotated =
+                operations.preview(id, Operation.delete(), Scope.whole()).etag();
+        String rerouted =
+                operations.preview(id, Operation.delete(), Scope.whole()).etag();
+
+        assertThat(preview.diff().getFirst().before().orElseThrow().toString())
+                .contains("\"amqp://\"", "amqps://dr.example.com:5671/dr", "\"src-queue\":\"a\"")
+                .doesNotContain("first", "replicator", "cacertfile");
+        assertThat(rotated).isEqualTo(preview.etag());
+        assertThat(rerouted).isNotEqualTo(preview.etag());
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "amqp://app:pa/ss@old:5672/v",
+                "amqp://app:1234?x@old:5672/v",
+                "amqp://app:pa#ss@old/v",
+                "amqp://app:p@s?s@old/v",
+                "amqp://app:p@/ss@old",
+                "amqp://app%3Apw%40old/v",
+                "not an address"
+            })
+    void anAddressThatMayStillShowPartOfAPasswordIsNotShown(String address) {
+        assertThat(ReadSupport.withoutCredentials(address)).isEqualTo("amqp://unknown");
+        assertThat(ReadSupport.redacted(address)).hasToString("amqp://unknown");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "amqp://app:pw@old:5672/v, amqp://old:5672/v",
+        "amqps://old/v?password=x, amqps://old/v",
+        "amqp://h1/a@b, amqp://h1/a@b",
+        "amqp:///sales, amqp:///sales",
+        "amqp://, amqp://"
+    })
+    void anAddressIsShownWithoutItsCredentials(String address, String shown) {
+        assertThat(ReadSupport.withoutCredentials(address)).isEqualTo(shown);
+    }
+
+    @Test
+    void aPasswordIsNeverTakenForAVirtualHostOfThisCluster() {
+        assertThat(ReadSupport.isLocal("amqp://app:p@/ss@old")).isFalse();
+        assertThat(ReadSupport.isLocal("amqp:///sales")).isTrue();
+        assertThat(ReadSupport.isLocal("amqp://app:pw@/sales")).isTrue();
+    }
+
+    private static String shovel(String part) {
+        return "{\"name\":\"move\",\"value\":{\"src-uri\":\"amqp://\",\"src-queue\":\"a\",\"dest-uri\":["
+                + "\"amqps://replicator:" + part + "@dr.example.com:5671/dr?cacertfile=/etc/ca.pem&x=" + part + "\"]}}";
     }
 
     @Test

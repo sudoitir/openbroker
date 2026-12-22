@@ -20,6 +20,9 @@ import tools.jackson.databind.JsonNode;
 /** Small readers of the management API's JSON that the families share. */
 final class ReadSupport {
 
+    /** What stands for an address that cannot be shown. */
+    private static final String UNKNOWN = "amqp://unknown";
+
     private ReadSupport() {}
 
     /** The non-empty text of {@code field}, or none. Numbers read as their text. */
@@ -107,8 +110,12 @@ final class ReadSupport {
         return List.of(Placement.instance(RabbitMqCluster.CLUSTER, Attributes.empty()));
     }
 
-    /** A URI split into its scheme and what follows the user information, up to the query or fragment. */
-    private record UriParts(String scheme, String hostAndPath) {}
+    /**
+     * A URI split into its scheme and what follows the user information, up to the query or fragment.
+     *
+     * @param unclear whether part of a password may be left, because it holds a separator that nobody encoded
+     */
+    private record UriParts(String scheme, String hostAndPath, boolean unclear) {}
 
     private static Optional<UriParts> uriParts(String uri) {
         int separator = uri.indexOf("://");
@@ -117,9 +124,13 @@ final class ReadSupport {
         }
         String rest = uri.substring(separator + 3);
         int stop = firstOf(rest, "@/?#");
-        String hostAndPath = stop < rest.length() && rest.charAt(stop) == '@' ? rest.substring(stop + 1) : rest;
-        int cut = firstOf(hostAndPath, "?#");
-        return Optional.of(new UriParts(uri.substring(0, separator), hostAndPath.substring(0, cut)));
+        boolean user = stop < rest.length() && rest.charAt(stop) == '@';
+        String after = user ? rest.substring(stop + 1) : rest;
+        String host = after.substring(0, firstOf(after, "/?#"));
+        // Another @ is harmless only where no user:password can precede it, as in the virtual host of amqp://host/a@b.
+        boolean unclear = host.contains("%40") || after.indexOf('@') >= 0 && (user || host.indexOf(':') >= 0);
+        return Optional.of(
+                new UriParts(uri.substring(0, separator), after.substring(0, firstOf(after, "?#")), unclear));
     }
 
     private static boolean isScheme(String text) {
@@ -145,26 +156,33 @@ final class ReadSupport {
 
     /**
      * {@code uri} without its user information, query and fragment, so that no credential or key file path reaches an
-     * attribute. Text that is not a URI at all becomes {@code amqp://unknown}.
+     * attribute. Text that is not a URI at all, or one that may still show part of a password, becomes
+     * {@code amqp://unknown}.
      */
     static URI redacted(String uri) {
-        Optional<UriParts> parts = uriParts(uri);
-        if (parts.isPresent()) {
-            try {
-                return new URI(parts.get().scheme() + "://" + parts.get().hostAndPath());
-            } catch (URISyntaxException _) {
-                // Falls through to the placeholder below: nothing of a malformed address is worth keeping.
-            }
+        try {
+            return new URI(withoutCredentials(uri));
+        } catch (URISyntaxException _) {
+            // Nothing of a malformed address is worth keeping.
+            return URI.create(UNKNOWN);
         }
-        return URI.create("amqp://unknown");
+    }
+
+    /** {@link #redacted} as text, which can also say {@code amqp://}, an address that names neither host nor path. */
+    static String withoutCredentials(String uri) {
+        return uriParts(uri)
+                .filter(parts -> !parts.unclear())
+                .map(parts -> parts.scheme() + "://" + parts.hostAndPath())
+                .orElse(UNKNOWN);
     }
 
     /** Whether {@code uri} names no host, which an {@code amqp://} address does for the cluster that holds it. */
     static boolean isLocal(String uri) {
         Optional<UriParts> parts = uriParts(uri);
         return parts.isEmpty()
-                || parts.get().hostAndPath().isEmpty()
-                || parts.get().hostAndPath().startsWith("/");
+                || !parts.get().unclear()
+                        && (parts.get().hostAndPath().isEmpty()
+                                || parts.get().hostAndPath().startsWith("/"));
     }
 
     /** The virtual host that a local {@code amqp:///vhost} address names, or {@code fallback} when it names none. */
