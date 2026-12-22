@@ -141,9 +141,9 @@ class ProcessorEngineTest {
                 .withRetry(retry);
     }
 
-    /** What refused one settle refuses the next at once, so a lane waits before it takes another message. */
+    /** A message that cannot be settled is handed back, and the lane waits: what refused it would refuse it again. */
     @Test
-    void aLaneWaitsAfterASettleThatFailed() throws InterruptedException {
+    void aMessageThatCannotBeSettledIsHandedBackAndTheLaneWaits() throws InterruptedException {
         FakeLanes lanes = new FakeLanes(true);
         lanes.refuses = true;
         ProcessorOptions one = ProcessorOptions.defaults().withConcurrency(1).withRetry(RetryPolicy.system());
@@ -151,8 +151,9 @@ class ProcessorEngineTest {
 
         lanes.inbox.add(delivered("1", null, 1));
         lanes.inbox.add(delivered("2", null, 1));
-        lanes.settled();
-        lanes.settled();
+        assertThat(lanes.settled().disposition()).isEqualTo(Disposition.accept());
+        assertThat(lanes.settled().disposition()).isEqualTo(new Disposition.Release(Optional.empty(), false));
+        assertThat(lanes.settled().message().ref().position()).isEqualTo("2");
 
         assertThat(sleeper.sleeps).startsWith(Duration.ofSeconds(1));
     }

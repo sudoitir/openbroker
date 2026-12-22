@@ -316,7 +316,11 @@ public final class ProcessorEngine implements Processor {
             }
         }
         if (!settled) {
-            // What refused it, such as a full dead-letter target, refuses it again at once, and the message is back.
+            // A lane may hold one message only, so one that stays with it would stop the lane for good. It is not the
+            // message's fault, so this counts no delivery where the system can tell. A driver that has let go of the
+            // message by itself answers that it is stale.
+            settle(lane, message, new Disposition.Release(Optional.empty(), false));
+            // What refused it, such as a full dead-letter target, would refuse it again at once.
             try {
                 context.sleeper().sleep(AFTER_FAILED_SETTLE);
             } catch (InterruptedException e) {

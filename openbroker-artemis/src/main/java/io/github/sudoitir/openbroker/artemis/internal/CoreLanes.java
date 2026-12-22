@@ -177,30 +177,16 @@ final class CoreLanes implements ProcessorEngine.Lanes {
         @Override
         public void settle(Message message, Disposition disposition) {
             if (!transacted) {
-                HandBack.settle(receiver::settle, message, disposition);
+                receiver.settle(message, disposition);
                 return;
             }
             switch (disposition) {
                 case Disposition.Accept a -> {
-                    try {
-                        receiver.settle(message, a);
-                    } catch (RuntimeException e) {
-                        handBack(e);
-                        throw e;
-                    }
+                    receiver.settle(message, a);
                     receiver.commit();
                 }
                 case Disposition.Release r -> receiver.rollback(r.deliveryFailed());
                 case Disposition.Reject r -> receiver.rollback(true);
-            }
-        }
-
-        /** Ends the transaction, or the message would keep the lane's only place. */
-        private void handBack(RuntimeException cause) {
-            try {
-                receiver.rollback(false);
-            } catch (RuntimeException e) {
-                cause.addSuppressed(e);
             }
         }
 
