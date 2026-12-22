@@ -334,6 +334,8 @@ public final class KafkaKinds {
     private static List<AttributeSpec> subscriptionAttributes() {
         return List.of(
                 AttributeSpec.metric(MetricKeys.BACKLOG.name(), Instrument.UP_DOWN_COUNTER, MESSAGE),
+                AttributeSpec.metric(MetricKeys.ENQUEUED.name(), Instrument.COUNTER, MESSAGE),
+                AttributeSpec.metric(MetricKeys.ACKNOWLEDGED.name(), Instrument.COUNTER, MESSAGE),
                 AttributeSpec.metric(MetricKeys.CONSUMER_COUNT.name(), Instrument.UP_DOWN_COUNTER, "{consumer}"),
                 AttributeSpec.status(OFFSETS),
                 AttributeSpec.status(LAG_UNAVAILABLE),

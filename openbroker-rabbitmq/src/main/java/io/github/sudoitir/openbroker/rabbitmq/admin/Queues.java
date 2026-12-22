@@ -60,6 +60,10 @@ final class Queues {
         metric(attributes, MetricKeys.BACKLOG, json, "messages_ready");
         metric(attributes, MetricKeys.BACKLOG_SIZE, json, "message_bytes");
         metric(attributes, MetricKeys.IN_FLIGHT, json, "messages_unacknowledged");
+        // Reading a stream takes nothing off it, so nothing on it is ever settled.
+        if (!RabbitMqKinds.STREAM.equals(kind)) {
+            counters(attributes, json.path("message_stats"));
+        }
         if (json.path("consumers").isNumber()) {
             attributes.put(
                     MetricKeys.CONSUMER_COUNT,
@@ -102,6 +106,23 @@ final class Queues {
                 conditions,
                 Placements.of(kind, json),
                 cluster.options().clock().instant());
+    }
+
+    /**
+     * What has passed through the queue since the statistics began. The management API leaves out a count that never
+     * moved, so within its object a missing one is zero; without the object nothing is known. A message handed to a
+     * consumer that does not acknowledge is settled by its delivery.
+     */
+    private static void counters(Attributes.Builder out, JsonNode stats) {
+        if (!stats.isObject()) {
+            return;
+        }
+        out.put(MetricKeys.ENQUEUED, MetricValue.estimate(stats.path("publish").asDouble(0)));
+        out.put(
+                MetricKeys.ACKNOWLEDGED,
+                MetricValue.estimate(stats.path("ack").asDouble(0)
+                        + stats.path("deliver_no_ack").asDouble(0)
+                        + stats.path("get_no_ack").asDouble(0)));
     }
 
     /** A statistic the management API samples: present only when the listing carries it, always an estimate. */

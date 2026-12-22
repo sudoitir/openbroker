@@ -171,6 +171,27 @@ class RabbitMqResourcesTest {
     }
 
     @Test
+    void whatIsHandedToAConsumerThatDoesNotAcknowledgeCountsAsSettled() {
+        Resource payments = named(list(RabbitMqKinds.QUORUM_QUEUE), "payments");
+
+        assertThat(payments.attributes().get(MetricKeys.ENQUEUED).orElseThrow().asLong())
+                .isEqualTo(240);
+        assertThat(payments.attributes()
+                        .get(MetricKeys.ACKNOWLEDGED)
+                        .orElseThrow()
+                        .asLong())
+                .isEqualTo(200);
+    }
+
+    @Test
+    void aStreamCountsNothingAsSettled() {
+        Resource audit = named(list(RabbitMqKinds.STREAM), "audit");
+
+        assertThat(audit.attributes().get(MetricKeys.ENQUEUED)).isEmpty();
+        assertThat(audit.attributes().get(MetricKeys.ACKNOWLEDGED)).isEmpty();
+    }
+
+    @Test
     void aStreamsMessageCountsAreEstimatesAndItReadsItsRetention() {
         Resource audit = named(list(RabbitMqKinds.STREAM), "audit");
 
@@ -662,6 +683,7 @@ class RabbitMqResourcesTest {
         }
 
         assertThat(bare.attributes().get(MetricKeys.BACKLOG)).isEmpty();
+        assertThat(bare.attributes().get(MetricKeys.ENQUEUED)).isEmpty();
         assertThat(bare.placements()).isEmpty();
         assertThat(bare.conditions()).isEmpty();
     }
