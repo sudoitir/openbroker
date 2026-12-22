@@ -34,5 +34,5 @@ gh attestation verify openbroker-api-0.23.1.jar --repo sudoitir/openbroker \
 
 It succeeds only for the exact bytes that workflow built. Every file on Central also has a GPG signature (`.asc`).
 
-Releases after 0.23.1 carry a CycloneDX list of what each module depends on, next to its jar:
-`openbroker-api-<version>-cyclonedx.json`.
+Releases after 0.23.1 are attested for their POMs too, and carry a CycloneDX list of what each module depends on at run time,
+`openbroker-<module>-<version>.cdx.json`, on their [GitHub release](https://github.com/sudoitir/openbroker/releases).

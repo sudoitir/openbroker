@@ -106,11 +106,33 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         if: steps.central.outputs.published != 'true'
         with:
+          # The poms as they are published, and the list of what each module depends on.
           subject-path: |
             openbroker-*/target/openbroker-*.jar
+            openbroker-*/pom.xml
+            pom.xml
+            openbroker-*/target/*.cdx.json
       - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
         with:
           tag_name: v${{ needs.request.outputs.version }}
           target_commitish: ${{ github.sha }}
           prerelease: false
           generate_release_notes: true
+          files: openbroker-*/target/*.cdx.json
+      # What an adopter does (SECURITY.md), on what Maven Central serves: a failure here means the release cannot be
+      # verified, and it is already out.
+      - name: Verify the published files
+        if: steps.central.outputs.published != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir "$RUNNER_TEMP/published" && cd "$RUNNER_TEMP/published"
+          for module in api support tck artemis kafka rabbitmq activemq opentelemetry spring-boot-autoconfigure; do
+            for type in jar pom; do
+              file="openbroker-$module-$VERSION.$type"
+              curl -fsS --retry 10 --retry-all-errors --retry-delay 30 -O \
+                "https://repo1.maven.org/maven2/io/github/sudoitir/openbroker-$module/$VERSION/$file"
+              gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" \
+                --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml"
+            done
+          done
