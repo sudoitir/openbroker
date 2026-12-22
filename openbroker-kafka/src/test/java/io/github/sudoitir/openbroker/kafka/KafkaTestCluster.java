@@ -65,7 +65,7 @@ public final class KafkaTestCluster implements AutoCloseable {
         String voters = voters();
         for (int id = 1; id <= BROKERS; id++) {
             String host = host(id);
-            brokers.add(new KafkaContainer(image)
+            brokers.add(kraftBroker(image)
                     .withNetwork(network)
                     .withNetworkAliases(host)
                     .withCreateContainerCmdModifier(cmd -> cmd.withHostName(host))
@@ -81,6 +81,20 @@ public final class KafkaTestCluster implements AutoCloseable {
     /** The image of a KRaft broker: the build's, or the default where the build runs ZooKeeper mode. */
     public static String kraftImage() {
         return zookeeperMode(image()) ? DEFAULT_IMAGE : image();
+    }
+
+    /**
+     * A KRaft broker of its own. Testcontainers copies a start script into the container, which runs it as soon as the
+     * file exists: while it is still being written the shell answers 126 and the container ends. Here that is tried
+     * again.
+     */
+    public static KafkaContainer kraftBroker(String image) {
+        return new KafkaContainer(image).withCommand("sh", "-c", """
+                script=/tmp/testcontainers_start.sh
+                while [ ! -f $script ]; do sleep 0.1; done
+                $script; code=$?
+                while [ $code = 126 ]; do sleep 0.1; $script; code=$?; done
+                exit $code""");
     }
 
     /** The image the tests run on. */

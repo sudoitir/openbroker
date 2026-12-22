@@ -33,7 +33,7 @@ class KafkaAuthorizerIT {
 
     @Test
     void aBrokerWithoutAnAuthorizerIsUnavailableWithItsRemedy() {
-        try (KafkaContainer broker = new KafkaContainer(KafkaTestCluster.kraftImage());
+        try (KafkaContainer broker = KafkaTestCluster.kraftBroker(KafkaTestCluster.kraftImage());
                 BrokerDrivers drivers = BrokerDrivers.load()) {
             broker.start();
             ClusterSpec spec = new ClusterSpec(
