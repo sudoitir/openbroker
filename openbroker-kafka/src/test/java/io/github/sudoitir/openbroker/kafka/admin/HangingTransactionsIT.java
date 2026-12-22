@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.KafkaTestCluster;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.operation.Operation;
@@ -55,7 +56,7 @@ class HangingTransactionsIT {
 
     @BeforeAll
     static void start() {
-        broker = new KafkaContainer(IMAGE.startsWith("confluentinc") ? "apache/kafka:4.4.0" : IMAGE)
+        broker = KafkaTestCluster.kraftBroker(IMAGE.startsWith("confluentinc") ? "apache/kafka:4.4.0" : IMAGE)
                 .withEnv("KAFKA_TRANSACTION_MAX_TIMEOUT_MS", "5000")
                 .withEnv("KAFKA_TRANSACTION_ABORT_TIMED_OUT_TRANSACTION_CLEANUP_INTERVAL_MS", "3600000")
                 .withEnv("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
