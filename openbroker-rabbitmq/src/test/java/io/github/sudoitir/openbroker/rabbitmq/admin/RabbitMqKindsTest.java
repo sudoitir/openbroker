@@ -23,7 +23,7 @@ class RabbitMqKindsTest {
     }
 
     @Test
-    void declaresEverySeventeenKindOnceInOrder() {
+    void declaresEveryKindOnceInOrder() {
         assertThat(RabbitMqKinds.all())
                 .extracting(Kind::id)
                 .containsExactly(
@@ -43,7 +43,9 @@ class RabbitMqKindsTest {
                         RabbitMqKinds.USER,
                         RabbitMqKinds.CONNECTION,
                         RabbitMqKinds.CHANNEL,
-                        RabbitMqKinds.CONSUMER);
+                        RabbitMqKinds.CONSUMER,
+                        RabbitMqKinds.DEPRECATED_FEATURE,
+                        RabbitMqKinds.FEATURE_FLAG);
         assertThat(RabbitMqKinds.all()).allSatisfy(k -> {
             assertThat(k.id().value()).startsWith("rabbitmq.");
             assertThat(k.supports(Verb.LIST)).isTrue();

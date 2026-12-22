@@ -50,6 +50,15 @@ public final class RabbitMqKinds {
     public static final KindId CHANNEL = KindId.of("rabbitmq.channel");
     public static final KindId CONSUMER = KindId.of("rabbitmq.consumer");
 
+    /**
+     * A feature that a later release restricts or removes, with {@link #PHASE} and whether the cluster says it is
+     * {@link #IN_USE}. RabbitMQ does not notice every use: 3.13 does not report a transient queue that is not exclusive.
+     */
+    public static final KindId DEPRECATED_FEATURE = KindId.of("rabbitmq.deprecated-feature");
+
+    /** A feature flag: every stable one must be enabled before the cluster is upgraded. */
+    public static final KindId FEATURE_FLAG = KindId.of("rabbitmq.feature-flag");
+
     /** An argument of an exchange, queue or binding, such as {@code rabbitmq.argument.x-max-length}. */
     public static final String ARGUMENT_PREFIX = "rabbitmq.argument.";
     /** A policy definition key, such as {@code rabbitmq.definition.max-length}; the value is JSON as text. */
@@ -57,6 +66,17 @@ public final class RabbitMqKinds {
 
     public static final String DESCRIPTION = "rabbitmq.description";
     public static final String TAGS = "rabbitmq.tags";
+    /** How far a deprecated feature is on its way out, such as {@code permitted_by_default} or {@code removed}. */
+    public static final String PHASE = "rabbitmq.phase";
+    /** Whether the cluster found a use of a deprecated feature. */
+    public static final String IN_USE = "rabbitmq.in_use";
+    /** Whether a feature flag is {@code enabled}, {@code disabled} or {@code unavailable}. */
+    public static final String FLAG_STATE = "rabbitmq.flag_state";
+    /** Whether a feature flag is {@code required}, {@code stable} or {@code experimental}. */
+    public static final String STABILITY = "rabbitmq.stability";
+    /** Where RabbitMQ documents it. */
+    public static final String DOC_URL = "rabbitmq.doc_url";
+
     public static final String DEFAULT_QUEUE_TYPE = "rabbitmq.default_queue_type";
     public static final String EXCHANGE_TYPE = "rabbitmq.exchange_type";
     public static final String AUTO_DELETE = "rabbitmq.auto_delete";
@@ -248,7 +268,28 @@ public final class RabbitMqKinds {
                         AttributeSpec.status(ACK_REQUIRED),
                         AttributeSpec.status(PREFETCH_COUNT),
                         AttributeSpec.status(ACTIVE),
-                        AttributeSpec.status(EXCLUSIVE)));
+                        AttributeSpec.status(EXCLUSIVE)),
+                kind(
+                        DEPRECATED_FEATURE,
+                        "Deprecated feature",
+                        "Deprecated features",
+                        ResourceClass.CONFIGURATION,
+                        Set.of(LIST),
+                        null,
+                        AttributeSpec.status(PHASE),
+                        AttributeSpec.status(IN_USE),
+                        AttributeSpec.status(DOC_URL)),
+                kind(
+                        FEATURE_FLAG,
+                        "Feature flag",
+                        "Feature flags",
+                        ResourceClass.CONFIGURATION,
+                        Set.of(LIST),
+                        null,
+                        AttributeSpec.status(FLAG_STATE),
+                        AttributeSpec.status(STABILITY),
+                        AttributeSpec.status(DESCRIPTION),
+                        AttributeSpec.status(DOC_URL)));
     }
 
     private static AttributeSpec config(String key, boolean writable) {
