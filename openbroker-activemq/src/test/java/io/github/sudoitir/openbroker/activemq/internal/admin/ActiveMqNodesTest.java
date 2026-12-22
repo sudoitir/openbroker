@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeOutcome;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
 import io.github.sudoitir.openbroker.activemq.ActiveMqOptions;
 import io.github.sudoitir.openbroker.model.ClusterMember;
 import io.github.sudoitir.openbroker.model.NodeDescription;
@@ -77,6 +78,19 @@ class ActiveMqNodesTest {
             assertThat(members.value().get(1).replicas().getFirst().endpoint().address())
                     .isEqualTo("tcp://127.0.0.1:61618");
             assertThat(members.outcomes()).hasSize(4).containsEntry(NodeId.of("node-4"), NodeOutcome.APPLIED);
+        }
+    }
+
+    @Test
+    void aNodeSaysWhetherItKeepsMessagesAndWhereItTakesClientsWithoutTheirOptions() {
+        try (Harness h = Harness.of(false)) {
+            NodeDescription node =
+                    new ActiveMqNodes(h.cluster).describe(Scope.whole()).value().getFirst();
+
+            assertThat(node.attributes().raw(ActiveMqKinds.PERSISTENT)).contains(true);
+            assertThat(node.attributes().raw(ActiveMqKinds.TRANSPORT_CONNECTORS))
+                    .contains(Map.of("openwire", "tcp://fake:61616", "ssl", "ssl://fake:61617"));
+            assertThat(node.toString()).doesNotContain("hunter2");
         }
     }
 

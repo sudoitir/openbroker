@@ -5,6 +5,7 @@ import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.activemq.ActiveMqKinds;
 import io.github.sudoitir.openbroker.activemq.ActiveMqMetricKeys;
 import io.github.sudoitir.openbroker.activemq.ActiveMqOptions;
 import io.github.sudoitir.openbroker.activemq.JolokiaResponse;
@@ -35,6 +36,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
@@ -57,7 +59,9 @@ public final class ActiveMqNodes implements Nodes {
         "StoreLimit",
         "StorePercentUsage",
         "TempLimit",
-        "TempPercentUsage"
+        "TempPercentUsage",
+        "Persistent",
+        "TransportConnectors"
     };
 
     private final Cluster cluster;
@@ -122,6 +126,14 @@ public final class ActiveMqNodes implements Nodes {
         usage(attributes, value, "Memory", MetricKeys.NODE_MEMORY_USED, MetricKeys.NODE_MEMORY_LIMIT);
         usage(attributes, value, "Store", MetricKeys.NODE_STORE_USED, MetricKeys.NODE_STORE_LIMIT);
         usage(attributes, value, "Temp", ActiveMqMetricKeys.TEMP_STORE_USED, ActiveMqMetricKeys.TEMP_STORE_LIMIT);
+        Boolean persistent = bool(value, "Persistent");
+        if (persistent != null) {
+            attributes.putRaw(ActiveMqKinds.PERSISTENT, persistent);
+        }
+        Map<String, String> connectors = connectors(value);
+        if (!connectors.isEmpty()) {
+            attributes.putRaw(ActiveMqKinds.TRANSPORT_CONNECTORS, connectors);
+        }
         List<Endpoint> endpoints = new ArrayList<>();
         node.jolokia()
                 .ifPresent(
@@ -168,6 +180,20 @@ public final class ActiveMqNodes implements Nodes {
         if (percent >= 0) {
             attributes.put(usedKey, MetricValue.estimate(limit * (percent / 100.0)));
         }
+    }
+
+    /** Each connector's address without what follows it: the options of a connector can hold a key store's password. */
+    private static Map<String, String> connectors(@Nullable JsonNode value) {
+        Map<String, String> out = new TreeMap<>();
+        JsonNode connectors = value == null ? null : value.get("TransportConnectors");
+        if (connectors != null && connectors.isObject()) {
+            connectors.properties().forEach(connector -> {
+                String uri = connector.getValue().asString("");
+                int options = uri.indexOf('?');
+                out.put(connector.getKey(), options < 0 ? uri : uri.substring(0, options));
+            });
+        }
+        return Map.copyOf(out);
     }
 
     private static @Nullable Boolean bool(@Nullable JsonNode value, String field) {
