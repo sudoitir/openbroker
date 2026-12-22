@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.DeduplicationScope;
 import io.github.sudoitir.openbroker.messaging.Disposition;
+import io.github.sudoitir.openbroker.messaging.FlowControl;
 import io.github.sudoitir.openbroker.messaging.LinkEvent;
 import io.github.sudoitir.openbroker.messaging.LinkState;
 import io.github.sudoitir.openbroker.messaging.Message;
@@ -23,6 +24,7 @@ import io.github.sudoitir.openbroker.messaging.ProcessorOptions;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
 import io.github.sudoitir.openbroker.messaging.Receiver;
 import io.github.sudoitir.openbroker.messaging.ReceiverOptions;
+import io.github.sudoitir.openbroker.messaging.RetryPolicy;
 import io.github.sudoitir.openbroker.messaging.SendReceipt;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Sender;
@@ -34,11 +36,14 @@ import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.operation.Operation;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
@@ -46,6 +51,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -154,6 +160,75 @@ class ArtemisRecoveryIT {
             receiver.settle(again, Disposition.accept());
         } catch (Exception e) {
             throw new AssertionError(e);
+        }
+    }
+
+    /** A settle that fails because the session is gone frees its place, or a receiver of one message stops for good. */
+    @Test
+    void aReceiverOfOneMessageGoesOnAfterASettleThatFoundTheSessionGone() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        ReceiverOptions one = ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), one)) {
+            Message first = receiveOne(receiver);
+            breakUnnoticed(receiver);
+            assertThatThrownBy(() -> receiver.settle(first, Disposition.accept()))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNAVAILABLE));
+
+            Message again = receiveOne(receiver);
+            assertThat(seq(again)).isEqualTo(1);
+            receiver.settle(again, Disposition.accept());
+        }
+    }
+
+    /**
+     * Closes the session under the receiver, which does not notice: the state between a connection that broke and the
+     * driver hearing of it.
+     */
+    private static void breakUnnoticed(Receiver receiver) throws Exception {
+        Field core = receiver.getClass().getDeclaredField("core");
+        core.setAccessible(true);
+        Object link = core.get(receiver);
+        Method current = link.getClass().getDeclaredMethod("tryCurrent");
+        current.setAccessible(true);
+        Object attached = ((Optional<?>) current.invoke(link)).orElseThrow();
+        Method session = attached.getClass().getDeclaredMethod("session");
+        session.setAccessible(true);
+        ((AutoCloseable) session.invoke(attached)).close();
+    }
+
+    /** The message object from before the loss does not settle the delivery that came after it. */
+    @Test
+    void anOldMessageDoesNotSettleItsNewDelivery() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), ReceiverOptions.consume())) {
+            Message old = receiveOne(receiver);
+            closeClientConnections();
+            Message again = receiveOne(receiver);
+
+            assertThatThrownBy(() -> receiver.settle(old, Disposition.accept()))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.DELIVERY_STALE));
+            receiver.settle(again, Disposition.accept());
+        }
+    }
+
+    /** A rejected message that its dead-letter target refuses is handed back, and the processor goes on. */
+    @Test
+    void aProcessorGoesOnWhenTheDeadLetterTargetRefuses() throws Exception {
+        ResourceId queue = newQueue();
+        admin.messages().send(SendTarget.subscription(queue), message(1));
+        ResourceId denied = new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of("tck.denied.dead"));
+        ProcessorOptions options = ProcessorOptions.defaults()
+                .withRetry(RetryPolicy.system().withDeadLetter(SendTarget.subscription(denied)));
+        AtomicInteger calls = new AtomicInteger();
+        try (Processor processor = transport.process(queue, Scope.whole(), options, ctx -> {
+            calls.incrementAndGet();
+            return new Disposition.Reject(Optional.of("unusable"));
+        })) {
+            await("the message handled again", () -> calls.get() >= 2);
         }
     }
 

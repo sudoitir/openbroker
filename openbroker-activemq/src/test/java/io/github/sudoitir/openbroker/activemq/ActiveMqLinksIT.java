@@ -9,6 +9,7 @@ import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.Backoff;
 import io.github.sudoitir.openbroker.messaging.Disposition;
+import io.github.sudoitir.openbroker.messaging.FlowControl;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
@@ -25,6 +26,8 @@ import io.github.sudoitir.openbroker.messaging.Transport;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
 import io.github.sudoitir.openbroker.model.Scope;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -130,6 +133,58 @@ class ActiveMqLinksIT {
             assertThat(again).hasSize(1);
             assertThat(again.getFirst().headers().deliveryCount().orElse(1)).isGreaterThanOrEqualTo(2);
             receiver.settle(again.getFirst(), Disposition.accept());
+        }
+    }
+
+    /** A settle that fails because the session is gone frees its place, or a receiver of one message stops for good. */
+    @Test
+    void aReceiverOfOneMessageGoesOnAfterASettleThatFoundTheSessionGone() throws Exception {
+        ResourceId queue = queue("session-gone");
+        send(queue, "x");
+        ReceiverOptions one = ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), one)) {
+            Message first = receive(receiver, 1, WAIT).getFirst();
+            breakUnnoticed(receiver);
+            assertThatThrownBy(() -> receiver.settle(first, Disposition.accept()))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNAVAILABLE));
+
+            List<Message> again = receive(receiver, 1, WAIT);
+            assertThat(again).extracting(ActiveMqLinksIT::body).containsExactly("x");
+            receiver.settle(again.getFirst(), Disposition.accept());
+        }
+    }
+
+    /**
+     * Closes the session under the receiver, which does not notice: the state between a connection that broke and the
+     * driver hearing of it.
+     */
+    private static void breakUnnoticed(Receiver receiver) throws Exception {
+        Field core = receiver.getClass().getDeclaredField("core");
+        core.setAccessible(true);
+        Object link = core.get(receiver);
+        Method current = link.getClass().getDeclaredMethod("tryCurrent");
+        current.setAccessible(true);
+        Object attached = ((Optional<?>) current.invoke(link)).orElseThrow();
+        Method session = attached.getClass().getDeclaredMethod("session");
+        session.setAccessible(true);
+        ((AutoCloseable) session.invoke(attached)).close();
+    }
+
+    /** A delayed message keeps its place, so a receiver of one message is given no other meanwhile. */
+    @Test
+    void aDelayedMessageKeepsItsPlace() {
+        ResourceId queue = queue("delay-place");
+        send(queue, "x", "y");
+        ReceiverOptions one = ReceiverOptions.consume().withFlow(new FlowControl(1, 0, 0));
+        try (Receiver receiver = transport.receiver(queue, Scope.whole(), one)) {
+            Message first = receive(receiver, 1, WAIT).getFirst();
+            receiver.settle(first, new Disposition.Release(Optional.of(Duration.ofSeconds(3)), false));
+
+            assertThat(receiver.receive(1, Duration.ofSeconds(1))).isEmpty();
+            assertThat(receive(receiver, 1, WAIT))
+                    .extracting(ActiveMqLinksIT::body)
+                    .containsExactly("x");
         }
     }
 

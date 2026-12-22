@@ -13,6 +13,10 @@ public interface Receiver extends AutoCloseable {
     /** Up to {@code max} messages, waiting at most {@code timeout} for the first. Stops at {@code maxUnsettled}; empty while {@code RECOVERING}. */
     List<Message> receive(int max, Duration timeout);
 
+    /**
+     * Settles a message this receiver returned: pass that very object, since the broker may have delivered an equal one again
+     * since. One from before a lost link fails as {@code DELIVERY_STALE}; the broker delivers it again.
+     */
     void settle(Message message, Disposition disposition);
 
     /** A sender joined to this {@code TRANSACTED} receiver's transaction. */

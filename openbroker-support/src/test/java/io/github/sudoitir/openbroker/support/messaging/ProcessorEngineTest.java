@@ -52,6 +52,7 @@ class ProcessorEngineTest {
         final RecordingSender deadLetter = new RecordingSender();
         final AtomicInteger closedLanes = new AtomicInteger();
         final boolean pins;
+        volatile boolean refuses;
 
         FakeLanes(boolean pins) {
             this.pins = pins;
@@ -68,6 +69,9 @@ class ProcessorEngineTest {
                 @Override
                 public void settle(Message message, Disposition disposition) {
                     settled.add(new Settled(message, disposition));
+                    if (refuses) {
+                        throw new IllegalStateException("full");
+                    }
                 }
 
                 @Override
@@ -135,6 +139,23 @@ class ProcessorEngineTest {
                 .withConcurrency(concurrency)
                 .withOrdering(ordering)
                 .withRetry(retry);
+    }
+
+    /** A message that cannot be settled is handed back, and the lane waits: what refused it would refuse it again. */
+    @Test
+    void aMessageThatCannotBeSettledIsHandedBackAndTheLaneWaits() throws InterruptedException {
+        FakeLanes lanes = new FakeLanes(true);
+        lanes.refuses = true;
+        ProcessorOptions one = ProcessorOptions.defaults().withConcurrency(1).withRetry(RetryPolicy.system());
+        start(one, lanes, ctx -> Disposition.accept());
+
+        lanes.inbox.add(delivered("1", null, 1));
+        lanes.inbox.add(delivered("2", null, 1));
+        assertThat(lanes.settled().disposition()).isEqualTo(Disposition.accept());
+        assertThat(lanes.settled().disposition()).isEqualTo(new Disposition.Release(Optional.empty(), false));
+        assertThat(lanes.settled().message().ref().position()).isEqualTo("2");
+
+        assertThat(sleeper.sleeps).startsWith(Duration.ofSeconds(1));
     }
 
     @Test

@@ -48,6 +48,7 @@ import java.util.PriorityQueue;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.Supplier;
 import org.apache.activemq.ActiveMQMessageConsumer;
 import org.apache.activemq.ActiveMQSession;
@@ -88,9 +89,12 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         final AtomicReference<@Nullable Enumeration<?>> rows = new AtomicReference<>();
     }
 
+    /** How long a receive that waits for a delay goes without looking whether the link is lost or closed. */
+    private static final Duration PARK = Duration.ofMillis(100);
+
     private record Held(jakarta.jms.Message jms, Message message, int generation) {}
 
-    private record Delayed(String position, long dueNanos, boolean counted) {}
+    private record Delayed(String position, int generation, long dueNanos, boolean counted) {}
 
     private final Links links;
     private final String id;
@@ -212,8 +216,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
                 return List.of();
             }
         }
+        OpenWireSession.Attached<Source> attached = serving.get();
         // A delayed message is still unsettled, so it holds a place; it is handed out again without taking another.
-        int room = preAcknowledged ? max : Math.min(max, options.flow().maxUnsettled() - unsettled.size());
+        int room = preAcknowledged ? max : Math.min(max, options.flow().maxUnsettled() - unsettledOn(attached));
         if (room <= 0 && delayed.isEmpty()) {
             return List.of();
         }
@@ -221,7 +226,6 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         Observation observation = observer == MessagingObserver.none() ? null : observer.onReceive(receiveInfo);
         List<Message> out = new ArrayList<>();
         BrokerException failure = null;
-        OpenWireSession.Attached<Source> attached = serving.get();
         try {
             collect(attached, max, Math.max(room, 0), timeout, out);
         } catch (JMSException e) {
@@ -244,12 +248,24 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
         return out;
     }
 
+    /**
+     * The messages the serving session waits on. One of a lost session takes no place: the broker delivers it again, and
+     * a settle that failed as the link broke never comes back to free it.
+     */
+    private int unsettledOn(OpenWireSession.Attached<Source> attached) {
+        return (int) unsettled.values().stream()
+                .filter(held -> held.generation() == attached.generation())
+                .count();
+    }
+
     /** Waits up to {@code timeout} for a first message, then takes what is already there, up to {@code room}. */
     private void collect(
             OpenWireSession.Attached<Source> attached, int max, int fresh, Duration timeout, List<Message> out)
             throws JMSException, IOException {
         long until = System.nanoTime() + timeout.toNanos();
         while (out.isEmpty()) {
+            // The broker delivers what a lost session held again, so its delays are void.
+            delayed.removeIf(d -> d.generation() != attached.generation());
             dueDelayed(max, out);
             if (!out.isEmpty()) {
                 break;
@@ -261,6 +277,16 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             long wait = remaining;
             if (!delayed.isEmpty()) {
                 wait = Math.min(wait, delayed.peek().dueNanos() - System.nanoTime());
+            }
+            if (fresh <= 0) {
+                // Every place is taken by a delayed message: only one that falls due can be handed out.
+                if (delayed.isEmpty()
+                        || !serving(attached)
+                        || Thread.currentThread().isInterrupted()) {
+                    return;
+                }
+                LockSupport.parkNanos(Math.min(wait, PARK.toNanos()));
+                continue;
             }
             jakarta.jms.Message next =
                     poll(attached, Math.max(1, Duration.ofNanos(wait).toMillis()));
@@ -278,6 +304,13 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             }
             out.add(hold(attached, next));
         }
+    }
+
+    private boolean serving(OpenWireSession.Attached<Source> attached) {
+        return !closed
+                && core.tryCurrent()
+                        .filter(now -> now.generation() == attached.generation())
+                        .isPresent();
     }
 
     /** The next message: waiting up to {@code millis}, or only what is ready when it is 0. */
@@ -332,6 +365,10 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
             }
             throw Refusals.invalid("This receiver holds no unsettled message " + position + ".");
         }
+        if (held.message() != message) {
+            // It was delivered again since: only the newer delivery can be settled.
+            throw LinkErrors.stale(core.origin().id());
+        }
         MessagingObserver observer = links.cluster().options().observer();
         Observation observation =
                 observer == MessagingObserver.none() ? null : observer.onSettle(settleInfo, message, disposition);
@@ -370,7 +407,10 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
                 case Disposition.Release r
                 when r.delay().isPresent() ->
                     delayed.add(new Delayed(
-                            position, System.nanoTime() + r.delay().get().toNanos(), r.deliveryFailed()));
+                            position,
+                            held.generation(),
+                            System.nanoTime() + r.delay().get().toNanos(),
+                            r.deliveryFailed()));
                 case Disposition.Release r -> reopenConsumer(attached);
                 case Disposition.Reject r -> {
                     deadLetter(attached, held, r.reason().orElse("rejected"));
@@ -378,6 +418,9 @@ final class OpenWireReceiver implements Receiver, OpenWireSession.Hooks<OpenWire
                 }
             }
         } catch (JMSException e) {
+            if (LinkErrors.linkLevel(e)) {
+                drop(position);
+            }
             throw failure(attached, e);
         }
         delayed.removeIf(d -> !unsettled.containsKey(d.position()));
