@@ -71,6 +71,8 @@ import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.Preview;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintWriter;
+import java.io.StringWriter;
 import java.io.UncheckedIOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -86,6 +88,11 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.logging.SimpleFormatter;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -271,6 +278,46 @@ public abstract class OpenBrokerTck {
             assertThat(e.reason()).isEqualTo(ErrorReasons.CREDENTIALS_REJECTED);
             assertThat(e.toString()).doesNotContain(wrong);
         }
+    }
+
+    /** What reaches {@code java.util.logging}, at any level, while the management plane refuses a sign-in. */
+    @Test
+    void aWrongPasswordNeverReachesTheLogs() {
+        String wrong = "tck-wrong-" + UUID.randomUUID();
+        StringBuffer logged = new StringBuffer();
+        Handler recorder = new Handler() {
+            @Override
+            public void publish(LogRecord entry) {
+                logged.append(new SimpleFormatter().format(entry));
+            }
+
+            @Override
+            public void flush() {}
+
+            @Override
+            public void close() {}
+        };
+        recorder.setLevel(Level.ALL);
+        Logger logger = Logger.getLogger("");
+        Level before = logger.getLevel();
+        logger.setLevel(Level.ALL);
+        logger.addHandler(recorder);
+        try {
+            System.getLogger("io.github.sudoitir.openbroker.tck").log(System.Logger.Level.TRACE, "recording");
+            assumeTrue(
+                    logged.toString().contains("recording"), "System.Logger does not write to java.util.logging here");
+            try (ClusterConnection bad = drivers.connect(env.requestWithWrongPassword(wrong))) {
+                bad.nodes().describe(Scope.whole());
+            } catch (BrokerException e) {
+                StringWriter trace = new StringWriter();
+                e.printStackTrace(new PrintWriter(trace));
+                assertThat(trace.toString()).doesNotContain(wrong);
+            }
+        } finally {
+            logger.removeHandler(recorder);
+            logger.setLevel(before);
+        }
+        assertThat(logged.toString()).doesNotContain(wrong);
     }
 
     @Test
