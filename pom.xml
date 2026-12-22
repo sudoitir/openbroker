@@ -72,6 +72,13 @@
         <kotlin.version>2.5.0</kotlin.version>
         <okio.version>3.18.2</okio.version>
         <!-- Avro 1.11.5 and Testcontainers disagree on these two; the newer of each still serves Avro. -->
+        <!-- What kafka-clients, Avro and Apicurio's utilities bring in is older than the fixes for known vulnerabilities.
+             openbroker-kafka declares these itself, because a version managed only here does not reach an application.
+             Remove one when the library that brings it asks for a fixed version. -->
+        <snappy.version>1.1.10.12</snappy.version>
+        <lz4.version>1.16.0</lz4.version>
+        <guava.version>33.8.0-jre</guava.version>
+        <jackson2.version>2.22.3</jackson2.version>
         <commons-compress.version>1.28.0</commons-compress.version>
         <jetbrains-annotations.version>26.1.0</jetbrains-annotations.version>
         <!-- amqp-client, Jackson and OpenTelemetry: the versions Spring Boot manages (ADR-0053). -->
@@ -269,6 +276,31 @@
                 <groupId>org.apache.avro</groupId>
                 <artifactId>avro</artifactId>
                 <version>${avro.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.xerial.snappy</groupId>
+                <artifactId>snappy-java</artifactId>
+                <version>${snappy.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>at.yawk.lz4</groupId>
+                <artifactId>lz4-java</artifactId>
+                <version>${lz4.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.google.guava</groupId>
+                <artifactId>guava</artifactId>
+                <version>${guava.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-core</artifactId>
+                <version>${jackson2.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>com.fasterxml.jackson.core</groupId>
+                <artifactId>jackson-databind</artifactId>
+                <version>${jackson2.version}</version>
             </dependency>
             <!-- One protobuf, one kotlin-stdlib, one okio-jvm: Apicurio's protobuf schema utilities otherwise fail dependencyConvergence. -->
             <dependency>
@@ -610,14 +642,18 @@
                             </execution>
                         </executions>
                     </plugin>
-                    <!-- What each module ships with, as openbroker-<module>-<version>-cyclonedx.json beside its jar. Declared
-                         before the signing plugin, which signs what is attached by then. -->
+                    <!-- What each module depends on at run time, as target/<module>-<version>.cdx.json. The release workflow
+                         attests the files and puts them on the GitHub release; they are not attached, because with their
+                         signature and checksums they would add a quarter to the files of a Maven Central release, whose
+                         monthly number is limited. -->
                     <plugin>
                         <groupId>org.cyclonedx</groupId>
                         <artifactId>cyclonedx-maven-plugin</artifactId>
                         <version>${cyclonedx.version}</version>
                         <configuration>
                             <outputFormat>json</outputFormat>
+                            <outputName>${project.artifactId}-${project.version}.cdx</outputName>
+                            <skipAttach>true</skipAttach>
                             <includeTestScope>false</includeTestScope>
                             <includeProvidedScope>false</includeProvidedScope>
                         </configuration>
