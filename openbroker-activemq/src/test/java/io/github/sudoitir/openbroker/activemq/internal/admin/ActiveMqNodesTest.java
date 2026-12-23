@@ -95,6 +95,21 @@ class ActiveMqNodesTest {
     }
 
     @Test
+    void aNodeThatDoesNotSayLeavesBothOut() {
+        try (Harness h = Harness.of(false)) {
+            h.brokers.getFirst().attributes(FakeBroker.BROKER).remove("Persistent");
+            h.brokers.getFirst().attributes(FakeBroker.BROKER).remove("TransportConnectors");
+
+            NodeDescription node =
+                    new ActiveMqNodes(h.cluster).describe(Scope.whole()).value().getFirst();
+
+            assertThat(node.attributes().raw(ActiveMqKinds.PERSISTENT)).isEmpty();
+            assertThat(node.attributes().raw(ActiveMqKinds.TRANSPORT_CONNECTORS))
+                    .isEmpty();
+        }
+    }
+
+    @Test
     void aNodeScopeNamesOnlyThatNodesMember() {
         try (Harness h = Harness.of(false, false)) {
             Partial<List<ClusterMember>> members =
