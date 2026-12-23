@@ -73,7 +73,7 @@ public final class KafkaCluster implements AutoCloseable {
     private final CredentialSource credentials;
     private final DriverContext context;
     private final Function<Map<String, Object>, Admin> adminFactory;
-    private volatile ClusterSpec spec;
+    private final AtomicReference<ClusterSpec> spec;
     private @Nullable Admin admin;
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
@@ -104,7 +104,7 @@ public final class KafkaCluster implements AutoCloseable {
             CredentialSource credentials,
             DriverContext context,
             Function<Map<String, Object>, Admin> adminFactory) {
-        this.spec = spec;
+        this.spec = new AtomicReference<>(spec);
         this.credentials = credentials;
         this.context = context;
         this.adminFactory = adminFactory;
@@ -116,12 +116,12 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** A connection option, or the fallback when it was not set. A reconfigure is visible on the next read. */
     public String option(String key, String fallback) {
-        return spec.option(key, fallback);
+        return spec.get().option(key, fallback);
     }
 
     /** How often the watch reads the cluster, and so how old the shared topic description may be. */
     public Duration watchInterval() {
-        String text = spec.option(KafkaOptions.WATCH_INTERVAL, KafkaOptions.DEFAULT_WATCH_INTERVAL);
+        String text = spec.get().option(KafkaOptions.WATCH_INTERVAL, KafkaOptions.DEFAULT_WATCH_INTERVAL);
         try {
             Duration interval = Duration.parse(text);
             if (interval.compareTo(Duration.ofSeconds(1)) < 0) {
@@ -138,7 +138,7 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** Points the connection at a new cluster description; the next call uses a new Admin client. */
     public void reconfigure(ClusterSpec spec) {
-        this.spec = spec;
+        this.spec.set(spec);
         features.set(null);
         forgetBrokers();
         decided.clear();
@@ -289,7 +289,7 @@ public final class KafkaCluster implements AutoCloseable {
         }
         if (!missing.isEmpty()) {
             Duration left = deadline.remaining(options().clock());
-            String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
+            String protocol = spec.get().option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
             Map<String, ApiVersions.Keys> fresh = ApiVersions.readEach(
                     missing,
                     options().tls(),
@@ -416,7 +416,7 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** The nodes the caller named, as they are known without asking the cluster: the nodes of the spec, else its endpoints. */
     public List<NodeSpec> declaredNodes() {
-        ClusterSpec current = spec;
+        ClusterSpec current = spec.get();
         if (!current.nodes().isEmpty()) {
             return current.nodes();
         }
@@ -432,10 +432,10 @@ public final class KafkaCluster implements AutoCloseable {
     /** The bootstrap servers: the {@code kafka} endpoints of the data plane, the cluster's first. */
     public String bootstrapServers() {
         Set<String> servers = new LinkedHashSet<>();
-        for (Endpoint e : spec.clusterEndpoints()) {
+        for (Endpoint e : spec.get().clusterEndpoints()) {
             addBootstrap(servers, e);
         }
-        for (NodeSpec n : spec.nodes()) {
+        for (NodeSpec n : spec.get().nodes()) {
             n.endpoints().forEach(e -> addBootstrap(servers, e));
         }
         if (servers.isEmpty()) {
@@ -461,7 +461,7 @@ public final class KafkaCluster implements AutoCloseable {
      * The credentials are asked for again at every call, so a rotation reaches the next client.
      */
     public Map<String, Object> clientConfig(Plane plane) {
-        ClusterSpec current = spec;
+        ClusterSpec current = spec.get();
         Map<String, Object> config = new LinkedHashMap<>();
         config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
         config.put(
@@ -515,7 +515,7 @@ public final class KafkaCluster implements AutoCloseable {
     }
 
     private Duration setupTimeout(Duration connect) {
-        String configured = spec.option(KafkaOptions.SETUP_GRACE, KafkaOptions.DEFAULT_SETUP_GRACE);
+        String configured = spec.get().option(KafkaOptions.SETUP_GRACE, KafkaOptions.DEFAULT_SETUP_GRACE);
         Duration grace;
         try {
             grace = Duration.parse(configured);
