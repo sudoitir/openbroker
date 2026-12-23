@@ -82,6 +82,17 @@ class LogEndsTest {
     }
 
     @Test
+    void aPartitionWithAReplicaOutOfSyncIsUnanswered() {
+        TopicDescription behind = new TopicDescription(
+                "behind",
+                false,
+                List.of(new TopicPartitionInfo(0, NODE, List.of(NODE, new Node(2, "two", 9092)), List.of(NODE))));
+
+        assertThat(Offsets.ends(context(), List.of(behind))).isEqualTo(Map.of("behind", List.of(-1L)));
+        verifyNoInteractions(admin);
+    }
+
+    @Test
     void nothingIsAskedWhenNoPartitionHasALeader() {
         assertThat(Offsets.ends(context(), List.of(topic("lost", Node.noNode()))))
                 .isEqualTo(Map.of("lost", List.of(-1L)));

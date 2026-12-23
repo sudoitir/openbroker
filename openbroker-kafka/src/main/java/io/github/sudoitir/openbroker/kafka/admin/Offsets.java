@@ -97,14 +97,17 @@ final class Offsets {
 
     /**
      * Where each partition of the topics ends, by topic and partition number, records of open transactions included. One
-     * that has no leader or does not answer is {@link #UNANSWERED}, and holds up none of the others.
+     * that cannot say it is {@link #UNANSWERED}, and holds up none of the others: it has no leader, does not answer, or
+     * misses a replica. With fewer replicas in sync than the topic asks for, a leader takes records without moving the end
+     * it gives.
      */
     static Map<String, List<Long>> ends(Context context, Collection<TopicDescription> topics) {
         Map<TopicPartition, OffsetSpec> asked = new HashMap<>();
         for (TopicDescription topic : topics) {
             for (TopicPartitionInfo partition : topic.partitions()) {
                 // The client asks for a missing leader again and again until the deadline.
-                if (partition.leader() != null && !partition.leader().isEmpty()) {
+                boolean led = partition.leader() != null && !partition.leader().isEmpty();
+                if (led && partition.isr().size() >= partition.replicas().size()) {
                     asked.put(new TopicPartition(topic.name(), partition.partition()), OffsetSpec.latest());
                 }
             }

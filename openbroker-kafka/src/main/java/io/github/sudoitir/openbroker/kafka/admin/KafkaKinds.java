@@ -71,7 +71,7 @@ public final class KafkaKinds {
     public static final String INTERNAL = "kafka.internal";
     /**
      * Where each partition of a topic ends, by partition number, records of open transactions included; -1 for a
-     * partition that did not answer. It costs a request to every broker, so it is read only when a query names it.
+     * partition that cannot say it now: it has no leader, a replica is not in sync, or it did not answer. It costs a request to every broker, so it is read only when a query names it.
      */
     public static final String LOG_ENDS = "kafka.log_ends";
     /** A topic setting, such as {@code kafka.config.retention.ms}. An empty value on update removes the override. */
