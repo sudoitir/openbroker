@@ -176,6 +176,17 @@ class SchemaRegistryNoteTest {
         assertThat(capabilityWhenTheRegistryAnswers(503).status()).isEqualTo(Assessment.Status.UNKNOWN);
     }
 
+    @Test
+    void aRegistryThatIsNotThereIsUnknown() {
+        try (KafkaConnection connection = connection(1)) {
+            Assessment assessment =
+                    connection.unwrap(SchemaCatalog.class).orElseThrow().capability();
+
+            assertThat(assessment.status()).isEqualTo(Assessment.Status.UNKNOWN);
+            assertThat(assessment.reason()).contains("nothing accepted a connection");
+        }
+    }
+
     private static Assessment capabilityWhenTheRegistryAnswers(int status) throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/", exchange -> {

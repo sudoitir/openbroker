@@ -10,7 +10,10 @@ import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.internal.http.CappedHttp.Redactor;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -79,6 +82,27 @@ class CappedHttpTest {
         assertThatThrownBy(() -> http.exchange(TARGET, "GET", gone, null, Redactor.none(), false, LIMIT))
                 .isInstanceOf(BrokerException.class)
                 .hasMessage("Could not reach the Connect cluster: nothing accepted a connection at its address.");
+    }
+
+    @Test
+    void aPeerThatHangsUpIsReportedInTheClientsOwnWords() throws IOException {
+        try (ServerSocket silent = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                // The client asks a second time when the first connection ends without an answer.
+                while (!silent.isClosed()) {
+                    try (Socket socket = silent.accept()) {
+                        socket.getInputStream().read(new byte[1024]);
+                    } catch (IOException _) {
+                        // The client hung up, or the test closed the server.
+                    }
+                }
+            });
+            URI address = URI.create("http://127.0.0.1:" + silent.getLocalPort() + "/");
+            assertThatThrownBy(() -> http.exchange(TARGET, "GET", address, null, Redactor.none(), false, LIMIT))
+                    .isInstanceOf(BrokerException.class)
+                    .hasMessageStartingWith("Could not reach the Connect cluster: ")
+                    .hasMessageNotContaining("Exception");
+        }
     }
 
     @Test
