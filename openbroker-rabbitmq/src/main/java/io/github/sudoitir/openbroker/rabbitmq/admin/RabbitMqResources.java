@@ -451,6 +451,10 @@ final class RabbitMqResources implements Resources {
                     .filter(kind::equals)
                     .isPresent();
         }
+        if (RabbitMqKinds.VHOST.equals(kind)) {
+            // RabbitMQ 3.13 lists a virtual host that is being deleted without its name.
+            return ReadSupport.text(item, NAME).isPresent();
+        }
         if (RabbitMqKinds.BINDING.equals(kind) || RabbitMqKinds.EXCHANGE_BINDING.equals(kind)) {
             return !Bindings.fromDefaultExchange(item) && Bindings.kind(item).equals(kind);
         }

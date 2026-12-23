@@ -2,7 +2,10 @@ package io.github.sudoitir.openbroker.rabbitmq.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.rabbitmq.client.Connection;
+import com.rabbitmq.client.ConnectionFactory;
 import io.github.sudoitir.openbroker.ConnectOptions;
+import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.model.KindId;
@@ -19,6 +22,7 @@ import io.github.sudoitir.openbroker.rabbitmq.RabbitMq;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqOptions;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqTestCluster;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
@@ -188,5 +192,59 @@ class RabbitMqResourcesIT {
                         .orThrow()
                         .continueToken())
                 .isPresent();
+    }
+
+    @Test
+    void aConsumerInAVirtualHostTheAccountMayNotEnterDoesNotFailTheListing() throws Exception {
+        String hidden = "hidden-" + UUID.randomUUID().toString().substring(0, 8);
+        String monitor = "monitor-" + UUID.randomUUID().toString().substring(0, 8);
+        String secret = UUID.randomUUID().toString();
+        RabbitMq admin = RabbitMq.of(cluster, 0);
+        admin.createVhost(hidden);
+        admin.setPermissions(hidden, RabbitMqTestCluster.ADMIN_USER, ".*", ".*", ".*");
+        admin.declareQueue(hidden, "secret", "quorum");
+        admin.createUser(monitor, secret, "monitoring");
+        admin.setPermissions(VHOST, monitor, "^$", "^$", ".*");
+
+        try (Connection seen = consume(VHOST, "payments");
+                Connection unseen = consume(hidden, "secret");
+                RabbitMqCluster limited = FakeManagement.cluster(
+                        Credentials.usernamePassword(monitor, secret),
+                        ConnectOptions.defaults(),
+                        Endpoint.of(Plane.MANAGEMENT, RabbitMqOptions.HTTP, cluster.managementUrl(0)))) {
+            assertThat(seen.isOpen() && unseen.isOpen()).isTrue();
+            // Wait until the broker reports both, so that the listing below is asked about the hidden one.
+            RabbitMq.eventually(
+                    Duration.ofSeconds(30),
+                    () -> subscriptions(resources),
+                    found -> found.containsAll(List.of("payments", "secret")));
+
+            assertThat(subscriptions(new RabbitMqResources(limited))).contains("payments");
+        } finally {
+            admin.send("DELETE", "/api/vhosts/" + RabbitMq.segment(hidden), null);
+            admin.send("DELETE", "/api/users/" + RabbitMq.segment(monitor), null);
+        }
+    }
+
+    private static List<String> subscriptions(RabbitMqResources from) {
+        return from.read(ResourceQuery.of(RabbitMqKinds.CONSUMER)).orThrow().items().stream()
+                .map(r -> r.attributes()
+                        .get(StandardAttributes.SUBSCRIPTION)
+                        .orElseThrow()
+                        .name())
+                .toList();
+    }
+
+    private static Connection consume(String vhost, String queue) throws Exception {
+        String[] address = cluster.amqpAddress(0).split(":");
+        ConnectionFactory factory = new ConnectionFactory();
+        factory.setHost(address[0]);
+        factory.setPort(Integer.parseInt(address[1]));
+        factory.setUsername(RabbitMqTestCluster.ADMIN_USER);
+        factory.setPassword(RabbitMqTestCluster.ADMIN_PASSWORD);
+        factory.setVirtualHost(vhost);
+        Connection connection = factory.newConnection("resources-it");
+        connection.createChannel().basicConsume(queue, true, (tag, delivery) -> {}, tag -> {});
+        return connection;
     }
 }
