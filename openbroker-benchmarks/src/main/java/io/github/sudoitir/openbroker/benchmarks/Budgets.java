@@ -53,8 +53,11 @@ public final class Budgets {
     private static final String NONE = "ObserverBench.sendWithoutObserver";
     private static final String COUNTING = "ObserverBench.sendWithCountingObserver";
 
-    /** What one benchmark measured: ops/s, or the p99 in microseconds for a sampled one. */
-    record Measured(String name, boolean latency, double score, double allocation) {}
+    /**
+     * What one benchmark measured: ops/s, or the p99 in microseconds for a sampled one, and the bytes per operation with
+     * the error of that measurement.
+     */
+    record Measured(String name, boolean latency, double score, double allocation, double allocationError) {}
 
     /** The baseline a benchmark is compared with. */
     record Baseline(double score, @Nullable Double allocation) {}
@@ -123,7 +126,7 @@ public final class Budgets {
         if (alloc == null) {
             throw new IllegalStateException(name + " reported no " + ALLOCATION);
         }
-        return new Measured(name, latency, score, alloc.getScore());
+        return new Measured(name, latency, score, alloc.getScore(), alloc.getScoreError());
     }
 
     private static String verdict(Measured m, @Nullable Baseline base, List<String> breaches) {
@@ -153,16 +156,24 @@ public final class Budgets {
     }
 
     /**
-     * {@code MessagingObserver.none()} adds no bytes, so it allocates no more than a counting observer,
-     * within the allocation slack of a budget.
+     * {@code MessagingObserver.none()} adds no bytes, so it allocates no more than a counting observer. The two differ by
+     * less than either is measured to, so they may be as far apart as their errors together, and never further than the
+     * allocation slack of a budget.
      */
     private static void noneAddsNothing(List<Measured> measured, List<String> breaches) {
         Measured none = find(measured, NONE);
         Measured counting = find(measured, COUNTING);
-        if (none != null && counting != null && none.allocation() > counting.allocation() + ALLOCATION_ABSOLUTE) {
+        if (none == null || counting == null) {
+            return;
+        }
+        double errors = none.allocationError() + counting.allocationError();
+        double slack = Math.max(
+                ALLOCATION_ABSOLUTE,
+                Double.isNaN(errors) ? 0 : Math.min(errors, counting.allocation() * ALLOCATION_RELATIVE));
+        if (none.allocation() > counting.allocation() + slack) {
             breaches.add(String.format(
-                    "%s allocates %.1f B/op, more than %s (%.1f)",
-                    NONE, none.allocation(), COUNTING, counting.allocation()));
+                    "%s allocates %.1f B/op, more than %s (%.1f) and the %.1f they may differ by",
+                    NONE, none.allocation(), COUNTING, counting.allocation(), slack));
         }
     }
 
