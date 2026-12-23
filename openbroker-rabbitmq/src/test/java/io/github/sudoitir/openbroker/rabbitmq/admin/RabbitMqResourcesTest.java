@@ -698,6 +698,25 @@ class RabbitMqResourcesTest {
     }
 
     @Test
+    void aVirtualHostWithoutANameIsLeftOutOfTheListing() {
+        try (FakeManagement deleting = new FakeManagement()) {
+            // What RabbitMQ 3.13 lists while a virtual host is being deleted.
+            deleting.respond(
+                    "GET",
+                    "/api/vhosts",
+                    200,
+                    Map.of("Content-Type", "application/json"),
+                    "[{\"name\":\"/\"},{\"cluster_state\":{}},{\"name\":\"sales\"}]");
+
+            ResourcePage page = new RabbitMqResources(FakeManagement.cluster(deleting.endpoint()))
+                    .read(ResourceQuery.of(RabbitMqKinds.VHOST))
+                    .orThrow();
+
+            assertThat(page.items()).extracting(r -> r.id().name()).containsExactly("/", "sales");
+        }
+    }
+
+    @Test
     void aListingThatIsNotAListIsABadResponse() {
         try (FakeManagement odd = new FakeManagement()
                 .respond("GET", "/api/policies", 200, Map.of("Content-Type", "application/json"), "{}")) {
