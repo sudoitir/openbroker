@@ -144,6 +144,19 @@ final class TestBroker {
         return clientContext(true);
     }
 
+    /** Trusts the test authority and has no certificate to show. */
+    static SSLContext anonymousContext() {
+        try {
+            TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            trust.init(store("tls/truststore.p12"));
+            SSLContext context = SSLContext.getInstance("TLS");
+            context.init(null, trust.getTrustManagers(), null);
+            return context;
+        } catch (GeneralSecurityException | IOException e) {
+            throw new IllegalStateException("The test TLS stores cannot be read; run tls/regenerate.sh", e);
+        }
+    }
+
     /** The client certificate; without {@code trusting}, with the JVM's own trust, which lacks the test authority. */
     static SSLContext clientContext(boolean trusting) {
         try {

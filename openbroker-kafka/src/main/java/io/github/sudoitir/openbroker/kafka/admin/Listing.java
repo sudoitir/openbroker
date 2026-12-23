@@ -37,6 +37,11 @@ record Listing(ResourceQuery query) {
         return projection.isEmpty() || projection.contains(attribute);
     }
 
+    /** Whether the caller named an attribute that asking for all of them does not read. */
+    boolean names(String attribute) {
+        return query.projection().contains(attribute);
+    }
+
     /** Whether the caller wants an attribute with the prefix, such as every topic setting. */
     boolean wantsPrefix(String prefix) {
         Set<String> projection = query.projection();

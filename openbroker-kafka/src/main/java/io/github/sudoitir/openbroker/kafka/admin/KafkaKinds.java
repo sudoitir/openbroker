@@ -69,6 +69,11 @@ public final class KafkaKinds {
     public static final String REPLICATION_FACTOR = "kafka.replication_factor";
     public static final String TOPIC_ID = "kafka.topic_id";
     public static final String INTERNAL = "kafka.internal";
+    /**
+     * Where each partition of a topic ends, by partition number, records of open transactions included; -1 for a
+     * partition that cannot say it now: it has no leader, a replica is not in sync, or it did not answer. It costs a request to every broker, so it is read only when a query names it.
+     */
+    public static final String LOG_ENDS = "kafka.log_ends";
     /** A topic setting, such as {@code kafka.config.retention.ms}. An empty value on update removes the override. */
     public static final String CONFIG_PREFIX = "kafka.config.";
 
@@ -206,6 +211,7 @@ public final class KafkaKinds {
                         AttributeSpec.config(CONFIG_PREFIX + "max.message.bytes", true, false),
                         AttributeSpec.config(CONFIG_PREFIX + "min.insync.replicas", true, false),
                         AttributeSpec.status(TOPIC_ID),
+                        AttributeSpec.status(LOG_ENDS),
                         AttributeSpec.status(INTERNAL),
                         AttributeSpec.status(CONFIGS_UNAVAILABLE),
                         AttributeSpec.status(CONFIGS_PERMISSION))));

@@ -41,6 +41,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLException;
 import org.apache.activemq.artemis.jms.client.ActiveMQConnectionFactory;
 import org.jspecify.annotations.Nullable;
@@ -116,7 +117,7 @@ public final class ArtemisNotifications implements Notifications {
         private final NodeHandle node;
         private final NotificationDispatcher dispatcher;
         private volatile boolean running = true;
-        private volatile @Nullable Connection connection;
+        private final AtomicReference<@Nullable Connection> connection = new AtomicReference<>();
         private @Nullable Thread thread;
 
         Stream(NodeHandle node, NotificationDispatcher dispatcher) {
@@ -175,7 +176,7 @@ public final class ArtemisNotifications implements Notifications {
                         : factory.createConnection(
                                 account.get().username(),
                                 account.get().password().reveal());
-                connection = opened;
+                connection.set(opened);
                 try (opened) {
                     opened.start();
                     Session session = opened.createSession(false, Session.AUTO_ACKNOWLEDGE);
@@ -192,7 +193,7 @@ public final class ArtemisNotifications implements Notifications {
             } catch (JMSException e) {
                 throw classify(e);
             } finally {
-                connection = null;
+                connection.set(null);
             }
         }
 
@@ -238,12 +239,22 @@ public final class ArtemisNotifications implements Notifications {
                             node.id(), "Could not reach the broker over Core: " + message, Dispatch.NOT_SENT, e);
                 }
             }
+            Optional<BrokerException> refused = node.core()
+                    .flatMap(endpoint -> CoreLinks.tlsFailure(
+                            cluster.options(),
+                            node.id(),
+                            endpoint,
+                            cluster.options().tls().current(),
+                            e));
+            if (refused.isPresent()) {
+                return refused.get();
+            }
             return Errors.unreachable(node.id(), "The notification stream failed: " + message, Dispatch.IN_DOUBT, e);
         }
 
         void close() {
             running = false;
-            Connection open = connection;
+            Connection open = connection.get();
             if (open != null) {
                 try {
                     open.close();
