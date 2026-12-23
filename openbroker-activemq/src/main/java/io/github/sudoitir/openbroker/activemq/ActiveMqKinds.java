@@ -37,6 +37,13 @@ public final class ActiveMqKinds {
     public static final String MEMORY_LIMIT_BYTES = "activemq.memory_limit_bytes";
     /** How many messages the broker pages in for one browse of a queue; absent when not read. */
     public static final String MAX_BROWSE_PAGE_SIZE = "activemq.max_browse_page_size";
+    /** Whether a node keeps persistent messages on disk; absent when the broker does not say. */
+    public static final String PERSISTENT = "activemq.persistent";
+    /**
+     * The addresses a node takes clients on, by the name of the connector, such as {@code openwire} to
+     * {@code tcp://broker:61616}. Their options are left out, because they can hold secrets.
+     */
+    public static final String TRANSPORT_CONNECTORS = "activemq.transport_connectors";
     /** The address a client connected from. */
     public static final String REMOTE_ADDRESS = "activemq.remote_address";
 

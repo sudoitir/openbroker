@@ -52,6 +52,12 @@ final class FakeBroker {
         broker.put("StorePercentUsage", 91);
         broker.put("TempLimit", 0L);
         broker.put("TempPercentUsage", 0);
+        broker.put("Persistent", true);
+        broker.put(
+                "TransportConnectors",
+                Map.of(
+                        "openwire", "tcp://fake:61616?maximumConnections=1000",
+                        "ssl", "ssl://fake:61617?transport.trustStorePassword=hunter2"));
         broker.put("Queues", List.of());
         broker.put("Topics", List.of());
         broker.put("DurableTopicSubscribers", List.of());

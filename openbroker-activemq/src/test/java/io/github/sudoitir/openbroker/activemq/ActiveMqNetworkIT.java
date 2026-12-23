@@ -129,6 +129,14 @@ class ActiveMqNetworkIT {
         assertThat(described.value()).extracting(d -> d.membership().serving()).containsOnly(Serving.ACTIVE);
         assertThat(described.value()).extracting(NodeDescription::nativeId).containsExactly("broker-a", "broker-b");
         assertThat(members.value()).extracting(ClusterMember::nativeId).containsExactly("broker-a", "broker-b");
+        assertThat(described.value()).allSatisfy(node -> {
+            assertThat(node.attributes().raw(ActiveMqKinds.PERSISTENT)).isPresent();
+            assertThat(String.valueOf(node.attributes()
+                            .raw(ActiveMqKinds.TRANSPORT_CONNECTORS)
+                            .orElseThrow()))
+                    .contains("tcp://")
+                    .doesNotContain("?");
+        });
     }
 
     private static List<Resource> queues(String pattern) {
