@@ -50,7 +50,6 @@ Change one with a reason, everywhere it applies. Secure by default (4) and namin
 
 - `docs/adr/` and `openspec/specs/` are reference: what was decided and why at the time. They do not bind new work. Write an
   ADR when a later reader would be surprised, and mark the one it replaces as superseded.
-- Library facts come from current docs (`npx ctx7@latest`), not memory.
 - SemVer. `0.x`: a breaking API change raises the minor version; `scripts/ci/api-check.sh` checks it
   with japicmp against the last release's tag. `@Incubating` types are exempt. A release is a run of the `Release`
   workflow with the version, started by whoever holds the rights to run it; it runs the whole broker matrix,
