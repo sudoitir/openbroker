@@ -273,7 +273,10 @@ final class CoreLinks implements AutoCloseable {
     private final Set<Link> open = ConcurrentHashMap.newKeySet();
     private final Map<String, Integer> tlsUse = new HashMap<>();
     private final ReentrantLock tlsGuard = new ReentrantLock();
-    private final Map<String, Instant> resting = new ConcurrentHashMap<>();
+    private final Map<String, Rest> resting = new ConcurrentHashMap<>();
+
+    /** An endpoint that failed to open is left alone until then; {@code tls} when the handshake was why. */
+    private record Rest(Instant until, boolean tls) {}
 
     CoreLinks(Cluster cluster) {
         this.cluster = cluster;
@@ -323,14 +326,18 @@ final class CoreLinks implements AutoCloseable {
             throws ActiveMQException {
         String endpoint = endpoint(node);
         Instant now = cluster.options().clock().instant();
-        Instant until = respectRest ? resting.get(endpoint) : null;
-        if (until != null && now.isBefore(until)) {
+        Rest rest = respectRest ? resting.get(endpoint) : null;
+        if (rest != null && now.isBefore(rest.until())) {
+            if (rest.tls()) {
+                throw Errors.tls(node.id(), Errors.TLS_MESSAGE + " It is tried again from " + rest.until() + ".", null);
+            }
             throw new BrokerException(
                     Status.UNAVAILABLE,
                     ErrorInfo.of(ErrorReasons.UNREACHABLE),
                     Dispatch.NOT_SENT,
                     node.id(),
-                    "The node's Core endpoint did not answer a moment ago; it is tried again from " + until + ".");
+                    "The node's Core endpoint did not answer a moment ago; it is tried again from " + rest.until()
+                            + ".");
         }
         Link link = link(node, endpoint, cluster.options().tls().current(), settings);
         Optional<UsernamePassword> account =
@@ -348,7 +355,17 @@ final class CoreLinks implements AutoCloseable {
         } catch (ActiveMQSecurityException e) {
             link.release();
             throw Errors.credentialsRejected(node.id(), Plane.DATA, 401, Errors.CREDENTIALS_MESSAGE);
-        } catch (ActiveMQException | RuntimeException e) {
+        } catch (ActiveMQException e) {
+            link.release();
+            // With TLS 1.3 the broker refuses a client certificate only after the connection has opened.
+            if (LinkErrors.linkLevel(e)) {
+                Optional<BrokerException> refused = tlsFailure(cluster.options(), node.id(), endpoint, link.tls, e);
+                if (refused.isPresent()) {
+                    throw refused.get();
+                }
+            }
+            throw e;
+        } catch (RuntimeException e) {
             link.release();
             throw e;
         }
@@ -400,12 +417,27 @@ final class CoreLinks implements AutoCloseable {
             return link;
         } catch (Exception e) {
             locator.close();
-            resting.put(endpoint, cluster.options().clock().instant().plus(REST));
+            Optional<BrokerException> refused = tlsFailure(cluster.options(), node.id(), endpoint, tls, e);
+            resting.put(endpoint, new Rest(cluster.options().clock().instant().plus(REST), refused.isPresent()));
+            if (refused.isPresent()) {
+                throw refused.get();
+            }
             throw e instanceof ActiveMQException a
                     ? failure(node.id(), a)
                     : Errors.unreachable(
                             node.id(), "Could not open a Core connection: " + e.getMessage(), Dispatch.NOT_SENT, e);
         }
+    }
+
+    /** The failure to report when the TLS handshake is why {@code endpoint} could not be used. */
+    static Optional<BrokerException> tlsFailure(
+            ConnectOptions options, NodeId node, String endpoint, Optional<TlsMaterial> tls, Exception original) {
+        return tls.flatMap(material ->
+                        TlsProbe.failure(endpoint, material, options.timeouts().connect()))
+                .map(e -> {
+                    e.addSuppressed(original);
+                    return Errors.tls(node, Errors.TLS_MESSAGE + " " + e.getMessage(), e);
+                });
     }
 
     private void use(TlsMaterial material) {
