@@ -35,6 +35,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -93,6 +94,9 @@ public final class KafkaCluster implements AutoCloseable {
     public KafkaCluster(ClusterSpec spec, CredentialSource credentials, DriverContext context) {
         this(spec, credentials, context, Admin::create);
     }
+
+    /** Names this connection's logins, which Kafka would otherwise share with another connection's. */
+    private final String loginOwner = UUID.randomUUID().toString();
 
     /** Like the connection's, with the Admin client made by {@code adminFactory}: a test counts its calls. */
     public KafkaCluster(
@@ -487,7 +491,8 @@ public final class KafkaCluster implements AutoCloseable {
         if (protocol.startsWith("SASL_")) {
             String mechanism = current.option(KafkaOptions.SASL_MECHANISM, KafkaOptions.PLAIN);
             config.put(SaslConfigs.SASL_MECHANISM, mechanism);
-            config.put(SaslConfigs.SASL_JAAS_CONFIG, new Password(Sasl.loginModule(mechanism)));
+            config.put(
+                    SaslConfigs.SASL_JAAS_CONFIG, new Password(Sasl.loginModule(mechanism, loginOwner + "-" + plane)));
             Sasl.requireForm(mechanism, credentials.forPlane(plane));
             // The handler asks the source for each authentication; the login holds no secret.
             Supplier<Credentials> source = () -> credentials.forPlane(plane);

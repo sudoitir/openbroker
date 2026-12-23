@@ -26,6 +26,7 @@ import java.net.ServerSocket;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,8 +38,14 @@ import javax.net.ssl.SSLEngine;
 import javax.security.auth.callback.Callback;
 import javax.security.auth.callback.NameCallback;
 import javax.security.auth.callback.PasswordCallback;
+import javax.security.auth.login.LoginException;
 import org.apache.kafka.clients.admin.Admin;
+import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.authenticator.LoginManager;
+import org.apache.kafka.common.security.oauthbearer.OAuthBearerToken;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerTokenCallback;
+import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerRefreshingLogin;
 import org.junit.jupiter.api.Test;
 
 class KafkaClusterTest {
@@ -177,6 +184,85 @@ class KafkaClusterTest {
             assertThat(callback.token().lifetimeMs()).isEqualTo(expires.toEpochMilli());
             assertThat(callback.token().toString()).doesNotContain("tok3n");
         }
+    }
+
+    private static KafkaCluster oauth(CredentialSource source) {
+        return cluster(
+                spec(
+                        Map.of(
+                                KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_SSL,
+                                KafkaOptions.SASL_MECHANISM, KafkaOptions.OAUTHBEARER),
+                        "one:9092"),
+                source,
+                ConnectOptions.defaults());
+    }
+
+    private static LoginManager login(KafkaCluster cluster, Plane plane) throws LoginException {
+        Map<String, Object> config = new HashMap<>(cluster.clientConfig(plane));
+        config.putAll(new AdminClientConfig(config).values());
+        return LoginManager.acquireLoginManager(
+                JaasContext.loadClientContext(config),
+                KafkaOptions.OAUTHBEARER,
+                OAuthBearerRefreshingLogin.class,
+                config);
+    }
+
+    private static List<String> tokens(LoginManager login) {
+        return login.subject().getPrivateCredentials(OAuthBearerToken.class).stream()
+                .map(OAuthBearerToken::value)
+                .toList();
+    }
+
+    /** Kafka shares a login between the clients of a process whose configuration reads the same. */
+    @Test
+    void theTokenOfOneConnectionOrPlaneIsNeverUsedByAnother() throws Exception {
+        Instant expires = Instant.now().plusSeconds(3600);
+        try (KafkaCluster first = oauth(CredentialSource.of(Credentials.bearerToken("first", expires)));
+                KafkaCluster second = oauth(plane -> Credentials.bearerToken("second-" + plane, expires))) {
+            LoginManager one = login(first, Plane.DATA);
+            LoginManager again = login(first, Plane.DATA);
+            LoginManager data = login(second, Plane.DATA);
+            LoginManager management = login(second, Plane.MANAGEMENT);
+            try {
+                assertThat(tokens(one)).containsExactly("first");
+                assertThat(again).isSameAs(one);
+                assertThat(tokens(data)).containsExactly("second-DATA");
+                assertThat(tokens(management)).containsExactly("second-MANAGEMENT");
+            } finally {
+                List.of(one, again, data, management).forEach(LoginManager::release);
+            }
+        }
+    }
+
+    /** Kafka adds the renewed token to a set, then removes the old one: equal tokens would leave none. */
+    @Test
+    void aTokenGivenOutTwiceStaysTwoCredentials() throws Exception {
+        Credentials token = Credentials.bearerToken("same", Instant.now().plusSeconds(3600));
+        CredentialCallbackHandler handler = new CredentialCallbackHandler();
+        handler.configure(
+                Map.of(CredentialCallbackHandler.CREDENTIALS, (Supplier<Credentials>) () -> token),
+                KafkaOptions.OAUTHBEARER,
+                List.of());
+        OAuthBearerTokenCallback before = new OAuthBearerTokenCallback();
+        OAuthBearerTokenCallback after = new OAuthBearerTokenCallback();
+        handler.handle(new Callback[] {before, after});
+
+        assertThat(after.token()).isNotEqualTo(before.token());
+        assertThat(before.token()).isEqualTo(before.token()).hasSameHashCodeAs(before.token());
+    }
+
+    /** Kafka's renewal thread tries again after an IOException, and would end on anything else. */
+    @Test
+    void aSourceThatFailsWhileATokenIsRenewedFailsAsAnIoException() {
+        CredentialCallbackHandler handler = new CredentialCallbackHandler();
+        Supplier<Credentials> source = () -> {
+            throw new IllegalStateException("the token endpoint is down");
+        };
+        handler.configure(Map.of(CredentialCallbackHandler.CREDENTIALS, source), KafkaOptions.OAUTHBEARER, List.of());
+
+        assertThatThrownBy(() -> handler.handle(new Callback[] {new OAuthBearerTokenCallback()}))
+                .isInstanceOf(IOException.class)
+                .hasMessageContaining("the token endpoint is down");
     }
 
     @Test
