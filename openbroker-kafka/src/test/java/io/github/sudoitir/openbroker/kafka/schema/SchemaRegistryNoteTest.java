@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.kafka.KafkaDriver;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
 import io.github.sudoitir.openbroker.kafka.admin.KafkaCluster;
@@ -26,6 +27,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** A registry with no compatibility endpoint still previews without writing. */
 class SchemaRegistryNoteTest {
@@ -154,6 +157,34 @@ class SchemaRegistryNoteTest {
             assertThatThrownBy(() -> catalog.register("orders-value", SchemaType.AVRO, "{\"type\":\"string\"}", none))
                     .isInstanceOf(BrokerException.class)
                     .satisfies(error -> assertThat(error.getMessage()).contains("did not list"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {401, 403})
+    void aRegistryThatRefusesTheCredentialsIsUnavailableNotUnknown(int status) throws Exception {
+        Assessment assessment = capabilityWhenTheRegistryAnswers(status);
+
+        assertThat(assessment.status()).isEqualTo(Assessment.Status.UNAVAILABLE);
+        assertThat(assessment.reason()).contains("refused the credentials");
+    }
+
+    @Test
+    void aRegistryThatFailsIsUnknown() throws Exception {
+        assertThat(capabilityWhenTheRegistryAnswers(503).status()).isEqualTo(Assessment.Status.UNKNOWN);
+    }
+
+    private static Assessment capabilityWhenTheRegistryAnswers(int status) throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/", exchange -> {
+            exchange.sendResponseHeaders(status, -1);
+            exchange.close();
+        });
+        server.start();
+        try (KafkaConnection connection = connection(server.getAddress().getPort())) {
+            return connection.unwrap(SchemaCatalog.class).orElseThrow().capability();
         } finally {
             server.stop(0);
         }
