@@ -88,12 +88,12 @@ final class ConfluentSchemaRegistry implements SchemaCatalog {
             if (reply.status() >= 200 && reply.status() < 300) {
                 return Assessment.available("The schema registry answered.");
             }
-            if (reply.status() == 401 || reply.status() == 403) {
-                return Assessment.unavailable("The registry refused the credentials.", Optional.empty());
-            }
             return Assessment.unknown("The registry answered " + reply.status() + ".");
         } catch (BrokerException e) {
-            return Assessment.unknown(e.getMessage());
+            // The registry answered: waiting does not make it take these credentials.
+            return e.status() == Status.UNAUTHENTICATED
+                    ? Assessment.unavailable(e.getMessage(), Optional.empty())
+                    : Assessment.unknown(e.getMessage());
         }
     }
 
