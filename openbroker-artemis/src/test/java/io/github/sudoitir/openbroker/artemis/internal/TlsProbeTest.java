@@ -8,14 +8,20 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.security.KeyStore;
 import java.time.Duration;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.TrustManagerFactory;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 /** Only a handshake that fails is called one: every other way not to connect stays what it was. */
 class TlsProbeTest {
@@ -65,6 +71,61 @@ class TlsProbeTest {
     @Test
     void aPeerThatNeverAnswersSaysNothingAboutTls() throws Exception {
         assertThat(probe(socket -> Thread.sleep(TIMEOUT.multipliedBy(3)))).isEmpty();
+    }
+
+    @Test
+    void aPeerThatAcceptsTheHandshakeSaysNothingAboutTls(@TempDir Path directory) throws Exception {
+        SSLContext context = selfSigned(directory.resolve("peer.p12"));
+        TlsMaterial trusting = new TlsMaterial("t", context, false, List.of(), List.of());
+        try (ServerSocket server =
+                context.getServerSocketFactory().createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread.ofVirtual().start(() -> {
+                try (Socket socket = server.accept()) {
+                    socket.getInputStream().readAllBytes();
+                } catch (IOException _) {
+                    // The probe hung up.
+                }
+            });
+
+            assertThat(TlsProbe.failure("tcp://127.0.0.1:" + server.getLocalPort(), trusting, TIMEOUT))
+                    .isEmpty();
+        }
+    }
+
+    /** One certificate, made now, that the context both shows and trusts. */
+    private static SSLContext selfSigned(Path file) throws Exception {
+        String password = UUID.randomUUID().toString();
+        Process keytool = new ProcessBuilder(
+                        Path.of(System.getProperty("java.home"), "bin", "keytool")
+                                .toString(),
+                        "-genkeypair",
+                        "-alias",
+                        "peer",
+                        "-keyalg",
+                        "EC",
+                        "-dname",
+                        "CN=peer",
+                        "-storetype",
+                        "PKCS12",
+                        "-keystore",
+                        file.toString(),
+                        "-storepass",
+                        password)
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        assertThat(keytool.waitFor()).isZero();
+        KeyStore store = KeyStore.getInstance(file.toFile(), password.toCharArray());
+        KeyManagerFactory keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
+        keys.init(store, password.toCharArray());
+        KeyStore authorities = KeyStore.getInstance("PKCS12");
+        authorities.load(null, null);
+        authorities.setCertificateEntry("peer", store.getCertificate("peer"));
+        TrustManagerFactory trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        trust.init(authorities);
+        SSLContext context = SSLContext.getInstance("TLS");
+        context.init(keys.getKeyManagers(), trust.getTrustManagers(), null);
+        return context;
     }
 
     @Test

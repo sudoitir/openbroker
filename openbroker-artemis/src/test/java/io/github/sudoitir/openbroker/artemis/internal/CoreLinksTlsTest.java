@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.ClusterSpec;
 import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Endpoint;
+import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
@@ -49,6 +50,23 @@ class CoreLinksTlsTest {
                 assertThat(second.reason()).isEqualTo(first.reason());
                 assertThat(second.getMessage()).contains("It is tried again from");
             }
+        }
+    }
+
+    @Test
+    void anAddressWhereNothingListensIsNeverCalledATlsFailure() throws Exception {
+        int port;
+        try (ServerSocket closed = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            port = closed.getLocalPort();
+        }
+        Cluster cluster = cluster(port);
+        try (CoreLinks links = new CoreLinks(cluster)) {
+            BrokerException first = refusal(links, cluster);
+            BrokerException second = refusal(links, cluster);
+
+            assertThat(first.reason()).isEqualTo(ErrorReasons.UNREACHABLE);
+            assertThat(second.reason()).isEqualTo(ErrorReasons.UNREACHABLE);
+            assertThat(second.getMessage()).contains("did not answer a moment ago");
         }
     }
 
