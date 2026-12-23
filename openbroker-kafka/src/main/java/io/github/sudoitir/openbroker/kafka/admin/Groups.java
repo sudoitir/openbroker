@@ -121,6 +121,11 @@ final class Groups implements Handler {
                 if (!info.assignor().isEmpty()) {
                     attributes.putRaw(KafkaKinds.ASSIGNOR, info.assignor());
                 }
+                if (!info.topics().isEmpty()) {
+                    attributes.putRaw(
+                            KafkaKinds.GROUP_TOPICS,
+                            info.topics().stream().sorted().toList());
+                }
                 if (!info.manageable()) {
                     attributes.putRaw(KafkaKinds.READ_ONLY_REASON, info.readOnlyReason());
                 }
