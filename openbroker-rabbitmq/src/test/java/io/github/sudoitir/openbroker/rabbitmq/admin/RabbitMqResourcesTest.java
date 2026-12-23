@@ -28,6 +28,7 @@ import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
 import java.net.URI;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -474,16 +475,50 @@ class RabbitMqResourcesTest {
     }
 
     @Test
-    void aClassQueryMergesItsKindsByNameWithAnOffsetToken() {
-        ResourceQuery query = ResourceQuery.of(ResourceClass.SUBSCRIPTION).limit(2);
+    void queuesOfEveryTypeAreReadFromTheirOneListingAPageAtATime() {
+        FakeManagement paged = new FakeManagement()
+                .json("GET", "/api/queues", "queues-page-1.json")
+                .json("GET", "/api/queues", "queues-page-2.json")
+                .json("GET", "/api/queues", "queues-page-3.json");
+        try (paged) {
+            RabbitMqResources paging = new RabbitMqResources(FakeManagement.cluster(paged.endpoint()));
+            ResourceQuery query = ResourceQuery.of(ResourceClass.SUBSCRIPTION).limit(2);
+            List<String> names = new ArrayList<>();
+            Optional<String> next = Optional.empty();
+            do {
+                ResourcePage page =
+                        paging.read(next.map(query::continueFrom).orElse(query)).orThrow();
+                page.items().forEach(r -> names.add(r.id().name()));
+                next = page.continueToken();
+            } while (next.isPresent());
 
-        ResourcePage first = resources.read(query).orThrow();
-        assertThat(first.items()).extracting(r -> r.id().name()).containsExactly("audit", "legacy");
-        assertThat(first.continueToken()).isPresent();
-        ResourcePage second =
-                resources.read(query.continueFrom(first.continueToken().get())).orThrow();
-        assertThat(second.items()).extracting(r -> r.id().name()).containsExactly("orders", "payments");
-        assertThat(second.continueToken()).isEmpty();
+            assertThat(names).containsExactly("a", "b", "c", "d", "e");
+            // Each page once: with 10,000 queues, anything more is thousands of listings.
+            assertThat(paged.received()).hasSize(3);
+        }
+    }
+
+    @Test
+    void aProjectionWithoutCountsAsksForNoStatisticsAtAll() {
+        resources
+                .read(ResourceQuery.of(ResourceClass.SUBSCRIPTION)
+                        .project(Set.of(StandardAttributes.DURABLE.name(), StandardAttributes.TEMPORARY.name())))
+                .orThrow();
+
+        assertThat(server.received()).hasSize(1);
+        assertThat(server.received().getFirst().query())
+                .contains("disable_stats=true")
+                .doesNotContain("enable_queue_totals");
+    }
+
+    @Test
+    void whatAPolicySetsIsReadWithTheStatisticsBecauseTheShortAnswerLeavesItOut() {
+        resources
+                .read(ResourceQuery.of(RabbitMqKinds.CLASSIC_QUEUE)
+                        .project(Set.of(StandardAttributes.DEAD_LETTER.name())))
+                .orThrow();
+
+        assertThat(server.received().getFirst().query()).doesNotContain("disable_stats");
     }
 
     @Test
@@ -632,7 +667,8 @@ class RabbitMqResourcesTest {
         assertInvalid(
                 ResourceQuery.of(RabbitMqKinds.EXCHANGE).continueFrom(Listing.token(new Listing.Cursor(false, 1))));
         assertInvalid(
-                ResourceQuery.of(ResourceClass.SUBSCRIPTION).continueFrom(Listing.token(new Listing.Cursor(true, 1))));
+                ResourceQuery.of(ResourceClass.SUBSCRIPTION).continueFrom(Listing.token(new Listing.Cursor(false, 1))));
+        assertInvalid(ResourceQuery.of(ResourceClass.ROUTE).continueFrom(Listing.token(new Listing.Cursor(true, 1))));
         assertThat(server.received()).isEmpty();
     }
 

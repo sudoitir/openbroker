@@ -8,6 +8,7 @@ import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.Kind;
 import io.github.sudoitir.openbroker.model.KindId;
+import io.github.sudoitir.openbroker.model.MetricKeys;
 import io.github.sudoitir.openbroker.model.Ordering;
 import io.github.sudoitir.openbroker.model.Resource;
 import io.github.sudoitir.openbroker.model.ResourcePage;
@@ -15,6 +16,7 @@ import io.github.sudoitir.openbroker.model.ResourceQuery;
 import io.github.sudoitir.openbroker.model.Resources;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
+import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -53,7 +55,16 @@ final class RabbitMqResources implements Resources {
             "openbroker.backlog.age",
             "openbroker.enqueued",
             "openbroker.acknowledged",
-            "openbroker.consumer.count");
+            "openbroker.consumer.count",
+            // RabbitMQ 3.13 leaves the policy out as well, and with it all that a policy sets.
+            RabbitMqKinds.EFFECTIVE_POLICY,
+            RabbitMqKinds.DELIVERY_LIMIT,
+            RabbitMqKinds.MAX_AGE,
+            RabbitMqKinds.MAX_LENGTH_BYTES,
+            StandardAttributes.DEAD_LETTER.name());
+
+    /** What {@code enable_queue_totals} brings back to such a listing, at the price of asking every queue for it. */
+    private static final Set<String> TOTALS = Set.of(MetricKeys.BACKLOG.name(), MetricKeys.IN_FLIGHT.name());
 
     /**
      * Where a kind is listed: the cluster-wide path, the path within one virtual host, whether the management API
@@ -141,11 +152,23 @@ final class RabbitMqResources implements Resources {
         Listing.Cursor cursor = Listing.decode(query.continueToken());
         Deadline deadline = Deadlines.current(cluster.options());
         return cluster.call(deadline, () -> {
-            if (selected.size() == 1 && feeds.get(selected.getFirst().id()).paged()) {
-                return pageOfOne(selected.getFirst().id(), query, nodes, cursor, deadline);
+            List<KindId> ids = selected.stream().map(Kind::id).toList();
+            if (oneListing(ids)) {
+                return serverPage(ids, query, nodes, cursor, deadline);
             }
             return pageOfMany(selected, query, nodes, cursor, deadline);
         });
+    }
+
+    /**
+     * Whether the kinds come from one listing that the management API pages, as the types of queue do. Such a listing is
+     * read a page at a time: reading it whole for each kind and each page costs the broker thousands of listings on a
+     * cluster with 10,000 queues.
+     */
+    private boolean oneListing(List<KindId> kinds) {
+        Feed feed = feeds.get(kinds.getFirst());
+        return feed.paged()
+                && kinds.stream().allMatch(kind -> feeds.get(kind).all().equals(feed.all()));
     }
 
     private List<Kind> select(ResourceQuery query) {
@@ -182,12 +205,12 @@ final class RabbitMqResources implements Resources {
 
     // One kind that the management API pages: ask it for the page.
 
-    private ResourcePage pageOfOne(
-            KindId kind, ResourceQuery query, Set<String> nodes, Listing.Cursor cursor, Deadline deadline) {
+    private ResourcePage serverPage(
+            List<KindId> kinds, ResourceQuery query, Set<String> nodes, Listing.Cursor cursor, Deadline deadline) {
         if (cursor.offset() != 0 || (query.continueToken().isPresent() && !cursor.server())) {
             throw RabbitMqErrors.invalid("The continue token is not one this listing issued.");
         }
-        Found found = serverRead(kind, query, nodes, cursor.page(), query.limit(), deadline);
+        Found found = serverRead(kinds, query, nodes, cursor.page(), query.limit(), deadline);
         Optional<String> next = found.nextPage() > 0
                 ? Optional.of(Listing.token(new Listing.Cursor(true, found.nextPage())))
                 : Optional.empty();
@@ -196,7 +219,7 @@ final class RabbitMqResources implements Resources {
     }
 
     /** The query parameters that make the management API filter, sort and cut a listing as {@code query} asks. */
-    private Map<String, String> listParams(KindId kind, ResourceQuery query, int limit) {
+    private Map<String, String> listParams(List<KindId> kinds, ResourceQuery query, int limit) {
         Map<String, String> params = new LinkedHashMap<>();
         int size = limit > 0 ? Math.min(limit, Listing.MAX_PAGE_SIZE) : Listing.MAX_PAGE_SIZE;
         params.put("page_size", Integer.toString(size));
@@ -208,19 +231,24 @@ final class RabbitMqResources implements Resources {
             params.put(NAME, regex(glob));
             params.put("use_regex", "true");
         });
-        // A stream's counters and offsets are statistics too, and enable_queue_totals does not bring them back.
-        if (isQueue(kind) && !kind.equals(RabbitMqKinds.STREAM) && reducedStats(query)) {
-            params.put("disable_stats", "true");
-            params.put("enable_queue_totals", "true");
+        if (kinds.stream().allMatch(RabbitMqResources::isQueue) && reducedStats(query)) {
+            boolean totals = query.projection().stream().anyMatch(TOTALS::contains);
+            if (!totals) {
+                params.put("disable_stats", "true");
+            } else if (!kinds.contains(RabbitMqKinds.STREAM)) {
+                // A stream's counts are statistics too, and enable_queue_totals does not bring them back.
+                params.put("disable_stats", "true");
+                params.put("enable_queue_totals", "true");
+            }
         }
         return params;
     }
 
     /** Reads pages from {@code first} until {@code limit} resources are found, or all of them when it is 0. */
     private Found serverRead(
-            KindId kind, ResourceQuery query, Set<String> nodes, int first, int limit, Deadline deadline) {
-        Feed feed = feeds.get(kind);
-        Map<String, String> params = listParams(kind, query, limit);
+            List<KindId> kinds, ResourceQuery query, Set<String> nodes, int first, int limit, Deadline deadline) {
+        Feed feed = feeds.get(kinds.getFirst());
+        Map<String, String> params = listParams(kinds, query, limit);
         String path = path(feed, query);
         List<Resource> out = new ArrayList<>();
         int page = first;
@@ -229,7 +257,7 @@ final class RabbitMqResources implements Resources {
             JsonNode body =
                     cluster.management().get(path, params, deadline, LISTING).body();
             int pages = body.isArray() ? 1 : body.path("page_count").asInt(1);
-            collect(feed, kind, body.isArray() ? body : body.path("items"), query, nodes, out);
+            collect(feed, kinds, body.isArray() ? body : body.path("items"), query, nodes, out);
             if (page >= pages) {
                 return new Found(out, 0);
             }
@@ -240,21 +268,20 @@ final class RabbitMqResources implements Resources {
         }
     }
 
-    /** Adds the resources of {@code items} that belong to {@code kind}, match {@code query} and sit on {@code nodes}. */
+    /** Adds the resources of {@code items} that belong to one of {@code kinds}, match {@code query} and sit on {@code nodes}. */
     private void collect(
-            Feed feed, KindId kind, JsonNode items, ResourceQuery query, Set<String> nodes, List<Resource> out) {
+            Feed feed, List<KindId> kinds, JsonNode items, ResourceQuery query, Set<String> nodes, List<Resource> out) {
         for (JsonNode item : items) {
-            if (!selected(feed, kind, item, query)) {
-                continue;
-            }
-            Resource resource = read(kind, item);
-            if (onNodes(resource, nodes)) {
-                out.add(resource);
-            }
+            kinds.stream()
+                    .filter(kind -> selected(feed, kind, item, query))
+                    .findFirst()
+                    .map(kind -> read(kind, item))
+                    .filter(resource -> onNodes(resource, nodes))
+                    .ifPresent(out::add);
         }
     }
 
-    // Several kinds, or one that is listed whole: read all of it, order it, cut it by offset.
+    // Kinds of several listings, or one that is listed whole: read all of it, order it, cut it by offset.
 
     private ResourcePage pageOfMany(
             List<Kind> selected, ResourceQuery query, Set<String> nodes, Listing.Cursor cursor, Deadline deadline) {
@@ -264,7 +291,8 @@ final class RabbitMqResources implements Resources {
         List<Resource> all = new ArrayList<>();
         for (Kind kind : selected) {
             if (feeds.get(kind.id()).paged()) {
-                all.addAll(serverRead(kind.id(), query, nodes, 1, 0, deadline).items());
+                all.addAll(serverRead(List.of(kind.id()), query, nodes, 1, 0, deadline)
+                        .items());
             } else {
                 all.addAll(clientRead(kind.id(), query, nodes, deadline));
             }
