@@ -68,7 +68,14 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
     }
 
     private OAuthBearerToken bearer() throws IOException {
-        if (credentials.get() instanceof Credentials.BearerToken token) {
+        Credentials now;
+        try {
+            now = credentials.get();
+        } catch (RuntimeException e) {
+            // Kafka's renewal thread tries again only after a failed login, which is what this becomes.
+            throw new IOException(e.getMessage(), e);
+        }
+        if (now instanceof Credentials.BearerToken token) {
             return new Token(token.token().reveal(), token.expiresAt());
         }
         throw new IOException("The credential source no longer gives a bearer token");
@@ -77,11 +84,25 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
     @Override
     public void close() {}
 
-    /** A bearer token as Kafka's OAUTHBEARER mechanism reads it; its text never shows the token. */
+    /**
+     * A bearer token as Kafka's OAUTHBEARER mechanism reads it; its text never shows the token. Two are never equal:
+     * to renew, Kafka adds the new token to a set and then removes the old one, which would leave none if the source
+     * gave the same token again.
+     */
     private record Token(String value, Instant expiresAt) implements OAuthBearerToken {
 
         Token {
             Objects.requireNonNull(value, "value");
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other;
+        }
+
+        @Override
+        public int hashCode() {
+            return System.identityHashCode(this);
         }
 
         @Override

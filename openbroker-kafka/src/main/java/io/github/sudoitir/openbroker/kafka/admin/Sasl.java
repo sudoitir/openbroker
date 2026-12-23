@@ -14,12 +14,14 @@ final class Sasl {
     private Sasl() {}
 
     /**
-     * The JAAS configuration of the login module for a mechanism.
+     * The JAAS configuration of the login module for a mechanism. Kafka shares one login, and so one bearer token,
+     * between all clients of the process whose configuration text is equal; {@code owner} keeps the logins of
+     * different credential sources apart. The other mechanisms ask the source at each authentication.
      *
      * @throws io.github.sudoitir.openbroker.BrokerException with {@code INVALID_ARGUMENT} when the
      *     mechanism is not supported
      */
-    static String loginModule(String mechanism) {
+    static String loginModule(String mechanism, String owner) {
         String module =
                 switch (mechanism) {
                     case KafkaOptions.PLAIN -> "org.apache.kafka.common.security.plain.PlainLoginModule";
@@ -33,7 +35,9 @@ final class Sasl {
                                 ErrorReasons.INVALID_ARGUMENT,
                                 "The SASL mechanism " + mechanism + " is not supported.");
                 };
-        return module + " required;";
+        return mechanism.equals(KafkaOptions.OAUTHBEARER)
+                ? module + " required owner=\"" + owner + "\";"
+                : module + " required;";
     }
 
     /**
