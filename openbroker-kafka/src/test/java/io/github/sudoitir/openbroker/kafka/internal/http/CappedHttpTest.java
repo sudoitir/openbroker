@@ -73,6 +73,23 @@ class CappedHttpTest {
     }
 
     @Test
+    void anAddressWhereNothingListensIsSaidInWords() {
+        URI gone = uri("/ok");
+        server.stop(0);
+        assertThatThrownBy(() -> http.exchange(TARGET, "GET", gone, null, Redactor.none(), false, LIMIT))
+                .isInstanceOf(BrokerException.class)
+                .hasMessage("Could not reach the Connect cluster: nothing accepted a connection at its address.");
+    }
+
+    @Test
+    void aHostThatDoesNotExistIsSaidInWords() {
+        URI unknown = URI.create("http://no-such-host.invalid:8083/");
+        assertThatThrownBy(() -> http.exchange(TARGET, "GET", unknown, null, Redactor.none(), false, LIMIT))
+                .isInstanceOf(BrokerException.class)
+                .hasMessage("Could not reach the Connect cluster: the host name was not found.");
+    }
+
+    @Test
     void aReplyIsReturnedWithItsStatusAndBody() {
         CappedHttp.Reply reply = http.exchange(TARGET, "GET", uri("/ok"), null, Redactor.none(), false, LIMIT);
         assertThat(reply.status()).isEqualTo(200);
