@@ -8,12 +8,14 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.net.ConnectException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.ByteBuffer;
+import java.nio.channels.UnresolvedAddressException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
@@ -121,7 +123,7 @@ public final class CappedHttp implements AutoCloseable {
                     redactor,
                     target.capitalised() + "'s response was larger than " + CAP + " bytes.");
         }
-        String detail = failure.getMessage() == null ? failure.getClass().getSimpleName() : failure.getMessage();
+        String detail = why(failure);
         String message = redactor.apply("Could not reach " + target.what() + ": " + detail);
         if (redactor.leaks(String.valueOf(failure))) {
             cause = null;
@@ -133,6 +135,21 @@ public final class CappedHttp implements AutoCloseable {
                 null,
                 message,
                 cause);
+    }
+
+    /** The HTTP client gives a refused connection and an unknown host no message at all. */
+    private static String why(IOException failure) {
+        for (Throwable t = failure; t != null; t = t.getCause()) {
+            if (t instanceof UnresolvedAddressException) {
+                return "the host name was not found.";
+            }
+        }
+        if (failure.getMessage() != null) {
+            return failure.getMessage();
+        }
+        return failure instanceof ConnectException
+                ? "nothing accepted a connection at its address."
+                : failure.getClass().getSimpleName();
     }
 
     public static BrokerException failed(

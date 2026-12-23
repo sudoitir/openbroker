@@ -17,11 +17,13 @@ import tools.jackson.databind.JsonNode;
 /**
  * A per-virtual-host map from queue name to queue type from a reduced listing, kept for the watch interval, so
  * bindings, consumers and events can name a queue's kind. A queue the listing does not hold (just deleted, or of a
- * type this driver does not list) is taken for a classic queue.
+ * type this driver does not list) is taken for a classic queue, and so is one in a virtual host the account may not
+ * enter: RabbitMQ names such a virtual host's consumers and refuses its queues.
  */
 final class QueueTypes {
 
-    private record Listed(Map<String, KindId> kinds, Instant at) {}
+    /** What a virtual host's listing held; {@code refused} when the broker would not list it to this account. */
+    private record Listed(Map<String, KindId> kinds, boolean refused, Instant at) {}
 
     private final RabbitMqCluster cluster;
     private final Map<String, Listed> byVhost = new ConcurrentHashMap<>();
@@ -45,6 +47,9 @@ final class QueueTypes {
         if (listedKind != null) {
             return listedKind;
         }
+        if (listed.refused()) {
+            return RabbitMqKinds.CLASSIC_QUEUE;
+        }
         // The listing lags a queue that was just declared: ask for this one queue, which the broker answers at once.
         return one(vhost, queue).orElse(RabbitMqKinds.CLASSIC_QUEUE);
     }
@@ -59,7 +64,10 @@ final class QueueTypes {
             listed = load(vhost);
         }
         KindId listedKind = listed.kinds().get(queue);
-        return listedKind != null ? Optional.of(listedKind) : one(vhost, queue);
+        if (listedKind != null || listed.refused()) {
+            return Optional.ofNullable(listedKind);
+        }
+        return one(vhost, queue);
     }
 
     private Optional<KindId> one(String vhost, String queue) {
@@ -90,6 +98,21 @@ final class QueueTypes {
     }
 
     private Listed load(String vhost) {
+        Listed listed;
+        try {
+            listed = new Listed(list(vhost), false, cluster.options().clock().instant());
+        } catch (BrokerException e) {
+            // Not found (RabbitMQ 4.4) or refused (earlier): one virtual host must not fail a listing of them all.
+            if (e.status() != Status.NOT_FOUND && e.status() != Status.PERMISSION_DENIED) {
+                throw e;
+            }
+            listed = new Listed(Map.of(), true, cluster.options().clock().instant());
+        }
+        byVhost.put(vhost, listed);
+        return listed;
+    }
+
+    private Map<String, KindId> list(String vhost) {
         Deadline deadline = Deadlines.current(cluster.options());
         Map<String, KindId> kinds = new HashMap<>();
         int page = 1;
@@ -116,9 +139,7 @@ final class QueueTypes {
             pages = body.isArray() ? 1 : body.path("page_count").asInt(1);
             page++;
         } while (page <= pages);
-        Listed listed = new Listed(Map.copyOf(kinds), cluster.options().clock().instant());
-        byVhost.put(vhost, listed);
-        return listed;
+        return Map.copyOf(kinds);
     }
 
     private static Optional<KindId> kind(String type) {

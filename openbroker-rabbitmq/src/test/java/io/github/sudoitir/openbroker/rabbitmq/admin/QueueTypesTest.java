@@ -1,7 +1,9 @@
 package io.github.sudoitir.openbroker.rabbitmq.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterSpec;
 import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.CredentialSource;
@@ -148,6 +150,45 @@ class QueueTypesTest {
 
         assertThat(types.kindOf("/", "just-declared")).isEqualTo(RabbitMqKinds.QUORUM_QUEUE);
         assertThat(types.knownKindOf("/", "just-declared")).contains(RabbitMqKinds.QUORUM_QUEUE);
+    }
+
+    @Test
+    void aVirtualHostTheAccountMayNotEnterIsAskedForOnceAndItsQueuesTakenForClassic() {
+        try (FakeManagement hiding = new FakeManagement()) {
+            // RabbitMQ 4.4 answers 404 for the queues of a virtual host the account may not enter, and earlier ones
+            // 401.
+            hiding.respond("GET", "/api/queues/gone", 404, Map.of(), "")
+                    .respond(
+                            "GET",
+                            "/api/queues/refused",
+                            401,
+                            Map.of("Content-Type", "application/json"),
+                            "{\"error\":\"not_authorized\",\"reason\":\"User not authorised to access virtual host\"}");
+            QueueTypes types = new QueueTypes(new RabbitMqCluster(
+                    new ClusterSpec(List.of(), List.of(hiding.endpoint()), Map.of()),
+                    CredentialSource.of(Credentials.usernamePassword("ops", "pw")),
+                    new FakeManagement.TestContext(ConnectOptions.defaults().withClock(clock))));
+
+            for (String vhost : List.of("gone", "refused")) {
+                assertThat(types.kindOf(vhost, "a")).isEqualTo(RabbitMqKinds.CLASSIC_QUEUE);
+                assertThat(types.kindOf(vhost, "b")).isEqualTo(RabbitMqKinds.CLASSIC_QUEUE);
+                assertThat(types.knownKindOf(vhost, "a")).isEmpty();
+            }
+
+            assertThat(hiding.received())
+                    .extracting(FakeManagement.Received::path)
+                    .containsExactly("/api/queues/gone", "/api/queues/refused");
+        }
+    }
+
+    @Test
+    void aFailureThatIsNotAboutTheVirtualHostIsStillAFailure() {
+        try (FakeManagement failing = new FakeManagement()) {
+            failing.respond("GET", "/api/queues/v", 500, Map.of(), "");
+            QueueTypes types = FakeManagement.cluster(failing.endpoint()).queueTypes();
+
+            assertThatExceptionOfType(BrokerException.class).isThrownBy(() -> types.kindOf("v", "a"));
+        }
     }
 
     @Test
