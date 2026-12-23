@@ -63,6 +63,21 @@ public final class KafkaAccess implements Access {
      */
     public static final Capability TRANSACTED_OFFSETS = new Capability("kafka.transacted-offsets");
 
+    /** The account may read the access rules, the controller quorum and the log directories (Describe). */
+    public static final Capability DESCRIBE_CLUSTER = new Capability("kafka.describe-cluster");
+
+    /** The account may read broker settings and client quotas (DescribeConfigs on the cluster). */
+    public static final Capability DESCRIBE_CLUSTER_CONFIGS = new Capability("kafka.describe-cluster-configs");
+
+    /** The account may change broker settings and client quotas (AlterConfigs on the cluster). */
+    public static final Capability ALTER_CLUSTER_CONFIGS = new Capability("kafka.alter-cluster-configs");
+
+    /** The account may reassign partitions, elect leaders and change access rules (Alter on the cluster). */
+    public static final Capability ALTER_CLUSTER = new Capability("kafka.alter-cluster");
+
+    /** The account may create a topic of any name (Create on the cluster). */
+    public static final Capability CREATE_ANY_TOPIC = new Capability("kafka.create-any-topic");
+
     /** The brokers run an ACL authorizer. Without one, every ACL call is refused. */
     public static final Capability AUTHORIZER = new Capability("kafka.authorizer");
 
@@ -125,6 +140,7 @@ public final class KafkaAccess implements Access {
         if (read.status() == Assessment.Status.AVAILABLE) {
             out.put(AUTHORIZER, cluster.authorizer());
             out.put(ClientQuotas.CLIENT_QUOTAS, cluster.clientQuotas());
+            out.putAll(ClusterRights.of(cluster, deadline));
         }
         out.put(SchemaCatalog.SCHEMA_REGISTRY, registry());
         out.put(ConnectCatalog.CONNECT, connect());
