@@ -22,6 +22,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.serialization.ByteArraySerializer;
@@ -99,6 +100,44 @@ class KafkaTransactionsIT {
                     .contains(topic);
             assertThat(open.attributes().raw(KafkaKinds.PRODUCER_ID)).isPresent();
             producer.abortTransaction();
+        }
+    }
+
+    @Test
+    void theEndsOfATopicCountTheRecordsOfAnOpenTransactionAndAreReadOnlyWhenNamed() throws Exception {
+        String topic = Kafka.unique("tx-ends");
+        ResourceId id = new ResourceId(KafkaKinds.TOPIC, ResourcePath.of(topic));
+        connection
+                .operations()
+                .execute(id, new Operation.Create(Attributes.empty()), Scope.whole())
+                .orThrow();
+        try (KafkaProducer<byte[], byte[]> producer = producer(Kafka.unique("txid"))) {
+            producer.initTransactions();
+            producer.beginTransaction();
+            producer.send(new ProducerRecord<>(topic, 0, null, "x".getBytes(StandardCharsets.UTF_8)))
+                    .get();
+
+            ResourceQuery query = ResourceQuery.of(KafkaKinds.TOPIC).named(topic);
+            Attributes named = connection
+                    .resources()
+                    .read(query.project(Set.of(KafkaKinds.LOG_ENDS, KafkaKinds.TOPIC_ID)))
+                    .orThrow()
+                    .items()
+                    .getFirst()
+                    .attributes();
+            Attributes all = connection
+                    .resources()
+                    .read(query)
+                    .orThrow()
+                    .items()
+                    .getFirst()
+                    .attributes();
+            producer.abortTransaction();
+
+            assertThat(((List<?>) named.raw(KafkaKinds.LOG_ENDS).orElseThrow()).getFirst())
+                    .isEqualTo(1L);
+            assertThat(named.raw(KafkaKinds.TOPIC_ID)).isPresent();
+            assertThat(all.raw(KafkaKinds.LOG_ENDS)).isEmpty();
         }
     }
 

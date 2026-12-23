@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.kafka.admin;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Status;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -17,9 +18,13 @@ import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.KafkaFuture;
 import org.apache.kafka.common.TopicCollection;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.TopicPartitionInfo;
 
 /** Log offsets of partitions: where they start, where they end, and where a time falls. */
 final class Offsets {
+
+    /** The end of a partition that could not be asked. */
+    static final long UNANSWERED = -1;
 
     private Offsets() {}
 
@@ -88,6 +93,50 @@ final class Offsets {
 
     static Map<TopicPartition, Long> askLatest(Context context, Collection<TopicPartition> partitions) {
         return list(context, partitions, OffsetSpec.latest());
+    }
+
+    /**
+     * Where each partition of the topics ends, by topic and partition number, records of open transactions included. One
+     * that has no leader or does not answer is {@link #UNANSWERED}, and holds up none of the others.
+     */
+    static Map<String, List<Long>> ends(Context context, Collection<TopicDescription> topics) {
+        Map<TopicPartition, OffsetSpec> asked = new HashMap<>();
+        for (TopicDescription topic : topics) {
+            for (TopicPartitionInfo partition : topic.partitions()) {
+                // The client asks for a missing leader again and again until the deadline.
+                if (partition.leader() != null && !partition.leader().isEmpty()) {
+                    asked.put(new TopicPartition(topic.name(), partition.partition()), OffsetSpec.latest());
+                }
+            }
+        }
+        ListOffsetsResult found = asked.isEmpty()
+                ? null
+                : context.admin()
+                        .listOffsets(
+                                asked,
+                                new ListOffsetsOptions(IsolationLevel.READ_UNCOMMITTED)
+                                        .timeoutMs(context.await().timeoutMs()));
+        Map<String, List<Long>> ends = new HashMap<>();
+        for (TopicDescription topic : topics) {
+            List<Long> of = new ArrayList<>();
+            for (TopicPartitionInfo partition : topic.partitions()) {
+                TopicPartition tp = new TopicPartition(topic.name(), partition.partition());
+                of.add(asked.containsKey(tp) ? endOf(context, found, tp) : UNANSWERED);
+            }
+            ends.put(topic.name(), List.copyOf(of));
+        }
+        return ends;
+    }
+
+    private static long endOf(Context context, ListOffsetsResult found, TopicPartition partition) {
+        try {
+            return context.await().get(found.partitionResult(partition)).offset();
+        } catch (BrokerException e) {
+            if (e.status() == Status.CANCELLED) {
+                throw e;
+            }
+            return UNANSWERED;
+        }
     }
 
     /** Offsets for an arbitrary spec, such as the local log start or the tiered offset. */

@@ -56,6 +56,7 @@ import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.Uuid;
 import org.apache.kafka.common.config.ConfigResource;
 import org.apache.kafka.common.errors.TopicExistsException;
+import org.jspecify.annotations.Nullable;
 
 /** Topics: destinations with their partitions and settings. */
 final class Topics implements Handler {
@@ -112,11 +113,13 @@ final class Topics implements Handler {
         Map<String, TopicDescription> described = describeListed(context, names);
         ConfigRead configs =
                 wantsConfigs(listing) ? readConfigs(context, described.keySet()) : new ConfigRead(Map.of(), Map.of());
+        Map<String, List<Long>> ends =
+                listing.names(KafkaKinds.LOG_ENDS) ? Offsets.ends(context, described.values()) : Map.of();
         List<Resource> out = new ArrayList<>();
         for (Candidate candidate : page) {
             TopicDescription topic = described.get(candidate.id().name());
             if (topic != null) {
-                out.add(resource(context, candidate, topic, configs, listing));
+                out.add(resource(context, candidate, topic, configs, ends.get(topic.name()), listing));
             }
         }
         return out;
@@ -145,6 +148,7 @@ final class Topics implements Handler {
                         id, List.of(Placement.instance(KafkaCluster.CLUSTER, Attributes.empty())), Attributes.empty()),
                 topic,
                 configs,
+                null,
                 everything));
     }
 
@@ -255,7 +259,12 @@ final class Topics implements Handler {
     }
 
     private Resource resource(
-            Context context, Candidate candidate, TopicDescription topic, ConfigRead configs, Listing listing) {
+            Context context,
+            Candidate candidate,
+            TopicDescription topic,
+            ConfigRead configs,
+            @Nullable List<Long> ends,
+            Listing listing) {
         Config config = configs.configs().get(topic.name());
         Attributes.Builder attributes = Attributes.builder()
                 .put(StandardAttributes.DELIVERY, DELIVERY)
@@ -270,6 +279,9 @@ final class Topics implements Handler {
         // A broker before Kafka 2.8 has no topic ids and reports the all-zero one, which names no topic.
         if (!Uuid.ZERO_UUID.equals(topic.topicId())) {
             attributes.putRaw(KafkaKinds.TOPIC_ID, String.valueOf(topic.topicId()));
+        }
+        if (ends != null) {
+            attributes.putRaw(KafkaKinds.LOG_ENDS, ends);
         }
         if (config != null) {
             for (ConfigEntry entry : config.entries()) {
