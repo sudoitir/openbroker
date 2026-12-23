@@ -238,6 +238,16 @@ public final class ArtemisNotifications implements Notifications {
                             node.id(), "Could not reach the broker over Core: " + message, Dispatch.NOT_SENT, e);
                 }
             }
+            Optional<BrokerException> refused = node.core()
+                    .flatMap(endpoint -> CoreLinks.tlsFailure(
+                            cluster.options(),
+                            node.id(),
+                            endpoint,
+                            cluster.options().tls().current(),
+                            e));
+            if (refused.isPresent()) {
+                return refused.get();
+            }
             return Errors.unreachable(node.id(), "The notification stream failed: " + message, Dispatch.IN_DOUBT, e);
         }
 
