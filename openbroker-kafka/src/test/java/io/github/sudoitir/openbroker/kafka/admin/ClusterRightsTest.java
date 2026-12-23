@@ -31,6 +31,16 @@ class ClusterRightsTest {
     }
 
     @Test
+    void withoutCreateOnTheClusterATopicRuleMayStillAllowIt() {
+        Assessment create =
+                ClusterRights.assess(Optional.of(Set.of(AclOperation.DESCRIBE))).get(KafkaAccess.CREATE_ANY_TOPIC);
+
+        assertThat(create.status()).isEqualTo(Status.UNKNOWN);
+        assertThat(create.reason()).contains("a rule on topic names may still");
+        assertThat(create.remedy().orElseThrow().snippet()).contains("--operation Create --cluster");
+    }
+
+    @Test
     void withoutDescribeOnlyDescribeIsRefusedAndTheRestIsUnknown() {
         Map<Capability, Assessment> rights = ClusterRights.assess(Optional.of(Set.of()));
 

@@ -305,6 +305,7 @@ class Kafka21PreKRaftIT {
             assertThat(snapshot.of(KafkaAccess.ALTER_CLUSTER).status())
                     .as("Kafka 2.1 does not report rights, so none is called refused")
                     .isEqualTo(Assessment.Status.UNKNOWN);
+            assertThat(snapshot.of(KafkaAccess.ALTER_CLUSTER).reason()).contains("Kafka 2.3 added it");
         }
     }
 

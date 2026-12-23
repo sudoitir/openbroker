@@ -75,7 +75,12 @@ class KafkaClusterRightsIT {
                 "sasl.jaas.config",
                 "org.apache.kafka.common.security.plain.PlainLoginModule required username=\"" + ROOT + "\" password=\""
                         + PASSWORD + "\";"))) {
-            admin.createAcls(List.of(allow(AclOperation.DESCRIBE), allow(AclOperation.DESCRIBE_CONFIGS)))
+            admin.createAcls(List.of(
+                            allow(AclOperation.DESCRIBE),
+                            allow(AclOperation.DESCRIBE_CONFIGS),
+                            new AclBinding(
+                                    new ResourcePattern(ResourceType.TOPIC, "*", PatternType.LITERAL),
+                                    allow(AclOperation.CREATE).entry())))
                     .all()
                     .get();
         }
@@ -99,11 +104,15 @@ class KafkaClusterRightsIT {
 
         assertThat(access.of(KafkaAccess.DESCRIBE_CLUSTER).status()).isEqualTo(Status.AVAILABLE);
         assertThat(access.of(KafkaAccess.DESCRIBE_CLUSTER_CONFIGS).status()).isEqualTo(Status.AVAILABLE);
-        for (Capability change :
-                List.of(KafkaAccess.ALTER_CLUSTER_CONFIGS, KafkaAccess.ALTER_CLUSTER, KafkaAccess.CREATE_ANY_TOPIC)) {
+        for (Capability change : List.of(KafkaAccess.ALTER_CLUSTER_CONFIGS, KafkaAccess.ALTER_CLUSTER)) {
             assertThat(access.of(change).status()).as(change.id()).isEqualTo(Status.UNAVAILABLE);
             assertThat(access.of(change).remedy().orElseThrow().snippet()).contains("--cluster");
         }
+    }
+
+    @Test
+    void anAccountThatMayCreateTopicsByNameIsNotCalledUnable() {
+        assertThat(accessOf(READER).of(KafkaAccess.CREATE_ANY_TOPIC).status()).isEqualTo(Status.UNKNOWN);
     }
 
     @Test

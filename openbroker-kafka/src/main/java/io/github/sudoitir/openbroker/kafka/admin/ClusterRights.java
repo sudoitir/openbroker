@@ -2,6 +2,8 @@ package io.github.sudoitir.openbroker.kafka.admin;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.ErrorReasons;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.access.Remedy;
@@ -43,12 +45,10 @@ final class ClusterRights {
                     KafkaAccess.ALTER_CLUSTER,
                     AclOperation.ALTER,
                     "Alter",
-                    "reassign partitions, elect leaders or change access rules"),
-            new Right(
-                    KafkaAccess.CREATE_ANY_TOPIC,
-                    AclOperation.CREATE,
-                    "Create",
-                    "create a topic of any name; a rule on a topic name or prefix may still allow that one"));
+                    "reassign partitions, elect leaders or change access rules"));
+
+    private static final Right CREATE =
+            new Right(KafkaAccess.CREATE_ANY_TOPIC, AclOperation.CREATE, "Create", "create a topic of any name");
 
     private ClusterRights() {}
 
@@ -63,6 +63,9 @@ final class ClusterRights {
                                     .timeoutMs(await.timeoutMs()))
                             .authorizedOperations()))));
         } catch (BrokerException e) {
+            if (e.status() == Status.UNIMPLEMENTED || ErrorReasons.NOT_SUPPORTED.equals(e.reason())) {
+                return assess(Optional.empty());
+            }
             return all("The brokers did not say what the account may do: " + e.getMessage());
         }
     }
@@ -84,6 +87,7 @@ final class ClusterRights {
         for (Right right : OTHERS) {
             out.put(right.capability(), rights.contains(right.operation()) ? granted(right) : refused(right));
         }
+        out.put(CREATE.capability(), rights.contains(CREATE.operation()) ? granted(CREATE) : perhapsByTopic());
         return out;
     }
 
@@ -91,6 +95,7 @@ final class ClusterRights {
         Map<Capability, Assessment> out = new LinkedHashMap<>();
         out.put(DESCRIBE.capability(), Assessment.unknown(unknown));
         OTHERS.forEach(right -> out.put(right.capability(), Assessment.unknown(unknown)));
+        out.put(CREATE.capability(), Assessment.unknown(unknown));
         return out;
     }
 
@@ -99,12 +104,22 @@ final class ClusterRights {
     }
 
     private static Assessment refused(Right right) {
-        return Assessment.unavailable(
-                "The account may not " + right.use() + ".",
-                Optional.of(new Remedy(
-                        "Grant " + right.name() + " on the cluster.",
-                        "kafka-acls.sh --bootstrap-server <host:port> --add --allow-principal User:<account>"
-                                + " --operation " + right.name() + " --cluster\n",
-                        "text/x-shellscript")));
+        return Assessment.unavailable("The account may not " + right.use() + ".", Optional.of(remedy(right)));
+    }
+
+    /** Kafka also creates a topic for an account with Create on its name, and these rights do not say. */
+    private static Assessment perhapsByTopic() {
+        return new Assessment(
+                Assessment.Status.UNKNOWN,
+                "The account does not have Create on the cluster; a rule on topic names may still let it create some.",
+                Optional.of(remedy(CREATE)));
+    }
+
+    private static Remedy remedy(Right right) {
+        return new Remedy(
+                "Grant " + right.name() + " on the cluster.",
+                "kafka-acls.sh --bootstrap-server <host:port> --add --allow-principal User:<account>" + " --operation "
+                        + right.name() + " --cluster\n",
+                "text/x-shellscript");
     }
 }
