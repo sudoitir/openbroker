@@ -25,14 +25,18 @@ import io.github.sudoitir.openbroker.operation.Operation;
 import io.github.sudoitir.openbroker.operation.OperationResult;
 import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.Preview;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.clients.consumer.RangeAssignor;
 import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.serialization.ByteArrayDeserializer;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -226,6 +230,50 @@ class KafkaSubscriptionsIT {
                 .orThrow();
 
         assertThat(committed(group, topic, 0)).isEqualTo(4);
+    }
+
+    /** Names itself as the assignor of Kafka Streams does, which is how the cluster shows such an application. */
+    public static final class StreamsNamedAssignor extends RangeAssignor {
+        @Override
+        public String name() {
+            return "stream";
+        }
+    }
+
+    @Test
+    void aStreamsApplicationIsNoSubscriptionButItsGroupSaysWhatItReads() throws Exception {
+        String topic = topicWith(1);
+        String group = Kafka.unique("streams");
+        Map<String, Object> config = Map.of(
+                "bootstrap.servers",
+                kafka.bootstrapServers(),
+                "group.id",
+                group,
+                "group.protocol",
+                "classic",
+                "partition.assignment.strategy",
+                StreamsNamedAssignor.class.getName());
+        try (var member = new KafkaConsumer<>(config, new ByteArrayDeserializer(), new ByteArrayDeserializer())) {
+            member.subscribe(List.of(topic));
+            long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+            while (member.assignment().isEmpty() && System.nanoTime() < until) {
+                member.poll(Duration.ofMillis(200));
+            }
+
+            Resource listed = connection
+                    .resources()
+                    .read(ResourceQuery.of(KafkaKinds.GROUP).named(group))
+                    .orThrow()
+                    .items()
+                    .getFirst();
+            assertThat(listed.attributes().raw(KafkaKinds.GROUP_TOPICS)).contains(List.of(topic));
+            assertThat(connection
+                            .resources()
+                            .read(ResourceQuery.of(KafkaKinds.GROUP_TOPIC).where(Map.of("group", group)))
+                            .orThrow()
+                            .items())
+                    .isEmpty();
+        }
     }
 
     @Test

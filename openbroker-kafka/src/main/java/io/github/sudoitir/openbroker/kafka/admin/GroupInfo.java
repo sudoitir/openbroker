@@ -254,8 +254,16 @@ record GroupInfo(
                 topics);
     }
 
-    private static GroupInfo of(StreamsGroupDescription d) {
+    /** The topics are those of the application's topology, which the group keeps, not of its members' tasks. */
+    static GroupInfo of(StreamsGroupDescription d) {
         List<Member> members = new ArrayList<>();
+        Set<String> topics = new HashSet<>();
+        if (!d.members().isEmpty()) {
+            d.subtopologies().forEach(part -> {
+                topics.addAll(part.sourceTopics());
+                topics.addAll(part.repartitionSourceTopics().keySet());
+            });
+        }
         for (StreamsGroupMemberDescription m : d.members()) {
             members.add(new Member(m.memberId(), m.clientId(), "", Set.of()));
         }
@@ -267,7 +275,7 @@ record GroupInfo(
                 members,
                 coordinator(d.coordinator()),
                 d.assignorName().orElse(""),
-                Set.of());
+                topics);
     }
 
     private static OptionalInt coordinator(Node node) {

@@ -155,6 +155,12 @@ public final class KafkaKinds {
 
     public static final String COORDINATOR = "kafka.coordinator";
     public static final String ASSIGNOR = "kafka.assignor";
+    /**
+     * The topics a group's members read now, a sorted list of names, on groups this driver does not manage too: those of
+     * a Kafka Streams application are no subscriptions here. Absent when the group reads none.
+     */
+    public static final String GROUP_TOPICS = "kafka.group_topics";
+
     /** Why a group's offsets cannot be changed through this driver; absent when they can. */
     public static final String READ_ONLY_REASON = "kafka.read_only_reason";
     /** The protocol type of a group whose members are not consumers, such as `connect`; absent for a consumer group. */
@@ -272,6 +278,7 @@ public final class KafkaKinds {
                         AttributeSpec.status(StandardAttributes.DEAD_LETTER.name()),
                         AttributeSpec.status(COORDINATOR),
                         AttributeSpec.status(ASSIGNOR),
+                        AttributeSpec.status(GROUP_TOPICS),
                         AttributeSpec.status(READ_ONLY_REASON),
                         AttributeSpec.status(PROTOCOL_TYPE))));
         kinds.add(kind(
