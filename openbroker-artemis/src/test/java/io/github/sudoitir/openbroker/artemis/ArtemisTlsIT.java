@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.artemis;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import io.github.sudoitir.openbroker.BrokerDrivers;
@@ -79,7 +80,8 @@ class ArtemisTlsIT {
 
     @Test
     void aTrustedCertificateForTheNamedHostIsAccepted() {
-        send(BROKER.getHost(), material(TestBroker.clientContext(), true));
+        TlsMaterial trusted = material(TestBroker.clientContext(), true);
+        assertThatCode(() -> send(BROKER.getHost(), trusted)).doesNotThrowAnyException();
     }
 
     @Test
@@ -90,7 +92,8 @@ class ArtemisTlsIT {
 
     @Test
     void aHostTheCertificateDoesNotNameIsAcceptedOnlyWhenTheMaterialTurnsVerificationOff() {
-        send(UNNAMED_HOST, material(TestBroker.clientContext(), false));
+        TlsMaterial lenient = material(TestBroker.clientContext(), false);
+        assertThatCode(() -> send(UNNAMED_HOST, lenient)).doesNotThrowAnyException();
     }
 
     @Test
@@ -128,7 +131,7 @@ class ArtemisTlsIT {
                 ClusterConnection secure = drivers.connect(TestBroker.mutualTls(
                         BROKER, BROKER.getHost(), material(TestBroker.clientContext(false), true)))) {
             Notifications notifications = secure.notifications().orElseThrow();
-            try (AutoCloseable _ = notifications.subscribe(Scope.whole(), new NotificationListener() {
+            try (var _ = notifications.subscribe(Scope.whole(), new NotificationListener() {
                 @Override
                 public void onEvent(BrokerEvent event) {
                     // Nothing arrives on a connection that never opens.

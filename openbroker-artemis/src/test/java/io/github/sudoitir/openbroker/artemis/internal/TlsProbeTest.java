@@ -9,8 +9,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLException;
 import org.junit.jupiter.api.Test;
@@ -75,8 +77,36 @@ class TlsProbeTest {
     }
 
     @Test
+    void theHandshakeOffersOnlyTheProtocolsAndCipherSuitesOfTheMaterial() throws Exception {
+        AtomicReference<String> hello = new AtomicReference<>("");
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
+            Thread peer = Thread.ofVirtual().start(() -> {
+                try (Socket socket = server.accept()) {
+                    byte[] sent = socket.getInputStream().readNBytes(5);
+                    int length = ((sent[3] & 0xff) << 8) | (sent[4] & 0xff);
+                    hello.set(HexFormat.of().formatHex(socket.getInputStream().readNBytes(length)));
+                } catch (IOException _) {
+                    // The probe hung up first.
+                }
+            });
+            TlsMaterial narrow = new TlsMaterial(
+                    "t",
+                    SSLContext.getDefault(),
+                    false,
+                    List.of("TLSv1.2"),
+                    List.of("TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384"));
+            TlsProbe.failure("127.0.0.1:" + server.getLocalPort(), narrow, TIMEOUT);
+            peer.join();
+        }
+
+        // c030 is the suite given; 1301 and 1302 are those of TLS 1.3, which this material does not allow.
+        assertThat(hello.get()).contains("c030").doesNotContain("13021301");
+    }
+
+    @Test
     void anAddressThatIsNotOneHostAndPortIsNotProbed() throws Exception {
         assertThat(probe("(tcp://a:1,tcp://b:2)")).isEmpty();
         assertThat(probe("tcp://a")).isEmpty();
+        assertThat(probe("tcp://not a host:1")).isEmpty();
     }
 }
