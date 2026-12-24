@@ -4,12 +4,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -19,6 +22,7 @@ import com.rabbitmq.client.ConfirmCallback;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.Consumer;
 import com.rabbitmq.client.Envelope;
+import com.rabbitmq.client.GetResponse;
 import com.rabbitmq.client.Return;
 import com.rabbitmq.client.ReturnCallback;
 import com.rabbitmq.client.ShutdownListener;
@@ -35,10 +39,14 @@ import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -113,6 +121,10 @@ class QueueRelayTest {
     }
 
     private BulkOutcome move(long maximum, Duration time) {
+        return move(maximum, 20, OptionalLong.empty(), time);
+    }
+
+    private BulkOutcome move(long maximum, int window, OptionalLong returnLimit, Duration time) {
         RelayPlan plan = new RelayPlan(
                 ResourceId.of("rabbitmq.quorum-queue", "/", "source"),
                 ResourceId.of("rabbitmq.quorum-queue", "/", "target"),
@@ -120,16 +132,156 @@ class QueueRelayTest {
                 true,
                 maximum,
                 0,
-                200,
+                window,
                 OptionalLong.empty(),
-                false,
                 OptionalLong.empty(),
+                returnLimit,
                 true,
                 true,
                 Optional.of("admin"),
                 false,
                 List.of());
         return new QueueRelay(connections, plan, Deadline.after(time, Clock.systemUTC()), Clock.systemUTC()).run();
+    }
+
+    /** A message whose confirm is missing is never acknowledged along with the later ones. */
+    @Test
+    void aGapInTheConfirmsHoldsTheAcknowledgementsBack() throws Exception {
+        deliver(20);
+        AMQP.Connection.Close close = new AMQP.Connection.Close.Builder()
+                .replyCode(320)
+                .replyText("CONNECTION_FORCED")
+                .build();
+        onPublish(n -> {
+            if (n > 1) {
+                confirmed.handle(n, false);
+            }
+            if (n == 20) {
+                CompletableFuture.delayedExecutor(1, TimeUnit.SECONDS)
+                        .execute(
+                                () -> lost.shutdownCompleted(new ShutdownSignalException(true, false, close, channel)));
+            }
+        });
+
+        BulkOutcome outcome = move(400, Duration.ofSeconds(20));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.LINK_LOST);
+        assertThat(outcome.done()).isZero();
+        assertThat(outcome.unknown()).isEqualTo(20);
+        verify(channel, never()).basicAck(anyLong(), anyBoolean());
+    }
+
+    /** What was acknowledged before the stop is not proven either, although the stop itself acknowledges nothing. */
+    @Test
+    void aStoppedMoveOfAQuorumQueueMayRepeatWhatItAcknowledgedBefore() throws Exception {
+        deliver(20);
+        when(channel.queueDeclarePassive(anyString())).thenReturn(new AMQImpl.Queue.DeclareOk("q", 7, 0));
+        onPublish(n -> confirmed.handle(n, false));
+
+        BulkOutcome outcome = move(400, Duration.ofSeconds(4));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.DEADLINE);
+        assertThat(outcome.done()).isEqualTo(20);
+        assertThat(outcome.unknown()).isZero();
+        assertThat(outcome.mayRepeat()).isTrue();
+    }
+
+    /** The sizes that count are those received: a few messages come first, and large ones make the window smaller. */
+    @Test
+    void theWindowFollowsTheSizeOfWhatArrives() throws Exception {
+        int large = 8 * 1024 * 1024;
+        List<Integer> windows = new ArrayList<>();
+        AtomicInteger tag = new AtomicInteger();
+        doAnswer(call -> windows.add(call.getArgument(0))).when(channel).basicQos(anyInt());
+        when(channel.basicConsume(anyString(), eq(false), any(Consumer.class))).thenAnswer(call -> {
+            consumer = call.getArgument(2);
+            // Small messages first, then a run of large ones.
+            for (int i = 0; i < windows.getLast(); i++) {
+                int number = tag.incrementAndGet();
+                consumer.handleDelivery(
+                        "tag", new Envelope(number, false, "", "source"), PLAIN, new byte[number > 20 ? large : 1]);
+            }
+            return "tag";
+        });
+        onPublish(n -> confirmed.handle(n, false));
+
+        BulkOutcome outcome = move(62, 40, OptionalLong.empty(), Duration.ofSeconds(20));
+
+        assertThat(outcome.done()).isEqualTo(62);
+        assertThat(windows).startsWith(20, 40, 2);
+    }
+
+    /** What the source drops when it is given back is not left in it. */
+    @Test
+    void whatReachedItsDeliveryLimitIsNotCountedAsLeft() throws Exception {
+        AMQP.BasicProperties often = new AMQP.BasicProperties.Builder()
+                .headers(Map.of("x-delivery-count", 3L))
+                .build();
+        when(channel.basicConsume(anyString(), eq(false), any(Consumer.class))).thenAnswer(call -> {
+            consumer = call.getArgument(2);
+            consumer.handleDelivery("tag", new Envelope(1, true, "", "source"), often, body(1));
+            return "tag";
+        });
+        onPublish(n -> refused.handle(n, false));
+
+        assertThat(move(1, 20, OptionalLong.of(3), Duration.ofSeconds(20)).left())
+                .isInstanceOf(Count.Unavailable.class);
+    }
+
+    @Test
+    void doneLeftAndUnknownAddUp() throws Exception {
+        deliver(5);
+        when(channel.queueDeclarePassive(anyString())).thenReturn(new AMQImpl.Queue.DeclareOk("q", 95, 0));
+        onPublish(n -> {
+            if (n == 1) {
+                confirmed.handle(1, false);
+            } else if (n == 5) {
+                refused.handle(5, false);
+            }
+        });
+
+        BulkOutcome outcome = move(1_000, Duration.ofSeconds(30));
+
+        assertThat(outcome.done()).isEqualTo(1);
+        assertThat(outcome.unknown()).isEqualTo(3);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(96));
+    }
+
+    @Test
+    void aMessageThatArrivesWhileTheEndIsProvenIsGivenBack() throws Exception {
+        deliver(3);
+        onPublish(n -> confirmed.handle(n, false));
+        when(channel.basicGet(anyString(), eq(false)))
+                .thenReturn(new GetResponse(new Envelope(4, false, "", "source"), PLAIN, body(4), 0));
+
+        BulkOutcome outcome = move(3, Duration.ofSeconds(20));
+
+        assertThat(outcome.done()).isEqualTo(3);
+        assertThat(outcome.mayRepeat()).isTrue();
+        verify(channel).basicNack(4, false, true);
+    }
+
+    /** The account lost its permission halfway: what the target confirmed before may be in both queues. */
+    @Test
+    void aRefusalAfterAConfirmDoesNotSayThatNothingWasTaken() throws Exception {
+        deliver(5);
+        AMQP.Channel.Close close = new AMQP.Channel.Close.Builder()
+                .replyCode(403)
+                .replyText("ACCESS_REFUSED - write access to exchange 'amq.default' refused")
+                .build();
+        onPublish(n -> {
+            if (n == 1) {
+                confirmed.handle(1, false);
+            } else if (n == 2) {
+                lost.shutdownCompleted(new ShutdownSignalException(false, false, close, channel));
+            }
+        });
+
+        BulkOutcome outcome = move(5, Duration.ofSeconds(20));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.LINK_LOST);
+        assertThat(outcome.unknown()).isPositive();
+        assertThat(outcome.mayRepeat()).isTrue();
     }
 
     @Test
@@ -219,7 +371,8 @@ class QueueRelayTest {
         assertThat(outcome.left()).isInstanceOf(Count.Unavailable.class);
         never.countDown();
         // The thread that was held publishes and acknowledges nothing more.
-        verify(channel, never()).basicAck(anyLong(), anyBoolean());
+        verify(channel, after(1_000).never()).basicAck(anyLong(), anyBoolean());
+        verify(channel, times(2)).basicPublish(anyString(), anyString(), anyBoolean(), any(), any());
     }
 
     @Test

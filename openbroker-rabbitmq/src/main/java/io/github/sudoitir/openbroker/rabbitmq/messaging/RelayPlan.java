@@ -1,8 +1,8 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
+import com.rabbitmq.client.AMQP;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
-import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
@@ -12,7 +12,8 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
-import java.util.ArrayList;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -33,8 +34,9 @@ import tools.jackson.databind.JsonNode;
  * @param consumers how many consumers the source has
  * @param window how many messages the move holds at once
  * @param room how many more messages the target takes, when it has a limit
- * @param dropsOldest whether the target drops its oldest message when it is full, which no confirm reports
- * @param bytesRoom how many more bytes of messages such a target takes before it drops
+ * @param bytesRoom how many more bytes of messages the target takes, when it has a limit in bytes and it is known
+ * @param returnLimit how many earlier deliveries a message may have so that giving it back does not lose it, when that
+ *     counts as a delivery
  * @param keepsDeathHistory whether the headers of earlier dead-lettering may go along
  * @param nackReturns whether a message is given back with a nack; otherwise the closing channel gives it back
  * @param account the user the messages are published as, when management says
@@ -49,8 +51,8 @@ record RelayPlan(
         int consumers,
         int window,
         OptionalLong room,
-        boolean dropsOldest,
         OptionalLong bytesRoom,
+        OptionalLong returnLimit,
         boolean keepsDeathHistory,
         boolean nackReturns,
         Optional<String> account,
@@ -62,86 +64,128 @@ record RelayPlan(
     private static final int MAX_WINDOW = 200;
     private static final long WINDOW_BYTES = 16L * 1024 * 1024;
     private static final String READY = "messages_ready";
+    private static final String UNACKNOWLEDGED = "messages_unacknowledged";
     private static final String BYTES_READY = "message_bytes_ready";
+    private static final String BYTES_UNACKNOWLEDGED = "message_bytes_unacknowledged";
     private static final String MAX_LENGTH = "max-length";
     private static final String MAX_LENGTH_BYTES = "max-length-bytes";
-    private static final String OVERFLOW = "overflow";
-    private static final String DROP_HEAD = "drop-head";
-    private static final String MESSAGE_TTL = "message-ttl";
-    private static final String DELIVERY_LIMIT = "delivery-limit";
-    private static final String SINGLE_ACTIVE_CONSUMER = "x-single-active-consumer";
-    private static final String QUORUM = "quorum";
+    /** Two sampling periods: what a quorum queue's consumers held when the call began is in a sample from then on. */
+    private static final Duration SAMPLED = Duration.ofSeconds(11);
+    /** What a quorum queue may count for a message beside its body, at the least. */
+    private static final int OVERHEAD = 200;
 
     private static final String PROMISE =
             "The target confirms every message before it leaves the source. After an interruption some messages may be"
-                    + " in both queues.";
+                    + " in both queues. A policy that changes while it runs is not seen.";
     private static final String QUORUM_PROMISE = PROMISE
             + " An interruption also counts as a delivery, and a quorum queue drops or dead-letters a message that was"
             + " delivered more often than its delivery limit allows.";
 
-    /** Reads both queues and the account. Fails {@code NOT_FOUND} when one of the queues does not exist. */
+    /**
+     * Reads both queues and the account. Fails {@code NOT_FOUND} when one of the queues does not exist.
+     *
+     * @param sampled whether the target's sampled figures are known to be from now
+     */
     static RelayPlan read(
             RabbitMqCluster cluster,
             AmqpConnections connections,
             ResourceId source,
             ResourceId target,
             long maximum,
+            boolean sampled,
             Deadline deadline) {
         String vhost = source.path().segments().getFirst();
-        JsonNode from = RabbitMqMessages.queueInfo(cluster, vhost, source.name(), deadline, OPERATION);
-        JsonNode to = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
+        QueueSettings from = QueueSettings.read(cluster, source, deadline, OPERATION);
+        QueueSettings to = QueueSettings.read(cluster, target, deadline, OPERATION);
+        JsonNode fromSample = RabbitMqMessages.queueInfo(cluster, vhost, source.name(), deadline, OPERATION);
+        JsonNode toSample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
         // The counts of the management API are sampled every few seconds; a passive declare answers with today's.
         AmqpCalls calls = new AmqpCalls(connections, cluster.options().clock());
         var fromNow = calls.queueDeclarePassive(vhost, source.name(), deadline);
         var toNow = calls.queueDeclarePassive(vhost, target.name(), deadline);
         JsonNode account = account(cluster, deadline);
 
-        boolean quorum = QUORUM.equals(from.path("type").asString(""));
         long ready = fromNow.getMessageCount();
         int consumers = fromNow.getConsumerCount();
-        boolean dropsOldest = dropsOldest(to);
-        OptionalLong length = limit(to, MAX_LENGTH);
-        OptionalLong bytes = limit(to, MAX_LENGTH_BYTES);
-        // Messages that a consumer gives back count again, and would push others out.
+        boolean dropsOldest = to.dropsOldest();
+        OptionalLong deliveryLimit = from.quorum() ? from.deliveryLimit(cluster) : OptionalLong.empty();
+        // Messages that a consumer gives back count again and would push others out, and a quorum queue counts them all
+        // along.
         long taken = toNow.getMessageCount()
-                + (dropsOldest
-                        ? Math.max(
-                                0,
-                                to.path("messages").asLong(0) - to.path(READY).asLong(0))
+                + (dropsOldest || to.quorum()
+                        ? to.unacknowledged()
+                                .orElse(toSample.path(UNACKNOWLEDGED).asLong(0))
                         : 0);
-        OptionalLong room = length.isEmpty() ? length : OptionalLong.of(Math.max(0, length.getAsLong() - taken));
-        OptionalLong bytesRoom = bytes.isEmpty()
-                ? bytes
-                : OptionalLong.of(Math.max(0, bytes.getAsLong() - bytesReady(to, toNow.getMessageCount())));
-        boolean deathHistory = cluster.copiedDeathHistoryIsInert();
+        OptionalLong room = left(to.smallest(MAX_LENGTH), taken);
+        // A target that refuses keeps its own limit, so its room in bytes counts only when it is known.
+        OptionalLong bytesRoom = dropsOldest || sampled
+                ? left(to.smallest(MAX_LENGTH_BYTES), bytes(toSample, empty(to, toNow)))
+                : OptionalLong.empty();
 
-        List<BulkNotice> notices = new ArrayList<>();
         long wanted = Math.min(maximum, ready);
-        sourceNotices(from, quorum, consumers, notices);
-        targetNotices(to, wanted, wanted == ready, from.path(BYTES_READY).asLong(0), room, bytesRoom, notices);
-        notices.add(new BulkNotice(
+        long sourceBytes = fromSample.path(BYTES_READY).asLong(0);
+        long sampledReady = fromSample.path(READY).asLong(0);
+        long average = sampledReady == 0 ? 0 : sourceBytes / sampledReady;
+        boolean none = room.isPresent() && room.getAsLong() == 0
+                || bytesRoom.isPresent() && bytesRoom.getAsLong() < average + (to.quorum() ? OVERHEAD : 1);
+        boolean less = none
+                || room.isPresent() && room.getAsLong() < wanted
+                || bytesRoom.isPresent() && wanted == ready && bytesRoom.getAsLong() < sourceBytes;
+
+        boolean deathHistory = cluster.copiedDeathHistoryIsInert();
+        boolean nackReturns = !from.quorum() || cluster.atLeast(4, 4);
+        RelayChecks checks = new RelayChecks();
+        checks.either("source", source, from);
+        checks.either("target", target, to);
+        checks.source(from, deliveryLimit, consumers);
+        checks.target(to, deadline.remaining(cluster.options().clock()));
+        checks.room(to, none, less);
+        checks.safety(from, to);
+        checks.note(
                 BulkNotice.EXPIRY_RESTARTS,
-                false,
-                "A message that expires gets its full time again: it starts when the message reaches the target."));
-        notices.add(new BulkNotice(BulkNotice.HEADERS_REMOVED, false, removed(deathHistory)));
+                "A message that expires gets its full time again: it starts when the message reaches the target.");
+        checks.note(BulkNotice.HEADERS_REMOVED, removed(deathHistory));
         return new RelayPlan(
                 source,
                 target,
                 maximum,
-                quorum,
+                from.quorum(),
                 ready,
                 consumers,
-                window(from),
+                window(average, bytesRoom),
                 room,
-                dropsOldest,
-                dropsOldest ? bytesRoom : OptionalLong.empty(),
+                bytesRoom,
+                nackReturns ? OptionalLong.empty() : deliveryLimit,
                 deathHistory,
-                !quorum || cluster.atLeast(4, 4),
+                nackReturns,
                 account.path("name").isString()
                         ? Optional.of(account.path("name").asString())
                         : Optional.empty(),
                 tags(account.path("tags")).contains("impersonator"),
-                List.copyOf(notices));
+                checks.notices());
+    }
+
+    private static OptionalLong left(OptionalLong limit, long taken) {
+        return limit.isEmpty() ? limit : OptionalLong.of(Math.max(0, limit.getAsLong() - taken));
+    }
+
+    /** Whether nothing is in {@code queue}: nothing is ready, and no consumer can hold a message. */
+    private static boolean empty(QueueSettings queue, AMQP.Queue.DeclareOk now) {
+        return now.getMessageCount() == 0
+                && (queue.unacknowledged().isPresent()
+                        ? queue.unacknowledged().getAsLong() == 0
+                        : now.getConsumerCount() == 0);
+    }
+
+    /** The bytes in a queue, held ones included. What an unsampled queue has is not known, so it counts as full. */
+    private static long bytes(JsonNode sample, boolean empty) {
+        if (empty) {
+            return 0;
+        }
+        return sample.path(BYTES_READY).isNumber()
+                ? sample.path(BYTES_READY).asLong()
+                        + sample.path(BYTES_UNACKNOWLEDGED).asLong(0)
+                : Long.MAX_VALUE;
     }
 
     /** The plan as the caller of a preview sees it. */
@@ -165,85 +209,9 @@ record RelayPlan(
         return this;
     }
 
-    /** The most messages this move takes: never more than fit into a target that would drop its oldest. */
+    /** The most messages this move takes: no more than fit, so that none is taken only to be given back. */
     long limit() {
-        return dropsOldest && room.isPresent() ? Math.min(maximum, room.getAsLong()) : maximum;
-    }
-
-    /** The bytes an unsampled queue holds are not known, so it counts as full, unless it is empty now. */
-    private static long bytesReady(JsonNode queue, long readyNow) {
-        return readyNow == 0 ? 0 : queue.path(BYTES_READY).asLong(Long.MAX_VALUE);
-    }
-
-    private static void sourceNotices(JsonNode from, boolean quorum, int consumers, List<BulkNotice> notices) {
-        if (consumers > 0 && from.path("arguments").path(SINGLE_ACTIVE_CONSUMER).asBoolean(false)) {
-            notices.add(new BulkNotice(
-                    ErrorReasons.HAS_CONSUMERS,
-                    true,
-                    "The source gives its messages to one active consumer only, and it has one. Stop its consumers"
-                            + " first."));
-        } else if (consumers > 0) {
-            notices.add(new BulkNotice(
-                    BulkNotice.OTHER_CONSUMERS,
-                    false,
-                    "The source has " + consumers + " consumer" + (consumers == 1 ? "" : "s")
-                            + ", which take messages at the same time. What they hold is not moved."));
-        }
-        if (!quorum) {
-            return;
-        }
-        OptionalLong limit = deliveryLimit(from);
-        if (limit.isPresent()) {
-            boolean none = limit.getAsLong() == 0;
-            notices.add(new BulkNotice(
-                    none ? ErrorReasons.PRECONDITION_FAILED : BulkNotice.DELIVERY_LIMIT,
-                    none,
-                    none
-                            ? "The source has a delivery limit of 0: it would drop or dead-letter every message that an"
-                                    + " interrupted move gives back. Raise the limit first."
-                            : "The source has a delivery limit of " + limit.getAsLong()
-                                    + ". Each interrupted move counts as one delivery of the messages it held."));
-        }
-    }
-
-    private static void targetNotices(
-            JsonNode to,
-            long wanted,
-            boolean everything,
-            long sourceBytes,
-            OptionalLong room,
-            OptionalLong bytesRoom,
-            List<BulkNotice> notices) {
-        boolean limited = room.isPresent() || bytesRoom.isPresent();
-        boolean full = room.isPresent() && room.getAsLong() < wanted
-                || bytesRoom.isPresent()
-                        && (bytesRoom.getAsLong() == 0 || everything && bytesRoom.getAsLong() < sourceBytes);
-        if (limited && dropsOldest(to)) {
-            notices.add(
-                    full
-                            ? new BulkNotice(
-                                    ErrorReasons.DESTINATION_FULL,
-                                    true,
-                                    "The target does not have the room, and when it is full it drops its oldest"
-                                            + " messages without saying so.")
-                            : new BulkNotice(
-                                    BulkNotice.TARGET_LIMIT,
-                                    false,
-                                    "The target has the room now. When it is full it drops its oldest messages without"
-                                            + " saying so, so others that publish to it meanwhile can still push"
-                                            + " messages out."));
-        } else if (limited && full) {
-            notices.add(new BulkNotice(
-                    BulkNotice.TARGET_LIMIT,
-                    false,
-                    "The target does not have the room for all of them. The move stops when the target refuses a"
-                            + " message, and the rest stays in the source."));
-        }
-        OptionalLong ttl = limit(to, MESSAGE_TTL);
-        if (ttl.isPresent()) {
-            notices.add(new BulkNotice(
-                    BulkNotice.TARGET_EXPIRES, false, "The target removes messages after " + ttl.getAsLong() + " ms."));
-        }
+        return room.isPresent() ? Math.min(maximum, room.getAsLong()) : maximum;
     }
 
     private static String removed(boolean deathHistory) {
@@ -254,64 +222,36 @@ record RelayPlan(
                         + " can make the broker drop the message when it expires.";
     }
 
-    /** As many messages as make {@link #WINDOW_BYTES}, by the average size in the source. */
-    private static int window(JsonNode from) {
-        long ready = from.path(READY).asLong(0);
-        long average = ready == 0 ? 0 : from.path(BYTES_READY).asLong(0) / ready;
-        return average == 0 ? MAX_WINDOW : (int) Math.clamp(WINDOW_BYTES / average, 1, MAX_WINDOW);
+    /** As many messages as make {@link #WINDOW_BYTES}, or the room there is, by the average size in the source. */
+    private static int window(long average, OptionalLong bytesRoom) {
+        return average == 0
+                ? MAX_WINDOW
+                : (int) Math.clamp(Math.min(WINDOW_BYTES, bytesRoom.orElse(WINDOW_BYTES)) / average, 1, MAX_WINDOW);
     }
 
-    /** Whether {@code queue} drops its oldest message when it is full: the default, and what any setting asking for it gets. */
-    private static boolean dropsOldest(JsonNode queue) {
-        List<String> set = new ArrayList<>();
-        for (JsonNode value : settings(queue, OVERFLOW)) {
-            set.add(value.asString(""));
-        }
-        return set.isEmpty() || set.contains(DROP_HEAD);
-    }
-
-    /** The smallest value of a limit, from the queue's arguments and the policies on it. */
-    private static OptionalLong limit(JsonNode queue, String key) {
-        return settings(queue, key).stream()
-                .filter(JsonNode::isNumber)
-                .mapToLong(JsonNode::asLong)
-                .filter(value -> value >= 0)
-                .min();
-    }
-
-    /** The delivery limit in force: what the queue reports, or what is set where an older release reports none. */
-    private static OptionalLong deliveryLimit(JsonNode queue) {
-        JsonNode reported = queue.path("delivery_limit");
-        if (reported.isNumber()) {
-            return reported.asLong() < 0 ? OptionalLong.empty() : OptionalLong.of(reported.asLong());
-        }
-        return reported.isString() ? OptionalLong.empty() : limit(queue, DELIVERY_LIMIT);
-    }
-
-    private static List<JsonNode> settings(JsonNode queue, String key) {
-        List<JsonNode> out = new ArrayList<>();
-        for (JsonNode value : List.of(
-                queue.path("arguments").path("x-" + key),
-                queue.path("effective_policy_definition").path(key))) {
-            if (!value.isMissingNode() && !value.isNull()) {
-                out.add(value);
-            }
-        }
-        return out;
-    }
-
-    /** Whether the sampled numbers of {@code target} are those of now, so that its size in bytes can be relied on. */
+    /**
+     * Whether the sampled numbers of {@code target} are those of now, so that its size in bytes and what its consumers
+     * hold can be relied on. A quorum queue says what its consumers hold only in a sample, so with consumers it takes
+     * until {@code since} is long enough ago.
+     */
     static boolean sampledNow(
-            RabbitMqCluster cluster, AmqpConnections connections, ResourceId target, Deadline deadline) {
+            RabbitMqCluster cluster, AmqpConnections connections, ResourceId target, Instant since, Deadline deadline) {
         String vhost = target.path().segments().getFirst();
-        long now = new AmqpCalls(connections, cluster.options().clock())
-                .queueDeclarePassive(vhost, target.name(), deadline)
-                .getMessageCount();
-        return now == 0
-                || now
-                        == RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION)
-                                .path(READY)
-                                .asLong(-1);
+        QueueSettings queue = QueueSettings.read(cluster, target, deadline, OPERATION);
+        var now = new AmqpCalls(connections, cluster.options().clock())
+                .queueDeclarePassive(vhost, target.name(), deadline);
+        if (empty(queue, now)) {
+            return true;
+        }
+        JsonNode sample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
+        boolean held = queue.unacknowledged().isPresent()
+                ? sample.path(UNACKNOWLEDGED).asLong(-1)
+                        == queue.unacknowledged().getAsLong()
+                : now.getConsumerCount() == 0
+                        || Duration.between(since, cluster.options().clock().instant())
+                                        .compareTo(SAMPLED)
+                                >= 0;
+        return held && sample.path(READY).asLong(-1) == now.getMessageCount();
     }
 
     private static JsonNode account(RabbitMqCluster cluster, Deadline deadline) {

@@ -46,6 +46,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.stream.IntStream;
@@ -462,6 +463,8 @@ class QueueMoveIT {
         assertThat(outcome.end()).isEqualTo(BulkEnd.DEADLINE);
         assertThat(outcome.done()).isPositive();
         assertThat(outcome.unknown()).isZero();
+        assertThat(outcome.left()).isEqualTo(Count.estimate(60_000 - outcome.done()));
+        assertThat(outcome.mayRepeat()).as("not proven on a quorum queue").isEqualTo(type.equals(QUORUM));
         assertAccounted(60_000, bodies(target), bodies(source), outcome);
     }
 
@@ -486,7 +489,271 @@ class QueueMoveIT {
         assertAccounted(20_000, bodies(target), bodies(source), outcome.get());
     }
 
+    // ---- what a queue's settings would do to the messages --------------------------------------
+
+    /** The move is the last consumer, and its end deletes such a queue with what is left in it. */
+    @Test
+    void aSourceThatGoesWithItsLastConsumerIsRefused() throws Exception {
+        String source = temporary();
+        String target = queue(CLASSIC, Map.of());
+        publish(source, 100, null);
+
+        assertRefused(source, target, CLASSIC, 10, ErrorReasons.PRECONDITION_FAILED);
+
+        assertThat(bodies(target)).isEmpty();
+        assertThat(ready(source)).isEqualTo(100);
+        assertThat(preview(target, source, CLASSIC, 10).notices())
+                .extracting(BulkNotice::code)
+                .contains(BulkNotice.TARGET_TEMPORARY);
+    }
+
+    /** A policy counts from the moment it is set, not from the next sample of the management figures. */
+    @ParameterizedTest
+    @CsvSource({"classic,policies", "classic,operator-policies", "quorum,policies", "quorum,operator-policies"})
+    void aPolicySetJustNowCounts(String type, String kind) throws Exception {
+        String source = queue(type, Map.of());
+        String target = queue(type, Map.of());
+        publish(source, 145, null);
+        // The queues are sampled without the policy, so an old sample says that there is no limit.
+        awaitSampled(source, 145);
+
+        try (Policy _ = policy(kind, target, Map.of("max-length", 50))) {
+            assertRefused(source, target, type, 145, ErrorReasons.DESTINATION_FULL);
+        }
+
+        assertThat(bodies(source)).hasSize(145);
+        assertThat(bodies(target)).isEmpty();
+    }
+
+    /** A quorum queue does not know this mode and drops its oldest message; a classic one sends on what it refuses. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aTargetThatDeadLettersWhatItRefusesIsRefused(String type) throws Exception {
+        String source = queue(type, Map.of());
+        String target = queue(type, Map.of());
+        publish(source, 145, null);
+
+        try (Policy _ = policy(
+                "policies",
+                target,
+                Map.of(
+                        "max-length",
+                        50,
+                        "overflow",
+                        "reject-publish-dlx",
+                        "dead-letter-exchange",
+                        "",
+                        "dead-letter-routing-key",
+                        source))) {
+            assertRefused(
+                    source,
+                    target,
+                    type,
+                    145,
+                    type.equals(CLASSIC) ? ErrorReasons.NOT_SUPPORTED : ErrorReasons.DESTINATION_FULL);
+        }
+
+        assertThat(bodies(target)).isEmpty();
+        assertThat(bodies(source)).hasSize(145);
+    }
+
+    /** Each attempt that the target refuses gives messages back, which uses up the source's delivery limit. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void tryingAFullTargetAgainAndAgainLosesNothing(String to) throws Exception {
+        String source = queue(QUORUM, Map.of("x-delivery-limit", 2));
+        String target = queue(to, Map.of("x-max-length", 10, "x-overflow", "reject-publish"));
+        publish(source, 100, null);
+
+        BulkOutcome first = move(source, target, QUORUM, to, 100);
+        assertThat(first.end()).isEqualTo(BulkEnd.TARGET_REFUSED);
+        assertThat(first.done()).isEqualTo(10);
+        assertThat(first.left()).isEqualTo(Count.estimate(90));
+        for (int attempt = 0; attempt < 4; attempt++) {
+            assertThatThrownBy(() -> move(source, target, QUORUM, to, 100))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class,
+                            e -> assertThat(e.reason()).isEqualTo(ErrorReasons.DESTINATION_FULL));
+        }
+
+        assertThat(receive(source)).hasSize(90).noneMatch(d -> d.getEnvelope().isRedeliver());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aTargetThatRemovesMessagesAtOnceIsRefused(String type) throws Exception {
+        String source = queue(type, Map.of());
+        String target = queue(type, Map.of("x-message-ttl", 0));
+        publish(source, 5, null);
+
+        assertRefused(source, target, type, 5, ErrorReasons.PRECONDITION_FAILED);
+
+        assertThat(bodies(source)).hasSize(5);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aTargetThatExpiresUnusedIsNamedOrRefused(String type) throws Exception {
+        String source = queue(type, Map.of());
+        String soon = queue(type, Map.of("x-expires", 8_000));
+        String later = queue(type, Map.of("x-expires", 3_600_000));
+        publish(source, 5, null);
+
+        assertRefused(source, soon, type, 5, ErrorReasons.PRECONDITION_FAILED);
+        assertThat(preview(source, later, type, 5).notices())
+                .extracting(BulkNotice::code)
+                .contains(BulkNotice.TARGET_TEMPORARY);
+        assertThat(move(source, later, type, type, 5).done()).isEqualTo(5);
+    }
+
+    /** What a consumer of the target holds counts again when it is given back. */
+    @ParameterizedTest
+    @CsvSource({
+        "classic,x-max-length,10",
+        "classic,x-max-length-bytes,1000",
+        "quorum,x-max-length,10",
+        "quorum,x-max-length-bytes,1500"
+    })
+    void whatAConsumerOfTheTargetHoldsTakesRoom(String type, String limit, int value) throws Exception {
+        String source = queue(type, Map.of());
+        String target = queue(type, Map.of(limit, value));
+        publishBytes(source, 5, 101);
+        publishBytes(target, 9, 100);
+        long moved = 0;
+        try (Channel holder = raw.createChannel()) {
+            AtomicInteger held = new AtomicInteger();
+            holder.basicConsume(target, false, (tag, d) -> held.incrementAndGet(), tag -> {});
+            assertThat(RabbitMq.eventually(WAIT, held::get, n -> n == 9)).isEqualTo(9);
+
+            moved = move(source, target, type, type, 5).done();
+        } catch (BrokerException e) {
+            assertThat(e.reason()).isEqualTo(ErrorReasons.DESTINATION_FULL);
+        }
+
+        assertThat(moved).isLessThan(5);
+        assertThat(receive(target)).filteredOn(d -> d.getBody().length == 100).hasSize(9);
+        assertThat((long) receive(source).size()).isEqualTo(5 - moved);
+    }
+
+    /** What the consumers of a quorum queue hold takes 11 seconds to know, and the refusal says how much time to give. */
+    @Test
+    void aCallTooShortToKnowTheRoomSaysHowLongIsEnough() throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(QUORUM, Map.of("x-max-length", 100));
+        publish(source, 5, null);
+        try (Channel holder = raw.createChannel()) {
+            publish(target, 3, null);
+            holder.basicConsume(target, false, (tag, d) -> {}, tag -> {});
+
+            assertThatThrownBy(() -> move(messages, source, target, QUORUM, QUORUM, 5, Duration.ofSeconds(8)))
+                    .isInstanceOfSatisfying(BrokerException.class, e -> {
+                        assertThat(e.reason()).isEqualTo(ErrorReasons.DESTINATION_FULL);
+                        assertThat(e.getMessage()).contains("20 seconds");
+                    });
+            assertThat(move(messages, source, target, QUORUM, QUORUM, 5, Duration.ofSeconds(20))
+                            .done())
+                    .isEqualTo(5);
+        }
+    }
+
+    /** The first sample after the messages arrived counts, not the one before. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void theRoomInBytesIsReadAfterTheLastMessage(String type) throws Exception {
+        String source = queue(type, Map.of());
+        String target = queue(type, Map.of("x-max-length-bytes", 10_000));
+        publishBytes(target, 1, 100);
+        awaitSampled(target, 1);
+        publishBytes(source, 5, 1_000);
+        publishBytes(target, 7, 1_000);
+
+        assertThatThrownBy(() -> move(source, target, type, type, 5))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.DESTINATION_FULL));
+
+        assertThat(receive(target)).hasSize(8);
+        assertThat(receive(source)).hasSize(5);
+    }
+
+    @Test
+    void aQueueOfAnotherTypeThanItsNameSaysIsRefused() throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(CLASSIC, Map.of());
+        publish(source, 3, null);
+
+        assertThatThrownBy(() -> move(source, target, CLASSIC, CLASSIC, 3)).isInstanceOf(BrokerException.class);
+        assertThatThrownBy(() -> move(source, target, QUORUM, QUORUM, 3)).isInstanceOf(BrokerException.class);
+        assertThat(bodies(source)).hasSize(3);
+    }
+
+    /** RabbitMQ takes any argument and says nothing of one it does not know, which a plugin may act on. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aSettingThatTheDriverDoesNotKnowIsRefused(String type) throws Exception {
+        String source = queue(type, Map.of("owner", "team"));
+        String unknown = queue(type, Map.of("x-message-deduplication", true));
+        String target = queue(type, Map.of("owner", "team"));
+        publish(source, 3, null);
+
+        assertRefused(source, unknown, type, 3, ErrorReasons.NOT_SUPPORTED);
+        assertThat(move(source, target, type, type, 3).done()).isEqualTo(3);
+    }
+
+    @Test
+    void aTargetThatKeepsMessagesLessSafelyIsNamed() throws Exception {
+        BulkPreview preview = messages.preview(
+                id(QUORUM, queue(QUORUM, Map.of())),
+                Scope.whole(),
+                Selection.first(5),
+                new MessageAction.Move(id(CLASSIC, queue(CLASSIC, Map.of()))));
+
+        assertThat(preview.notices()).extracting(BulkNotice::code).contains(BulkNotice.SAFETY_REDUCED);
+    }
+
     // ---- helpers -------------------------------------------------------------------------------
+
+    private static void assertRefused(String source, String target, String type, long maximum, String reason) {
+        assertThat(preview(source, target, type, maximum).notices())
+                .filteredOn(BulkNotice::refuses)
+                .extracting(BulkNotice::code)
+                .contains(reason);
+        assertThatThrownBy(() -> move(source, target, type, type, maximum))
+                .isInstanceOfSatisfying(BrokerException.class, e -> {
+                    assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
+                    assertThat(e.reason()).isEqualTo(reason);
+                });
+    }
+
+    private interface Policy extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    /** Sets a policy or an operator policy on {@code queue} alone, until it is closed. */
+    private static Policy policy(String kind, String queue, Map<String, Object> definition) {
+        String path = "/api/" + kind + "/%2F/" + queue;
+        assertThat(admin.send(
+                                "PUT",
+                                path,
+                                Map.of("pattern", "^" + queue + "$", "definition", definition, "apply-to", "queues"))
+                        .statusCode())
+                .isEqualTo(201);
+        return () -> admin.send("DELETE", path, null);
+    }
+
+    /** A queue that is deleted when its last consumer leaves. */
+    private String temporary() {
+        String name = "move-" + UUID.randomUUID().toString().substring(0, 8);
+        admin.send("PUT", "/api/queues/%2F/" + name, Map.of("durable", true, "auto_delete", true));
+        queues.add(name);
+        return name;
+    }
+
+    /** Waits until management has sampled {@code queue} with {@code count} messages. */
+    private static void awaitSampled(String queue, long count) {
+        assertThat(RabbitMq.eventually(WAIT, () -> admin.messagesReady("/", queue), n -> n == count))
+                .isEqualTo(count);
+    }
 
     /** Nothing is lost, and what is in both is no more than the outcome admits. */
     private static void assertAccounted(int sent, List<String> moved, List<String> left, BulkOutcome outcome) {

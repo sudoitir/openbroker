@@ -14,6 +14,7 @@ import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -74,6 +76,10 @@ final class QueueRelay {
     private static final Count SOURCE_GONE = Count.unavailable(GONE);
     private static final String TARGET_GONE = "The target was deleted, or its node is down.";
 
+    private static final String NO_ROOM = "The target has no room for more than this.";
+    private static final int FIRST_WINDOW = 20;
+    private static final long WINDOW_BYTES = 16L * 1024 * 1024;
+
     private static final long HEADER_GUESS = 100;
     /** Headers a broker can be configured to add to every message it takes: its own name and the time. */
     private static final int ADDED_HEADERS = 2;
@@ -111,9 +117,13 @@ final class QueueRelay {
         private final int hash;
         private State state = State.KEPT;
 
-        Held(byte[] body) {
+        /** How often it was delivered before. */
+        private final long earlier;
+
+        Held(byte[] body, long earlier) {
             this.length = body.length;
             this.hash = Arrays.hashCode(body);
+            this.earlier = earlier;
         }
 
         boolean is(byte[] body) {
@@ -143,6 +153,9 @@ final class QueueRelay {
     private @Nullable String consumer;
     private boolean consumerEnded = true;
     private int prefetch;
+    /** The longest body received so far, which bounds the next window. */
+    private long largest;
+
     private long outstanding;
     private long bytesLeft;
     /** The number of the first message the broker returned, and how many it returned. */
@@ -262,7 +275,9 @@ final class QueueRelay {
     private BulkOutcome move() throws IOException, InterruptedException {
         while (true) {
             consume();
-            while (end == null && delivered < limit && !drained()) {
+            boolean drained = false;
+            while (end == null && delivered < limit && !drained && !resizes()) {
+                drained = drained();
                 checkTime();
             }
             if (end == null) {
@@ -275,6 +290,9 @@ final class QueueRelay {
             acknowledgeAll();
             if (delivered == limit) {
                 return finished();
+            }
+            if (!drained) {
+                continue;
             }
             // Every acknowledgement is ahead of this call in the queue, so its answer is also theirs.
             GetResponse next = channel().basicGet(queue, false);
@@ -291,6 +309,19 @@ final class QueueRelay {
                 return finished();
             }
         }
+    }
+
+    /** How many messages to hold: a few until their size is known, then as many as the largest so far allows. */
+    private int window() {
+        return largest == 0 && delivered == 0
+                ? Math.min(FIRST_WINDOW, plan.window())
+                : (int) Math.clamp(WINDOW_BYTES / Math.max(1, largest), 1, plan.window());
+    }
+
+    /** Whether the consumer has to be replaced by one that holds clearly more, or fewer, messages. */
+    private boolean resizes() {
+        long wanted = Math.min(window(), limit - delivered);
+        return delivered > 0 && (window() < prefetch || delivered >= prefetch && wanted >= 2L * prefetch);
     }
 
     /** Handles the next event; true when none came, all is confirmed and the source has nothing ready. */
@@ -335,14 +366,14 @@ final class QueueRelay {
         if (ready == 0) {
             return outcome(BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, !known);
         }
-        reason = "The target has no more room, and it would drop its oldest messages.";
-        return outcome(BulkEnd.TARGET_REFUSED, left(ready, 0), 0, !known);
+        reason = NO_ROOM;
+        return outcome(BulkEnd.TARGET_REFUSED, left(ready), 0, !known);
     }
 
     // ---- the source ----------------------------------------------------------------------------
 
     private void consume() throws IOException {
-        prefetch = (int) Math.min(plan.window(), limit - delivered);
+        prefetch = (int) Math.min(window(), limit - delivered);
         consumerEnded = false;
         channel().basicQos(prefetch);
         consumer = channel().basicConsume(queue, false, new DefaultConsumer(channel()) {
@@ -436,7 +467,8 @@ final class QueueRelay {
     }
 
     private void delivered(Event.Delivered message) throws IOException {
-        Held mine = new Held(message.body());
+        Held mine = new Held(message.body(), MessageCodec.earlierDeliveries(message.properties()));
+        largest = Math.max(largest, message.body().length);
         held.put(message.tag(), mine);
         delivered = message.tag();
         checkTime();
@@ -453,7 +485,7 @@ final class QueueRelay {
         }
         long size = size(message);
         if (size > bytesLeft) {
-            end(BulkEnd.TARGET_REFUSED, "The target has no more room, and it would drop its oldest messages.");
+            end(BulkEnd.TARGET_REFUSED, NO_ROOM);
             return;
         }
         if (abandoned) {
@@ -575,7 +607,6 @@ final class QueueRelay {
     private BulkOutcome stop() throws IOException, InterruptedException {
         cancel();
         awaitConfirms(LAST_CONFIRMS);
-        long before = acknowledged;
         acknowledgeMoved();
         long unknown = unknown();
         if (end == BulkEnd.SOURCE_GONE) {
@@ -589,8 +620,9 @@ final class QueueRelay {
         if (end == BulkEnd.TARGET_REFUSED && targetGone()) {
             targetGone(TARGET_GONE);
         }
-        boolean known = acknowledged == before || !plan.quorum();
-        return outcome(end == null ? BulkEnd.PARTIAL : end, left(ready, unknown), unknown, unknown > 0 || !known);
+        // Nothing proves to a quorum queue's channel that an acknowledgement arrived, whenever it was sent.
+        boolean known = acknowledged == 0 || !plan.quorum();
+        return outcome(end == null ? BulkEnd.PARTIAL : end, left(ready - unknown), unknown, unknown > 0 || !known);
     }
 
     /**
@@ -662,8 +694,18 @@ final class QueueRelay {
         return before + Math.max(0, after - returned);
     }
 
-    private Count left(long ready, long unknown) {
-        return Count.estimate(Math.max(0, Math.min(plan.maximum() - acknowledged - unknown, ready)));
+    /**
+     * What is left of the messages asked for, when the source holds {@code there} that are certainly not in the target.
+     * Not known when the source drops or dead-letters one that is given back.
+     */
+    private Count left(long there) {
+        OptionalLong limit = plan.returnLimit();
+        if (limit.isPresent() && held.values().stream().anyMatch(message -> message.earlier >= limit.getAsLong())) {
+            return Count.unavailable(
+                    "The source drops or dead-letters a message that was given back too often, and some"
+                            + " in hand had reached its delivery limit.");
+        }
+        return Count.estimate(Math.clamp(there, 0, plan.maximum() - acknowledged - unknown()));
     }
 
     private BulkOutcome outcome(BulkEnd why, Count left, long unknown, boolean mayRepeat) {
@@ -681,7 +723,8 @@ final class QueueRelay {
                 unknown++;
             }
         }
-        if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0) {
+        boolean confirmed = held.values().stream().anyMatch(message -> message.state == State.CONFIRMED);
+        if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0 && !confirmed) {
             // The account may not read the source or publish to the target, so the broker took none of them.
             unknown = 0;
         }

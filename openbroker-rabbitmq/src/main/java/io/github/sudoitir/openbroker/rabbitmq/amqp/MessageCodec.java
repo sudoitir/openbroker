@@ -164,6 +164,16 @@ public final class MessageCodec {
         }
     }
 
+    /**
+     * How often a message was delivered before, or 0 when the queue does not say. A quorum queue counts the returns of a
+     * message in {@code x-delivery-count} and, on a consumer, in {@code x-acquired-count} (RabbitMQ 4 sends only the
+     * latter there); the larger is the number of earlier deliveries.
+     */
+    public static long earlierDeliveries(AMQP.BasicProperties properties) {
+        Map<String, Object> raw = properties.getHeaders() == null ? Map.of() : properties.getHeaders();
+        return Math.max(count(raw.get(DELIVERY_COUNT)), count(raw.get(ACQUIRED_COUNT)));
+    }
+
     /** A received message with its whole body; see {@link #message(ResourceId, Envelope, AMQP.BasicProperties, byte[], long)}. */
     public static Message message(ResourceId source, Envelope envelope, AMQP.BasicProperties properties, byte[] body) {
         return message(source, envelope, properties, body, Long.MAX_VALUE);
@@ -192,9 +202,7 @@ public final class MessageCodec {
         if (timestamp != null) {
             headers.producedAt(timestamp.toInstant());
         }
-        // A quorum queue counts the returns of a message in x-delivery-count and, on a consumer, in x-acquired-count
-        // (RabbitMQ 4 sends only the latter there); the larger is the number of earlier deliveries.
-        long earlier = Math.max(count(raw.get(DELIVERY_COUNT)), count(raw.get(ACQUIRED_COUNT)));
+        long earlier = earlierDeliveries(properties);
         if (earlier > 0) {
             headers.deliveryCount(Math.toIntExact(earlier + 1));
         }
