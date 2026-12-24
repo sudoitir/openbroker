@@ -14,6 +14,8 @@ import javax.security.auth.callback.PasswordCallback;
 import javax.security.auth.callback.UnsupportedCallbackException;
 import javax.security.auth.login.AppConfigurationEntry;
 import org.apache.kafka.common.security.auth.AuthenticateCallbackHandler;
+import org.apache.kafka.common.security.auth.SaslExtensions;
+import org.apache.kafka.common.security.auth.SaslExtensionsCallback;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerToken;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerTokenCallback;
 import org.apache.kafka.common.security.scram.ScramExtensionsCallback;
@@ -54,6 +56,7 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
                 case PasswordCallback password ->
                     password.setPassword(account().password().reveal().toCharArray());
                 case OAuthBearerTokenCallback token -> token.token(bearer());
+                case SaslExtensionsCallback extensions -> extensions.extensions(new SaslExtensions(bearerExtensions()));
                 case ScramExtensionsCallback ignored -> {}
                 default -> throw new UnsupportedCallbackException(callback);
             }
@@ -68,6 +71,16 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
     }
 
     private OAuthBearerToken bearer() throws IOException {
+        Credentials.BearerToken token = bearerNow();
+        return new Token(token.token().reveal(), token.expiresAt());
+    }
+
+    /** Kafka asks for them once per login, right after the token. */
+    private Map<String, String> bearerExtensions() throws IOException {
+        return bearerNow().extensions();
+    }
+
+    private Credentials.BearerToken bearerNow() throws IOException {
         Credentials now;
         try {
             now = credentials.get();
@@ -76,7 +89,7 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
             throw new IOException(e.getMessage(), e);
         }
         if (now instanceof Credentials.BearerToken token) {
-            return new Token(token.token().reveal(), token.expiresAt());
+            return token;
         }
         throw new IOException("The credential source no longer gives a bearer token");
     }

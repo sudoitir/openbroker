@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.Secret;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.TlsMaterial;
@@ -42,6 +43,7 @@ import javax.security.auth.login.LoginException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.auth.SaslExtensions;
 import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerToken;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerTokenCallback;
@@ -232,6 +234,31 @@ class KafkaClusterTest {
                 List.of(one, again, data, management).forEach(LoginManager::release);
             }
         }
+    }
+
+    /** Kafka reads them from the login, and a token without any still signs in. */
+    @Test
+    void whatGoesBesideATokenReachesKafkasLogin() throws Exception {
+        Instant expires = Instant.now().plusSeconds(3600);
+        Map<String, String> beside = Map.of("logicalCluster", "lkc-1", "identityPoolId", "pool-1");
+        try (KafkaCluster with =
+                        oauth(CredentialSource.of(new Credentials.BearerToken(Secret.of("with"), expires, beside)));
+                KafkaCluster without = oauth(CredentialSource.of(Credentials.bearerToken("without", expires)))) {
+            LoginManager one = login(with, Plane.DATA);
+            LoginManager other = login(without, Plane.DATA);
+            try {
+                assertThat(extensions(one)).containsExactly(beside);
+                assertThat(extensions(other)).containsExactly(Map.of());
+            } finally {
+                List.of(one, other).forEach(LoginManager::release);
+            }
+        }
+    }
+
+    private static List<Map<String, String>> extensions(LoginManager login) {
+        return login.subject().getPublicCredentials(SaslExtensions.class).stream()
+                .map(SaslExtensions::map)
+                .toList();
     }
 
     /** Kafka adds the renewed token to a set, then removes the old one: equal tokens would leave none. */
