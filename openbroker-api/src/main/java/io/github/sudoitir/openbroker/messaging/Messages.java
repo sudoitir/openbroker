@@ -18,6 +18,24 @@ public interface Messages {
     /** Reads messages without consuming them. */
     BrowsePage browse(ResourceId subscription, Scope scope, BrowseRequest request);
 
+    /**
+     * Shows the first messages of a subscription on a system that cannot browse it: takes them and gives them back at
+     * once. That leaves marks, which the result names, and meanwhile consumers can get the messages behind them first. Where it can do more, such as use up a delivery, the call fails
+     * {@code FAILED_PRECONDITION} with {@link ErrorReasons#EFFECT_NOT_ACCEPTED}, before it takes a message, unless the
+     * request accepts it. A connection that is lost while the messages are shown can count as a delivery everywhere.
+     *
+     * <p>Fails {@code UNIMPLEMENTED} by default: a system that can browse has no need of it.
+     */
+    @Incubating
+    default PeekResult peek(ResourceId subscription, Scope scope, PeekRequest request) {
+        throw new BrokerException(
+                Status.UNIMPLEMENTED,
+                ErrorInfo.of(ErrorReasons.NOT_SUPPORTED),
+                Dispatch.NOT_SENT,
+                null,
+                "This driver does not peek. Where messages can be browsed, browse them.");
+    }
+
     /** How many messages match, and whether the count is exact. */
     Partial<Total> count(ResourceId subscription, Scope scope, Optional<MessageFilter> filter);
 

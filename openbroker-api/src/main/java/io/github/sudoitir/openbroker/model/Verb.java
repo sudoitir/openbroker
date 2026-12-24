@@ -20,6 +20,8 @@ public enum Verb {
     ELECT_LEADER,
     RESOLVE,
     BROWSE,
+    /** Showing the first messages by taking them and giving them back, which marks them. */
+    PEEK,
     COUNT,
     SEND,
     RECEIVE,
