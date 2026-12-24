@@ -35,6 +35,7 @@ import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.messaging.Total;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.rabbitmq.admin.QueueDepth;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
@@ -141,37 +142,27 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
         Total total = cluster.call(
                 deadline,
                 () -> queue
-                        ? queueTotal(subscription, deadline)
+                        ? new Total(
+                                Denominator.ALL, depth(subscription, deadline).all())
                         : reader(subscription).total(deadline));
         return Partial.complete(total, List.of(RabbitMqCluster.CLUSTER));
     }
 
     /**
-     * The ready messages of a queue: exact from a passive declare when nothing is unacknowledged, an estimate when
-     * something is or when management cannot say, and management's sampled total when there is no AMQP endpoint.
+     * What a queue or stream holds: a queue's ready messages from a passive declare, with what consumers hold from
+     * management's sample; everything from the sample when there is no AMQP endpoint.
      */
-    private Total queueTotal(ResourceId queue, Deadline deadline) {
-        String vhost = queue.path().segments().get(0);
-        String name = queue.name();
+    public QueueDepth depth(ResourceId queue, Deadline deadline) {
         if (!hasDataEndpoint(cluster.spec())) {
-            JsonNode info = queueInfo(cluster, vhost, name, deadline, MESSAGES_COUNT);
-            return new Total(
-                    Denominator.ALL, Count.estimate(info.path("messages").asLong(0)));
+            JsonNode info =
+                    queueInfo(cluster, queue.path().segments().getFirst(), queue.name(), deadline, MESSAGES_COUNT);
+            return QueueDepth.sampled(info);
         }
-        long ready = new AmqpCalls(connections, cluster.options().clock())
-                .queueDeclarePassive(vhost, name, deadline)
-                .getMessageCount();
-        long unacknowledged;
-        try {
-            unacknowledged = queueInfo(cluster, vhost, name, deadline, MESSAGES_COUNT)
-                    .path("messages_unacknowledged")
-                    .asLong(0);
-        } catch (BrokerException _) {
-            // Management cannot say what is unacknowledged, so the ready count is only an estimate.
-            return new Total(Denominator.ALL, Count.estimate(ready));
+        if (RabbitMqKinds.STREAM.equals(queue.kind())) {
+            Count held = reader(queue).total(deadline).count();
+            return new QueueDepth(held, held, false);
         }
-        return new Total(
-                Denominator.ALL, unacknowledged == 0 ? Count.exact(ready) : Count.estimate(ready + unacknowledged));
+        return new QueueDepths(cluster, connections, MESSAGES_COUNT).read(queue, deadline);
     }
 
     private static boolean hasDataEndpoint(ClusterSpec spec) {

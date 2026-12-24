@@ -45,11 +45,18 @@ class RabbitMqOperationsTest {
 
     private FakeManagement server;
     private RabbitMqOperations operations;
+    /** What the queue itself answers, or null when it cannot be asked. */
+    private QueueDepth depth;
 
     @BeforeEach
     void start() {
         server = new FakeManagement();
-        operations = new RabbitMqOperations(FakeManagement.cluster(server.endpoint()));
+        operations = new RabbitMqOperations(FakeManagement.cluster(server.endpoint()), (queue, deadline) -> {
+            if (depth == null) {
+                throw RabbitMqErrors.invalid("This test has no AMQP endpoint.");
+            }
+            return depth;
+        });
     }
 
     @AfterEach
@@ -201,6 +208,34 @@ class RabbitMqOperationsTest {
         ok("DELETE", QUEUE);
         assertThat(run(QUORUM, new Operation.Delete(false, true)).failures()).isEmpty();
         assertThat(writes().getFirst().query()).isNull();
+    }
+
+    /** A sample of 0 can be from before the messages came, and only the queue itself can prove that it is empty. */
+    @Test
+    void onlyAProvenEmptyQuorumQueueIsDeletedAsEmpty() {
+        get(QUEUE, queue("quorum", 0, 0, "[\"rabbit@a\"]"));
+        Operation ifEmpty = new Operation.Delete(true, true);
+        assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+
+        Count none = Count.exact(0);
+        depth = new QueueDepth(Count.unavailable("No leader."), Count.unavailable("No leader."), false);
+        assertThat(failure(run(QUORUM, ifEmpty))).hasMessageContaining("No leader.");
+        depth = new QueueDepth(none, none, true);
+        assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.HAS_CONSUMERS);
+        depth = new QueueDepth(none, Count.estimate(2), true);
+        assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
+        assertThat(writes()).isEmpty();
+
+        ok("DELETE", QUEUE);
+        depth = new QueueDepth(none, none, false);
+        assertThat(run(QUORUM, ifEmpty).failures()).isEmpty();
+    }
+
+    @Test
+    void aPurgeSaysNothingOfANumberThatIsNotKnown() {
+        get(QUEUE, queue("quorum", 0, 0, "[\"rabbit@a\"]"));
+        ok("DELETE", QUEUE + "/contents");
+        assertThat(run(QUORUM, Operation.purge()).value().affected()).isEmpty();
     }
 
     @Test

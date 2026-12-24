@@ -18,6 +18,7 @@ import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.Preview;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMq;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqTestCluster;
+import io.github.sudoitir.openbroker.rabbitmq.messaging.RabbitMqMessages;
 import java.time.Duration;
 import java.util.Map;
 import java.util.UUID;
@@ -39,7 +40,7 @@ class RabbitMqOperationsIT {
                 rabbit.spec(),
                 CredentialSource.of(rabbit.credentials()),
                 new FakeManagement.TestContext(ConnectOptions.defaults()));
-        operations = new RabbitMqOperations(cluster);
+        operations = new RabbitMqOperations(cluster, new RabbitMqMessages(cluster)::depth);
         admin = RabbitMq.of(rabbit, 0);
     }
 

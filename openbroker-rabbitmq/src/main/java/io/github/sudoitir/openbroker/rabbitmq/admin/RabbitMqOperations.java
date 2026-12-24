@@ -21,6 +21,8 @@ import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.PreconditionEnforcement;
 import io.github.sudoitir.openbroker.operation.Preview;
 import io.github.sudoitir.openbroker.support.Deadlines;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -60,16 +62,25 @@ final class RabbitMqOperations implements Operations {
     private static final Set<KindId> PURGE = Set.of(RabbitMqKinds.CLASSIC_QUEUE, RabbitMqKinds.QUORUM_QUEUE);
 
     private final RabbitMqCluster cluster;
-    private final Writes writes;
+    /** How long a look at the messages may take away from the operation itself. */
+    private static final Duration LOOK = Duration.ofSeconds(3);
 
-    RabbitMqOperations(RabbitMqCluster cluster) {
+    private final Writes writes;
+    private final QueueDepth.Reader depths;
+
+    RabbitMqOperations(RabbitMqCluster cluster, QueueDepth.Reader depths) {
         this.cluster = cluster;
+        this.depths = depths;
         this.writes = new Writes(cluster);
     }
 
     /** What an operation acts on, read once: the object, its etag and what the change would do. */
     private record Plan(
-            Optional<JsonNode> current, String etag, List<AttributeChange> diff, Estimate estimate, long ready) {}
+            Optional<JsonNode> current,
+            String etag,
+            List<AttributeChange> diff,
+            Estimate estimate,
+            Optional<QueueDepth> depth) {}
 
     @Override
     public Preview preview(ResourceId resource, Operation operation, Scope scope) {
@@ -126,10 +137,15 @@ final class RabbitMqOperations implements Operations {
                 merged.putAll(patch.asMap());
                 writes.put(id, merged, deadline);
             }
-            case Operation.Delete delete -> delete(id, delete, plan.current().orElseThrow(), deadline);
+            case Operation.Delete delete -> delete(id, delete, plan, deadline);
             case Operation.Purge _ -> {
                 writes.purge(id, deadline);
-                return OperationResult.affected(plan.ready());
+                return switch (plan.depth().orElseThrow().ready()) {
+                    case Count.Exact(long count) -> OperationResult.affected(count);
+                    // A sample can be from before the messages came, so its 0 says nothing.
+                    case Count.Estimate(long count) when count > 0 -> OperationResult.affected(count);
+                    default -> OperationResult.done();
+                };
             }
             case Operation.Close _ -> writes.delete(id, Map.of(), deadline);
             default -> throw unsupported(id, operation);
@@ -137,7 +153,7 @@ final class RabbitMqOperations implements Operations {
         return OperationResult.done();
     }
 
-    private void delete(ResourceId id, Operation.Delete delete, JsonNode current, Deadline deadline) {
+    private void delete(ResourceId id, Operation.Delete delete, Plan plan, Deadline deadline) {
         KindId kind = id.kind();
         Map<String, String> query = Map.of();
         if (kind.equals(RabbitMqKinds.CLASSIC_QUEUE)) {
@@ -145,11 +161,14 @@ final class RabbitMqOperations implements Operations {
                     "if-empty", Boolean.toString(delete.ifEmpty()),
                     "if-unused", Boolean.toString(!delete.disconnectConsumers()));
         } else if (Writes.isQueue(kind)) {
-            // Quorum queues and streams refuse the conditions as flags, so they are checked here, from the read above.
-            if (delete.ifEmpty() && current.path(MESSAGE_COUNT).asLong(0) > 0) {
-                throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.NOT_EMPTY, id + " holds messages.");
+            // Quorum queues and streams refuse the conditions as flags, so they are checked here.
+            QueueDepth depth = plan.depth().orElseThrow();
+            if (delete.ifEmpty()) {
+                requireEmpty(id, depth);
             }
-            if (!delete.disconnectConsumers() && current.path("consumers").asLong(0) > 0) {
+            if (!delete.disconnectConsumers()
+                    && (depth.consumers()
+                            || plan.current().orElseThrow().path("consumers").asLong(0) > 0)) {
                 throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.HAS_CONSUMERS, id + " has consumers.");
             }
         } else if (kind.equals(RabbitMqKinds.EXCHANGE)) {
@@ -166,6 +185,46 @@ final class RabbitMqOperations implements Operations {
                             + " is not the only one.");
         }
         writes.delete(id, query, deadline);
+    }
+
+    /** Refuses unless the queue is proven to be empty: what is not known may be messages. */
+    private static void requireEmpty(ResourceId id, QueueDepth depth) {
+        if (depth.all() instanceof Count.Exact(long count) && count == 0 && !depth.consumers()) {
+            return;
+        }
+        if (depth.all() instanceof Count.Exact(long count) && count > 0
+                || depth.all() instanceof Count.Estimate(long about) && about > 0) {
+            throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.NOT_EMPTY, id + " holds messages.");
+        }
+        if (depth.consumers()) {
+            throw Writes.refused(
+                    Status.FAILED_PRECONDITION,
+                    ErrorReasons.HAS_CONSUMERS,
+                    id + " has consumers, and RabbitMQ says only seconds later what they hold. Stop them first.");
+        }
+        String why = depth.all() instanceof Count.Unavailable(String reason)
+                ? reason
+                : "Management's count is a few seconds old, and there is no AMQP connection to ask the queue itself.";
+        throw Writes.refused(
+                Status.FAILED_PRECONDITION,
+                ErrorReasons.PRECONDITION_FAILED,
+                "It cannot be told whether " + id + " is empty. " + why);
+    }
+
+    /** What the queue holds now, or management's sample when the queue cannot be asked. */
+    private QueueDepth depth(ResourceId id, Operation operation, JsonNode current, Deadline deadline) {
+        if (id.kind().equals(RabbitMqKinds.STREAM)
+                && !(operation instanceof Operation.Delete delete && delete.ifEmpty())) {
+            // A stream has to be read to be sure, which is worth it only when the delete depends on it.
+            return QueueDepth.sampled(current);
+        }
+        Clock clock = cluster.options().clock();
+        Deadline look = Deadline.after(LOOK, clock);
+        try {
+            return depths.read(id, look.at().isBefore(deadline.at()) ? look : deadline);
+        } catch (BrokerException _) {
+            return QueueDepth.sampled(current);
+        }
     }
 
     private Map<String, String> exchangeConditions(ResourceId id, Operation.Delete delete, Deadline deadline) {
@@ -198,8 +257,11 @@ final class RabbitMqOperations implements Operations {
         }
         Map<String, Object> before =
                 current.map(json -> Writes.attributes(kind, json)).orElse(Map.of());
-        long messages = current.map(json -> json.path(MESSAGE_COUNT).asLong(0)).orElse(0L);
-        long ready = current.map(json -> json.path("messages_ready").asLong(0)).orElse(0L);
+        Optional<QueueDepth> depth =
+                Writes.isQueue(kind) && (operation instanceof Operation.Delete || operation instanceof Operation.Purge)
+                        ? current.map(json -> depth(id, operation, json, deadline))
+                        : Optional.empty();
+        Count messages = depth.map(QueueDepth::all).orElse(Count.estimate(0));
         List<AttributeChange> diff = new ArrayList<>();
         switch (operation) {
             case Operation.Create(Attributes attributes) ->
@@ -216,17 +278,22 @@ final class RabbitMqOperations implements Operations {
             }
         }
         if (kind.equals(RabbitMqKinds.VHOST) && operation instanceof Operation.Delete) {
-            messages = writes.queues(id.name(), deadline).stream()
+            messages = Count.estimate(writes.queues(id.name(), deadline).stream()
                     .mapToLong(q -> q.path(MESSAGE_COUNT).asLong(0))
-                    .sum();
+                    .sum());
         }
         Count count =
                 switch (operation) {
-                    case Operation.Delete _ -> Count.estimate(messages);
-                    case Operation.Purge _ -> Count.estimate(ready);
+                    case Operation.Delete _ -> estimate(messages);
+                    case Operation.Purge _ -> estimate(depth.orElseThrow().ready());
                     default -> Count.exact(0);
                 };
-        return new Plan(current, Writes.etag(id, current), diff, new Estimate(count, MESSAGES), ready);
+        return new Plan(current, Writes.etag(id, current), diff, new Estimate(count, MESSAGES), depth);
+    }
+
+    /** Messages come and go between a preview and the operation, so no count of a preview is exact. */
+    private static Count estimate(Count count) {
+        return count instanceof Count.Exact(long value) ? Count.estimate(value) : count;
     }
 
     private static AttributeChange change(String key, Object before, Object after) {

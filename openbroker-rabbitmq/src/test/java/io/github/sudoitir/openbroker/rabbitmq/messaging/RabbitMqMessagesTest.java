@@ -52,6 +52,8 @@ import java.util.Optional;
 import java.util.concurrent.TimeoutException;
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 class RabbitMqMessagesTest {
@@ -325,6 +327,30 @@ class RabbitMqMessagesTest {
                         .value()
                         .count())
                 .isEqualTo(Count.estimate(7));
+    }
+
+    /** A quorum queue without a leader answers "none" at once; the sample gives it away. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            {"messages_ready":0,"messages_unacknowledged":0,"online":["a"]} | 0
+            {"messages_ready":0,"messages_unacknowledged":0,"online":[]}    |
+            {"messages_ready":8,"messages_unacknowledged":1,"online":["a"]} | 9
+            """)
+    void aQuorumQueueThatSaysNoneIsBelievedOnlyWhenItsSampleAgrees(String sample, Long expected) throws Exception {
+        MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
+        m.info(sample);
+        when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 0, 0));
+
+        Count count = new RabbitMqMessages(m.cluster, m.connections)
+                .count(QUORUM, Scope.whole(), Optional.empty())
+                .value()
+                .count();
+
+        if (expected == null) {
+            assertThat(count).isInstanceOf(Count.Unavailable.class);
+        } else {
+            assertThat(count).isEqualTo(expected == 0 ? Count.exact(0) : Count.estimate(expected));
+        }
     }
 
     @Test

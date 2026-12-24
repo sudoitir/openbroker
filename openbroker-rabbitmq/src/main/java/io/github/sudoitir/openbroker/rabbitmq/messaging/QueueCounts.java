@@ -1,7 +1,12 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import com.rabbitmq.client.AMQP;
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Optional;
@@ -21,6 +26,28 @@ final class QueueCounts {
     @FunctionalInterface
     interface Question<T, E extends Exception> {
         T ask() throws E;
+    }
+
+    /** The answer for {@code queue}, on channels of their own. */
+    static Optional<AMQP.Queue.DeclareOk> read(
+            RabbitMqCluster cluster,
+            AmqpConnections connections,
+            ResourceId queue,
+            boolean quorum,
+            Deadline until,
+            Deadline deadline) {
+        Clock clock = cluster.options().clock();
+        AmqpCalls calls = new AmqpCalls(connections, clock);
+        String vhost = queue.path().segments().getFirst();
+        return QueueCounts.<BrokerException>read(
+                quorum,
+                () -> calls.queueDeclarePassive(vhost, queue.name(), deadline),
+                () -> {
+                    calls.exchangeDeclarePassive(vhost, "amq.direct", deadline);
+                    return true;
+                },
+                until,
+                clock);
     }
 
     /**

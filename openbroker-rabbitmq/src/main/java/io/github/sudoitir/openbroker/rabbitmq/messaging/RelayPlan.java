@@ -11,7 +11,6 @@ import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
-import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Clock;
@@ -105,9 +104,9 @@ record RelayPlan(
         JsonNode fromSample = RabbitMqMessages.queueInfo(cluster, vhost, source.name(), deadline, OPERATION);
         JsonNode toSample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
         // The counts of the management API are sampled every few seconds; a passive declare answers with today's.
-        var fromNow = counts(cluster, connections, source, from.quorum(), deadline, deadline)
+        var fromNow = QueueCounts.read(cluster, connections, source, from.quorum(), deadline, deadline)
                 .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
-        var toNow = counts(cluster, connections, target, to.quorum(), deadline, deadline)
+        var toNow = QueueCounts.read(cluster, connections, target, to.quorum(), deadline, deadline)
                 .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
         JsonNode account = account(cluster, deadline);
 
@@ -169,27 +168,6 @@ record RelayPlan(
                         : Optional.empty(),
                 tags(account.path("tags")).contains("impersonator"),
                 checks.notices());
-    }
-
-    private static Optional<AMQP.Queue.DeclareOk> counts(
-            RabbitMqCluster cluster,
-            AmqpConnections connections,
-            ResourceId queue,
-            boolean quorum,
-            Deadline until,
-            Deadline deadline) {
-        Clock clock = cluster.options().clock();
-        AmqpCalls calls = new AmqpCalls(connections, clock);
-        String vhost = queue.path().segments().getFirst();
-        return QueueCounts.<BrokerException>read(
-                quorum,
-                () -> calls.queueDeclarePassive(vhost, queue.name(), deadline),
-                () -> {
-                    calls.exchangeDeclarePassive(vhost, "amq.direct", deadline);
-                    return true;
-                },
-                until,
-                clock);
     }
 
     private static OptionalLong left(OptionalLong limit, long taken) {
@@ -270,7 +248,8 @@ record RelayPlan(
         String vhost = target.path().segments().getFirst();
         QueueSettings queue = QueueSettings.read(cluster, target, deadline, OPERATION);
         Clock clock = cluster.options().clock();
-        var answer = counts(cluster, connections, target, queue.quorum(), Deadline.after(ANSWER, clock), deadline);
+        var answer =
+                QueueCounts.read(cluster, connections, target, queue.quorum(), Deadline.after(ANSWER, clock), deadline);
         if (answer.isEmpty()) {
             return false;
         }

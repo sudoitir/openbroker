@@ -79,6 +79,18 @@ or filter, a copy and a delete SHALL be refused with `NOT_SUPPORTED` before any 
 - **WHEN** the target drops its oldest message when full and has less room than there are messages to move
 - **THEN** the move is refused with `DESTINATION_FULL` and no message is taken
 
+### Requirement: A queue is empty only when that is proven
+The driver SHALL NOT count a quorum queue as 0 when its leader is slow or missing. It SHALL delete a quorum queue or a stream
+under the condition that it is empty only when the queue itself proves it, and SHALL refuse with a reason otherwise.
+
+#### Scenario: The leader is slow
+- **WHEN** a quorum queue with messages is counted while its leader does not answer
+- **THEN** the count is unavailable or an estimate above 0
+
+#### Scenario: Messages came a moment ago
+- **WHEN** a quorum queue or a stream got messages that management's statistics do not show yet, and is deleted if empty
+- **THEN** the delete is refused with `NOT_EMPTY`, and the messages are still there
+
 ### Requirement: A send routed nowhere is reported
 The driver SHALL publish with publisher confirms and `mandatory`, and SHALL fail a send that the broker returned
 unroutable with `NOT_ROUTED`.
