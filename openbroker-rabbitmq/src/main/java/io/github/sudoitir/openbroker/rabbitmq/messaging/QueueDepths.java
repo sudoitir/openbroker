@@ -31,6 +31,10 @@ final class QueueDepths {
             "RabbitMQ does not say how many messages the queue holds: it has no leader that"
                     + " answers, or this account may not see who leads it.";
 
+    private static final String NO_MANAGEMENT =
+            "RabbitMQ's management does not say what type the queue is, and the 0 that"
+                    + " RabbitMQ gives for it proves nothing for every type.";
+
     private final RabbitMqCluster cluster;
     private final AmqpConnections connections;
     private final String operation;
@@ -51,7 +55,12 @@ final class QueueDepths {
                 .queueDeclarePassive(vhost, queue.name(), deadline);
         Optional<JsonNode> sample =
                 sample(() -> RabbitMqMessages.queueInfo(cluster, vhost, queue.name(), deadline, operation));
-        sample.ifPresent(json -> QueueKinds.require(queue, json));
+        if (sample.isEmpty()) {
+            // It may be a quorum queue or a stream, whose 0 proves nothing.
+            Count ready = sampled(now.getMessageCount(), NO_MANAGEMENT);
+            return new QueueDepth(ready, ready, now.getConsumerCount() > 0);
+        }
+        QueueKinds.require(queue, sample.get());
         return depth(now, sample);
     }
 
@@ -66,30 +75,36 @@ final class QueueDepths {
                         operation)
                 .body());
         sample.ifPresent(json -> QueueKinds.require(queue, json));
-        long sampledReady = sample.map(json -> json.path(READY).asLong(0)).orElse(0L);
         if (now.isEmpty()) {
-            long held = sample.map(json -> json.path(UNACKNOWLEDGED).asLong(0)).orElse(0L);
-            return new QueueDepth(sampled(sampledReady), sampled(sampledReady + held), false);
+            long ready = number(sample, READY);
+            return new QueueDepth(
+                    sampled(ready, UNKNOWN), sampled(ready + number(sample, UNACKNOWLEDGED), UNKNOWN), false);
         }
-        QueueDepth depth = depth(now.get(), sample);
-        // Messages that were ready at the last sample and are not now may be held by somebody.
-        return now.get().getMessageCount() == 0 && sampledReady > 0 && depth.all() instanceof Count.Exact(long all)
-                ? new QueueDepth(depth.ready(), Count.estimate(all), depth.consumers())
-                : depth;
+        return depth(now.get(), sample);
     }
 
     /** The number of a sample that may be out of date. None is not a number that it can give. */
-    private static Count sampled(long count) {
-        return count > 0 ? Count.estimate(count) : Count.unavailable(UNKNOWN);
+    private static Count sampled(long count, String why) {
+        return count > 0 ? Count.estimate(count) : Count.unavailable(why);
     }
 
+    /** All that is there is exact only when nobody can hold a message that the sample does not show yet. */
     private static QueueDepth depth(AMQP.Queue.DeclareOk now, Optional<JsonNode> sample) {
         long ready = now.getMessageCount();
-        long held = sample.map(json -> json.path(UNACKNOWLEDGED).asLong(0)).orElse(0L);
+        long held = number(sample, UNACKNOWLEDGED);
+        boolean consumers = now.getConsumerCount() > 0;
+        // Messages that were ready at the last sample and are not now may be held by somebody.
+        boolean taken = ready == 0 && number(sample, READY) > 0;
         return new QueueDepth(
                 Count.exact(ready),
-                sample.isPresent() && held == 0 ? Count.exact(ready) : Count.estimate(ready + held),
-                now.getConsumerCount() > 0);
+                sample.isPresent() && held == 0 && !consumers && !taken
+                        ? Count.exact(ready)
+                        : Count.estimate(ready + held),
+                consumers);
+    }
+
+    private static long number(Optional<JsonNode> sample, String name) {
+        return sample.map(json -> json.path(name).asLong(0)).orElse(0L);
     }
 
     private interface Sample {

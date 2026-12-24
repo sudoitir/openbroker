@@ -268,7 +268,8 @@ final class StreamReader implements Receiver {
         long first = read(StreamOffsets.FIRST, 1, Optional.empty(), 0, UNKNOWN_END, UNKNOWN_END, deadline)
                 .firstOffset();
         if (first == NONE) {
-            return new Total(Denominator.ALL, Count.exact(0));
+            // A stream whose writer does not answer delivers nothing either.
+            return new Total(Denominator.ALL, Count.estimate(0));
         }
         long last = read(StreamOffsets.LAST, MAX_PREFETCH, Optional.empty(), 0, UNKNOWN_END, UNKNOWN_END, deadline)
                 .lastOffset();

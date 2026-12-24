@@ -12,6 +12,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -62,6 +63,30 @@ class QueueCountsTest {
         assertThat(count(7, leader("a", 1, 9, 3))).isEmpty();
         assertThat(asked).hasValue(0);
         assertThat(count(7, leader("a", 1, 9, 3), leader("a", 1, 12, 9))).contains(7);
+    }
+
+    /** The connection was slow once, which says nothing of the time that the queue's answer took. */
+    @Test
+    void oneSlowComparisonDoesNotExcuseASlowAnswer() {
+        Clock clock = Clock.systemUTC();
+        AtomicInteger compared = new AtomicInteger();
+        assertThat(QueueCounts.<RuntimeException>unproven(
+                        true,
+                        () -> {
+                            pause(260);
+                            return new AMQImpl.Queue.DeclareOk("q", 0, 0);
+                        },
+                        () -> {
+                            pause(compared.getAndIncrement() == 0 ? 250 : 0);
+                            return true;
+                        },
+                        Deadline.after(Duration.ofMillis(200), clock),
+                        clock))
+                .isEmpty();
+    }
+
+    private static void pause(long millis) {
+        LockSupport.parkNanos(Duration.ofMillis(millis).toNanos());
     }
 
     @Test

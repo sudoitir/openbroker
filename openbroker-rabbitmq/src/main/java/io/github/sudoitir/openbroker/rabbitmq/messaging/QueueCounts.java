@@ -24,6 +24,8 @@ final class QueueCounts {
 
     private static final Duration AGAIN = Duration.ofMillis(50);
 
+    private static final int COMPARISONS = 3;
+
     private QueueCounts() {}
 
     @FunctionalInterface
@@ -113,12 +115,21 @@ final class QueueCounts {
             if (!quorum || answer.getMessageCount() > 0 || answer.getConsumerCount() > 0 || took < SLOW.toNanos()) {
                 return Optional.of(answer);
             }
-            start = System.nanoTime();
-            other.ask();
-            if (took - (System.nanoTime() - start) < SLOW.toNanos()) {
+            if (took - fastest(other) < SLOW.toNanos()) {
                 return Optional.of(answer);
             }
         } while (!until.expired(clock));
         return Optional.empty();
+    }
+
+    /** What an answer takes at least: a single one can be slow for a reason of its own. */
+    private static <E extends Exception> long fastest(Question<?, E> question) throws E {
+        long fastest = Long.MAX_VALUE;
+        for (int i = 0; i < COMPARISONS; i++) {
+            long start = System.nanoTime();
+            question.ask();
+            fastest = Math.min(fastest, System.nanoTime() - start);
+        }
+        return fastest;
     }
 }

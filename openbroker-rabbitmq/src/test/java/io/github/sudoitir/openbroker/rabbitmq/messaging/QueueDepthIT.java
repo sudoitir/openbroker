@@ -148,6 +148,21 @@ class QueueDepthIT {
                 .isEqualTo(Count.exact(0));
     }
 
+    /** Management says only seconds later that the messages are with the consumer. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void whatAConsumerJustTookIsNotCountedAsNoMessages(String type) throws Exception {
+        String queue = queue(type);
+        try (Channel holder = raw.createChannel()) {
+            holder.basicConsume(queue, false, (tag, d) -> {}, tag -> {});
+            publish(queue, 3);
+            assertThat(RabbitMq.eventually(WAIT, () -> readyNow(queue), n -> n == 0))
+                    .isZero();
+
+            assertThat(count(type, queue)).isNotEqualTo(Count.exact(0));
+        }
+    }
+
     // ---- a queue that is named as another kind ---------------------------------------------------
 
     /** RabbitMQ takes no notice of if-empty for a stream, so the wrong name must not get as far as the delete. */
@@ -316,6 +331,14 @@ class QueueDepthIT {
                 channel.basicPublish("", queue, null, Integer.toString(i).getBytes());
             }
             channel.waitForConfirmsOrDie(WAIT.toMillis());
+        }
+    }
+
+    private static long readyNow(String queue) {
+        try {
+            return ready(queue);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 
