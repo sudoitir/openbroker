@@ -69,7 +69,14 @@ class RabbitMqKindsTest {
             Kind queue = kind(id);
             assertThat(queue.verbs())
                     .containsExactlyInAnyOrder(
-                            Verb.LIST, Verb.GET, Verb.CREATE, Verb.DELETE, Verb.PURGE, Verb.SEND, Verb.RECEIVE);
+                            Verb.LIST,
+                            Verb.GET,
+                            Verb.CREATE,
+                            Verb.DELETE,
+                            Verb.PURGE,
+                            Verb.SEND,
+                            Verb.RECEIVE,
+                            Verb.MOVE_ALL_MESSAGES);
             assertThat(queue.supports(Verb.BROWSE)).isFalse();
             assertThat(queue.supports(Verb.COUNT)).isFalse();
         }

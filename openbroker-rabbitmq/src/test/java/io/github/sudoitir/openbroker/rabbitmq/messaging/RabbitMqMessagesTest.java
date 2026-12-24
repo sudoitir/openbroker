@@ -30,11 +30,13 @@ import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Cursor;
+import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.MessageField;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
 import io.github.sudoitir.openbroker.messaging.Position;
+import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.messaging.SendReceipt;
 import io.github.sudoitir.openbroker.messaging.SendTarget;
 import io.github.sudoitir.openbroker.model.PartitionId;
@@ -44,6 +46,7 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.StreamOffsets;
 import java.io.IOException;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
@@ -373,7 +376,8 @@ class RabbitMqMessagesTest {
         BrokerException byFilter = failure(
                 () -> messages.count(CLASSIC, Scope.whole(), Optional.of(MessageFilter.portable("header.id = 'a'"))));
         BrokerException byField = failure(() -> messages.countBy(CLASSIC, Scope.whole(), MessageField.header("type")));
-        BrokerException bulk = failure(() -> messages.bulk(CLASSIC, Scope.whole(), null, null));
+        BrokerException bulk =
+                failure(() -> messages.bulk(CLASSIC, Scope.whole(), Selection.first(1), new MessageAction.Delete()));
 
         for (BrokerException e : new BrokerException[] {byFilter, byField, bulk}) {
             assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED);
@@ -381,6 +385,40 @@ class RabbitMqMessagesTest {
         }
         assertThat(byFilter.getMessage()).contains("count by a filter");
         verifyNoInteractions(m.channel, m.management);
+    }
+
+    @Test
+    void aMoveThatCannotKeepItsPromiseIsRefusedBeforeAnyCall() throws IOException {
+        MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
+        RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
+        MessageAction move = new MessageAction.Move(ResourceId.of("rabbitmq.classic-queue", "/", "archive"));
+        Selection one = Selection.first(1);
+        Scope whole = Scope.whole();
+
+        BrokerException stream = failure(() -> messages.bulk(STREAM, whole, one, move));
+        BrokerException filtered = failure(() -> messages.bulk(
+                CLASSIC,
+                whole,
+                new Selection.ByFilter(MessageFilter.portable("header.id = 'a'"), Optional.empty()),
+                move));
+        BrokerException bounded =
+                failure(() -> messages.preview(CLASSIC, whole, new Selection.All(Optional.of(Instant.now())), move));
+        BrokerException unbounded =
+                failure(() -> messages.bulk(CLASSIC, whole, new Selection.All(Optional.empty()), move));
+        BrokerException itself = failure(() -> messages.bulk(CLASSIC, whole, one, new MessageAction.Move(CLASSIC)));
+        BrokerException elsewhere = failure(() -> messages.bulk(
+                CLASSIC,
+                whole,
+                one,
+                new MessageAction.Move(ResourceId.of("rabbitmq.classic-queue", "other", "archive"))));
+
+        assertThat(List.of(stream, filtered, bounded))
+                .extracting(BrokerException::status)
+                .containsOnly(Status.UNIMPLEMENTED);
+        assertThat(List.of(unbounded, itself, elsewhere))
+                .extracting(BrokerException::status)
+                .containsOnly(Status.INVALID_ARGUMENT);
+        verifyNoInteractions(m.connections, m.channel, m.management);
     }
 
     @Test

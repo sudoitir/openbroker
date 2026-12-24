@@ -28,6 +28,22 @@ when refusing it.
 - **WHEN** a caller asks to browse a classic queue
 - **THEN** the driver refuses with `NOT_SUPPORTED` and a reason, and no message is fetched
 
+### Requirement: A queue is moved without losing a message
+The driver SHALL move the first messages of a classic or quorum queue, up to a maximum, to another queue of the same
+virtual host, and SHALL acknowledge a message only after the target confirmed it. It SHALL refuse, in the preview and when
+the move starts, a target that drops its oldest messages and has no room, a source whose delivery limit is 0 and a source
+with an active single consumer. The outcome SHALL separate moved, left and unknown messages, and SHALL say that messages
+may be repeated unless the driver knows that they are not. A selection by reference or filter, a copy and a delete SHALL be
+refused with `NOT_SUPPORTED` before any broker call.
+
+#### Scenario: The target is deleted halfway
+- **WHEN** the target of a running move is deleted
+- **THEN** the move ends with `TARGET_GONE`, and every message it does not count as moved or unknown is in the source
+
+#### Scenario: The target would drop its oldest messages
+- **WHEN** the target drops its oldest message when full and has less room than there are messages to move
+- **THEN** the move is refused with `DESTINATION_FULL` and no message is taken
+
 ### Requirement: A send routed nowhere is reported
 The driver SHALL publish with publisher confirms and `mandatory`, and SHALL fail a send that the broker returned
 unroutable with `NOT_ROUTED`.

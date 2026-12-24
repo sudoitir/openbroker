@@ -103,6 +103,16 @@ public final class RabbitMqCluster implements AutoCloseable {
         return features;
     }
 
+    /** Whether the cluster runs {@code major.minor} or later. */
+    public boolean atLeast(int major, int minor) {
+        return features.atLeast(major, minor);
+    }
+
+    /** Whether a message may be published with the dead-letter history ({@code x-death}) of another delivery. */
+    public boolean copiedDeathHistoryIsInert() {
+        return features.copiedDeathHistoryIsInert();
+    }
+
     QueueTypes queueTypes() {
         return queueTypes;
     }

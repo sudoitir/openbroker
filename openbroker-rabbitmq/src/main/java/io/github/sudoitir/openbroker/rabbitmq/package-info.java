@@ -10,7 +10,8 @@
  * bearer, AMQP PLAIN with an empty user) or none (AMQP {@code EXTERNAL} with a client certificate).
  *
  * <p>Unavailable, and why: browse exists only on streams (a classic or quorum queue cannot be read without
- * consuming it), count by a filter and bulk message actions are not offered, and the stream protocol is not used.
+ * consuming it), messages of a queue are moved from its front and not chosen, a count by a filter is not offered, and
+ * the stream protocol is not used.
  */
 @NullMarked
 package io.github.sudoitir.openbroker.rabbitmq;

@@ -17,7 +17,7 @@ JDBC-style drivers for message brokers: one Java API, and one vocabulary, to ins
 | System | Driver artifact | Supported versions | Tested by the TCK in CI |
 | --- | --- | --- | --- |
 | Apache Kafka | `openbroker-kafka` | 2.1 and later | 2.1, 3.0, 3.9, 4.0 and 4.4 (2.8 is covered by an integration test in CI, not by the TCK) |
-| RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13 and 4.4 |
+| RabbitMQ | `openbroker-rabbitmq` | 3.13 and later | 3.13, 4.2 and 4.4 |
 | Apache ActiveMQ Artemis | `openbroker-artemis` | 2.33 and later | 2.33 and 2.57 |
 | Apache ActiveMQ Classic | `openbroker-activemq` | 5.18 and later | 5.18 and 6.4 |
 
@@ -303,6 +303,12 @@ event-exchange queue lives in).
 - **Browse never consumes.** Only a stream is browsed, from an offset (`x-stream-offset`), and the messages stay
   where they are. Browsing a classic or quorum queue is refused `NOT_SUPPORTED` before any call: a get and requeue
   would change delivery counts, redelivery flags and order.
+- **A queue is moved without losing a message.** `messages().bulk` with `Selection.first(n)` and `MessageAction.Move`
+  moves the first messages of a classic or quorum queue to another queue of its virtual host: it consumes, publishes with
+  confirms, and acknowledges only what the target has confirmed. After an interruption a message may be in both queues,
+  and the outcome says how many were moved, are left and are unknown. `messages().preview` shows the count, the room in the
+  target and what would be refused, such as a target that drops its oldest messages when it is full (ADR-0056). Single
+  messages cannot be chosen, copied or deleted.
 - **Sends are confirmed and routed.** Every send uses publisher confirms and `mandatory`; a message the broker
   routed to no queue fails `NOT_ROUTED` (ADR-0035).
 - **Etags say what they can tell apart.** RabbitMQ has no incarnation id, so every preview's basis is

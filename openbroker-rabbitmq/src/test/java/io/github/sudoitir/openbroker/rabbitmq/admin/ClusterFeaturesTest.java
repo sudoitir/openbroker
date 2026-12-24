@@ -13,6 +13,8 @@ import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class ClusterFeaturesTest {
 
@@ -50,6 +52,13 @@ class ClusterFeaturesTest {
         assertThat(f.clusterName()).isEqualTo("rabbit@alpha");
         assertThat(f.atLeast(3, 13)).isTrue();
         assertThat(f.atLeast(4, 0)).isFalse();
+    }
+
+    @ParameterizedTest
+    @CsvSource({"3.13.7,false", "4.0.5,false", "4.2.8,false", "4.2.9,true", "4.3.0,false", "4.4.0,true", "4.5.0,false"})
+    void aCopiedDeathHistoryIsInertOnlyWhereItWasTested(String version, boolean inert) {
+        server.respond("GET", "/api/overview", 200, Map.of(), "{\"rabbitmq_version\":\"" + version + "\"}");
+        assertThat(features().copiedDeathHistoryIsInert()).isEqualTo(inert);
     }
 
     @Test

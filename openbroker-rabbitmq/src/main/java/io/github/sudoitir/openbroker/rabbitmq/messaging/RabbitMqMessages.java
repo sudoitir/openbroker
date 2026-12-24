@@ -18,6 +18,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Denominator;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
@@ -43,6 +44,8 @@ import io.github.sudoitir.openbroker.support.Deadlines;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -53,8 +56,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import tools.jackson.databind.JsonNode;
 
 /**
- * {@link Messages}: browse (streams only), count, send, and the {@code UNIMPLEMENTED} count by a field and bulk
- * actions.
+ * {@link Messages}: browse (streams only), count, send and the move of a queue's first messages. A count by a field and
+ * every other bulk action is {@code UNIMPLEMENTED}.
  *
  * <p>A browse reads a stream through {@link StreamReader}; a queue is refused before any channel or request, because
  * RabbitMQ gives a queue's messages only to a consumer, which takes them. A send publishes one message on a channel in
@@ -71,8 +74,11 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
     private static final String NO_FILTER_COUNT = "RabbitMQ cannot count by a filter without taking messages.";
 
     private static final String NO_BULK =
-            "RabbitMQ cannot move, copy or delete single messages: a queue gives its messages only to a consumer, which"
-                    + " takes them, and a stream keeps its messages until its retention drops them.";
+            "RabbitMQ cannot choose among the messages of a queue, nor copy or delete some of them: a queue gives its"
+                    + " messages only to a consumer, in order. Move the first messages of a queue, up to a maximum.";
+
+    private static final Duration SAMPLE_WAIT = Duration.ofMillis(500);
+    private static final Duration LONGEST_SAMPLE = Duration.ofSeconds(15);
 
     private final RabbitMqCluster cluster;
     private final AmqpConnections connections;
@@ -295,9 +301,87 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
         }
     }
 
+    /** Moves the first messages of a queue to another queue of its virtual host; every other action is refused. */
     @Override
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
-        throw StreamReader.refused(NO_BULK);
+        Relay relay = relay(subscription, selection, action);
+        Deadline deadline = Deadlines.current(cluster.options());
+        BulkOutcome outcome = cluster.call(deadline, () -> {
+            RelayPlan plan = plan(relay, deadline);
+            if (plan.bytesRoom().isPresent()) {
+                // The room in bytes is only sampled, so a sample from before the last messages would say too much.
+                awaitSample(relay.target(), deadline);
+                plan = plan(relay, deadline);
+            }
+            return new QueueRelay(
+                            connections,
+                            plan.requireAllowed(),
+                            deadline,
+                            cluster.options().clock())
+                    .run();
+        });
+        return Partial.complete(outcome, List.of(RabbitMqCluster.CLUSTER));
+    }
+
+    @Override
+    public BulkPreview preview(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
+        Relay relay = relay(subscription, selection, action);
+        Deadline deadline = Deadlines.current(cluster.options());
+        return cluster.call(deadline, () -> plan(relay, deadline).preview());
+    }
+
+    private record Relay(ResourceId source, ResourceId target, long maximum) {}
+
+    /** What the arguments ask for, or a refusal before any call to the broker. */
+    private static Relay relay(ResourceId source, Selection selection, MessageAction action) {
+        if (!(action instanceof MessageAction.Move(ResourceId target))
+                || !(selection instanceof Selection.All all)
+                || all.producedAtOrBefore().isPresent()
+                || !isQueue(source)
+                || !isQueue(target)) {
+            throw StreamReader.refused(NO_BULK);
+        }
+        if (all.maximum().isEmpty()) {
+            throw RabbitMqErrors.invalid(
+                    "Give a maximum: a queue that is still being published to would never be finished.");
+        }
+        if (source.path().segments().size() != 2 || target.path().segments().size() != 2) {
+            throw RabbitMqErrors.invalid("A queue is named by its virtual host and its name.");
+        }
+        if (!source.path().segments().getFirst().equals(target.path().segments().getFirst())) {
+            throw RabbitMqErrors.invalid("Both queues must be in the same virtual host.");
+        }
+        if (source.name().equals(target.name())) {
+            throw RabbitMqErrors.invalid("The target is the queue the messages are in.");
+        }
+        return new Relay(source, target, all.maximum().getAsLong());
+    }
+
+    private static boolean isQueue(ResourceId resource) {
+        return RabbitMqKinds.CLASSIC_QUEUE.equals(resource.kind())
+                || RabbitMqKinds.QUORUM_QUEUE.equals(resource.kind());
+    }
+
+    private RelayPlan plan(Relay relay, Deadline deadline) {
+        return RelayPlan.read(cluster, connections, relay.source(), relay.target(), relay.maximum(), deadline);
+    }
+
+    private void awaitSample(ResourceId target, Deadline deadline) {
+        Clock clock = cluster.options().clock();
+        Deadline longest = Deadline.after(LONGEST_SAMPLE, clock);
+        while (!RelayPlan.sampledNow(cluster, connections, target, deadline)) {
+            if (longest.expired(clock) || deadline.remaining(clock).compareTo(SAMPLE_WAIT) <= 0) {
+                throw RabbitMqErrors.precondition(
+                        ErrorReasons.DESTINATION_FULL,
+                        "The room in the target cannot be told while its messages change, and it drops its oldest"
+                                + " messages when it is full.");
+            }
+            try {
+                Thread.sleep(SAMPLE_WAIT);
+            } catch (InterruptedException e) {
+                throw Deadlines.cancelled(RabbitMqCluster.CLUSTER, e);
+            }
+        }
     }
 
     @Override

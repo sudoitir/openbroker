@@ -398,6 +398,11 @@ public final class RabbitMqErrors {
                 null);
     }
 
+    /** The failure for a request that the state of the broker's resources does not allow, found before it was sent. */
+    public static BrokerException precondition(String reason, String message) {
+        return build(Status.FAILED_PRECONDITION, reason, Dispatch.NOT_SENT, Map.of(), message, null);
+    }
+
     /** The failure for a request that cannot be sent as given. */
     public static BrokerException invalid(String message) {
         return build(

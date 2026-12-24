@@ -1,0 +1,713 @@
+package io.github.sudoitir.openbroker.rabbitmq.messaging;
+
+import com.rabbitmq.client.AMQP;
+import com.rabbitmq.client.Channel;
+import com.rabbitmq.client.DefaultConsumer;
+import com.rabbitmq.client.Envelope;
+import com.rabbitmq.client.GetResponse;
+import com.rabbitmq.client.ShutdownSignalException;
+import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
+import java.io.IOException;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NavigableMap;
+import java.util.Optional;
+import java.util.TreeMap;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import org.jspecify.annotations.Nullable;
+
+/**
+ * One move of messages from a queue to another: it consumes from the source, publishes each message unchanged to the
+ * target in confirm mode with the mandatory flag, and acknowledges it only after the target's confirm. So a message is
+ * in the source, in the target or, after an interruption, in both, and never in neither.
+ *
+ * <p>What the class keeps to:
+ *
+ * <ul>
+ *   <li><b>The bound.</b> The broker gives a consumer as many messages as it has acknowledged plus its prefetch, so
+ *       {@link #acknowledgeConfirmed} holds an acknowledgement back that would bring more than the limit.
+ *   <li><b>A publish has the number of its delivery.</b> Both count from 1 on this channel, and each delivery is
+ *       published once and in order; from the first message that is not published, none is.
+ *   <li><b>The last acknowledgement.</b> A quorum queue's channel drops acknowledgements it has not passed on when it
+ *       closes, and those messages come back. An acknowledgement is known to be done when a later call on the channel
+ *       that the queue answers in order has returned: for a classic queue a passive declare, for a quorum queue a
+ *       {@code basic.get}, which would take a message, so it is asked only when the source is thought to be empty.
+ *       Without that answer the outcome says that messages may be repeated.
+ * </ul>
+ *
+ * <p>The work runs on a thread of its own, so a write that the broker does not read (it stops reading from publishers
+ * when it is short of memory or disk) cannot hold the caller past the deadline.
+ */
+final class QueueRelay {
+
+    private static final int NO_ROUTE = 312;
+    private static final Duration IDLE = Duration.ofMillis(100);
+    /** How long a move that is stopping waits for a confirm when none arrives. */
+    private static final Duration LAST_CONFIRMS = Duration.ofSeconds(10);
+
+    /** How long a cancelled call waits for the move to settle. */
+    private static final Duration CANCEL = Duration.ofSeconds(15);
+
+    private static final Duration LONGEST_RESERVE = Duration.ofSeconds(5);
+    /** Acknowledgements sent in a row before the queue is asked something, so that none waits in the channel. */
+    private static final int ACKS_IN_A_ROW = 16;
+
+    /** The broker says the same of a deleted queue and of one whose node is down, which comes back with its messages. */
+    private static final String GONE = "The source was deleted, or its node is down.";
+
+    private static final Count SOURCE_GONE = Count.unavailable(GONE);
+    private static final String TARGET_GONE = "The target was deleted, or its node is down.";
+
+    private static final long HEADER_GUESS = 100;
+    /** Headers a broker can be configured to add to every message it takes: its own name and the time. */
+    private static final int ADDED_HEADERS = 2;
+
+    private static final String DEATH = "x-death";
+    private static final String FIRST_DEATH = "x-first-death-";
+    private static final String LAST_DEATH = "x-last-death-";
+    private static final List<String> NEVER_COPIED = List.of("CC", "BCC", "x-delivery-count", "x-acquired-count");
+
+    private sealed interface Event {
+        record Delivered(long tag, AMQP.BasicProperties properties, byte[] body) implements Event {}
+
+        record Confirmed(long number, boolean multiple, boolean taken) implements Event {}
+
+        record Returned(int code, byte[] body) implements Event {}
+
+        /** No more deliveries: {@code byBroker} when the queue went away, else the answer to our cancel. */
+        record ConsumerEnded(boolean byBroker) implements Event {}
+
+        record Lost(ShutdownSignalException signal) implements Event {}
+    }
+
+    private enum State {
+        /** Not published. */
+        KEPT,
+        /** Published, not confirmed yet. */
+        SENT,
+        CONFIRMED,
+        REFUSED
+    }
+
+    /** A message in hand: delivered and not acknowledged. */
+    private static final class Held {
+        private final int length;
+        private final int hash;
+        private State state = State.KEPT;
+
+        Held(byte[] body) {
+            this.length = body.length;
+            this.hash = Arrays.hashCode(body);
+        }
+
+        boolean is(byte[] body) {
+            return body.length == length && Arrays.hashCode(body) == hash;
+        }
+    }
+
+    private final AmqpConnections connections;
+    private final RelayPlan plan;
+    private final Deadline deadline;
+    private final Clock clock;
+    private final Duration reserve;
+    private final long limit;
+    private final String queue;
+    private final BlockingQueue<Event> events = new LinkedBlockingQueue<>();
+    private final NavigableMap<Long, Held> held = new TreeMap<>();
+
+    /** Set by the caller's thread: stop and settle. */
+    private volatile boolean cancelled;
+    /** Set by the caller's thread when it no longer waits: publish and acknowledge nothing more. */
+    private volatile boolean abandoned;
+
+    private volatile long delivered;
+    private volatile long acknowledged;
+
+    private @Nullable Channel channel;
+    private @Nullable String consumer;
+    private boolean consumerEnded = true;
+    private int prefetch;
+    private long outstanding;
+    private long bytesLeft;
+    /** The number of the first message the broker returned, and how many it returned. */
+    private long firstReturned = Long.MAX_VALUE;
+
+    private long returned;
+    private @Nullable BulkEnd end;
+    private String reason = "";
+    private @Nullable BrokerException failure;
+
+    QueueRelay(AmqpConnections connections, RelayPlan plan, Deadline deadline, Clock clock) {
+        this.connections = connections;
+        this.plan = plan;
+        this.deadline = deadline;
+        this.clock = clock;
+        Duration quarter = deadline.remaining(clock).dividedBy(4);
+        this.reserve = quarter.compareTo(LONGEST_RESERVE) < 0 ? quarter : LONGEST_RESERVE;
+        this.limit = plan.limit();
+        this.queue = plan.source().name();
+        this.bytesLeft = plan.bytesRoom().orElse(Long.MAX_VALUE);
+    }
+
+    /**
+     * Moves until the limit, the end of the source, a refusal or the deadline. An interrupt of the calling thread stops
+     * it and settles what is in hand; the flag stays set. Fails only when it moved nothing and nothing is in doubt.
+     */
+    BulkOutcome run() {
+        if (plan.ready() == 0) {
+            return new BulkOutcome(0, List.of(), "", BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, false);
+        }
+        CompletableFuture<BulkOutcome> result = new CompletableFuture<>();
+        Thread.ofPlatform().daemon().name("openbroker-rabbitmq-move").start(() -> {
+            try {
+                result.complete(work());
+            } catch (RuntimeException | Error e) {
+                result.completeExceptionally(e);
+            }
+        });
+        boolean interrupted = false;
+        Deadline until = deadline;
+        try {
+            while (true) {
+                try {
+                    return result.get(until.remaining(clock).toMillis(), TimeUnit.MILLISECONDS);
+                } catch (InterruptedException _) {
+                    interrupted = true;
+                    cancelled = true;
+                    Deadline settled = Deadline.after(CANCEL, clock);
+                    until = settled.at().isBefore(until.at()) ? settled : until;
+                } catch (TimeoutException _) {
+                    return abandon(interrupted ? BulkEnd.CANCELLED : BulkEnd.DEADLINE);
+                } catch (ExecutionException e) {
+                    throw LinkEnv.failure(e.getCause(), Optional.of(plan.source()));
+                }
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    /** Stops waiting for a broker that does not answer: what is in hand cannot be placed. */
+    private BulkOutcome abandon(BulkEnd why) {
+        abandoned = true;
+        long done = acknowledged;
+        long unknown = Math.max(0, delivered - done);
+        String text = "The broker did not answer in time.";
+        return new BulkOutcome(done, List.of(), text, why, Count.unavailable(text), unknown, done + unknown > 0);
+    }
+
+    private BulkOutcome work() {
+        BulkOutcome outcome;
+        try {
+            open();
+            outcome = move();
+        } catch (IOException | ShutdownSignalException e) {
+            outcome = lost(e);
+        } catch (InterruptedException e) {
+            // Nobody interrupts this thread; a stop is asked for with a flag.
+            Thread.currentThread().interrupt();
+            outcome = lost(e);
+        } finally {
+            close();
+        }
+        BrokerException cause = failure;
+        if (cause != null && outcome.done() == 0 && outcome.unknown() == 0) {
+            throw cause;
+        }
+        return outcome;
+    }
+
+    private void open() throws IOException {
+        Channel opened = connections
+                .connection(plan.source().path().segments().getFirst(), deadline)
+                .createChannel();
+        if (opened == null) {
+            throw new IOException("RabbitMQ gave no channel: the connection's limit is reached.");
+        }
+        channel = opened;
+        opened.addShutdownListener(signal -> events.add(new Event.Lost(signal)));
+        opened.addConfirmListener(
+                (number, multiple) -> events.add(new Event.Confirmed(number, multiple, true)),
+                (number, multiple) -> events.add(new Event.Confirmed(number, multiple, false)));
+        opened.addReturnListener(back -> events.add(new Event.Returned(back.getReplyCode(), back.getBody())));
+        opened.confirmSelect();
+    }
+
+    private Channel channel() {
+        Channel open = channel;
+        if (open == null) {
+            throw new IllegalStateException("The move has no channel");
+        }
+        return open;
+    }
+
+    private BulkOutcome move() throws IOException, InterruptedException {
+        while (true) {
+            consume();
+            while (end == null && delivered < limit && !drained()) {
+                checkTime();
+            }
+            if (end == null) {
+                cancel();
+                awaitConfirms(null);
+            }
+            if (end != null) {
+                return stop();
+            }
+            acknowledgeAll();
+            if (delivered == limit) {
+                return finished();
+            }
+            // Every acknowledgement is ahead of this call in the queue, so its answer is also theirs.
+            GetResponse next = channel().basicGet(queue, false);
+            if (next == null) {
+                return outcome(BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, false);
+            }
+            handle(new Event.Delivered(next.getEnvelope().getDeliveryTag(), next.getProps(), next.getBody()));
+            awaitConfirms(null);
+            if (end != null) {
+                return stop();
+            }
+            acknowledgeAll();
+            if (delivered == limit) {
+                return finished();
+            }
+        }
+    }
+
+    /** Handles the next event; true when none came, all is confirmed and the source has nothing ready. */
+    private boolean drained() throws IOException, InterruptedException {
+        Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+        if (event != null) {
+            handle(event);
+            acknowledgeConfirmed(Math.max(1, prefetch / 2));
+            return false;
+        }
+        if (outstanding > 0) {
+            return false;
+        }
+        acknowledgeConfirmed(1);
+        return ready() == 0;
+    }
+
+    private void checkTime() {
+        if (end == null && cancelled) {
+            end(BulkEnd.CANCELLED, "The move was cancelled.");
+        } else if (end == null && deadline.remaining(clock).compareTo(reserve) <= 0) {
+            end(BulkEnd.DEADLINE, "The time of the call was used up.");
+        }
+    }
+
+    /** Everything up to the limit is moved: says what is left, and whether the last acknowledgements are known. */
+    private BulkOutcome finished() throws IOException {
+        long ready = ready();
+        boolean known = !plan.quorum();
+        if (!known && ready == 0 && plan.consumers() == 0) {
+            GetResponse next = channel().basicGet(queue, false);
+            known = next == null;
+            if (next != null) {
+                // It arrived just now, so giving it back is its first delivery.
+                channel().basicNack(next.getEnvelope().getDeliveryTag(), false, true);
+                ready = 1;
+            }
+        }
+        if (delivered == plan.maximum()) {
+            return outcome(BulkEnd.COMPLETE, Count.exact(0), 0, !known);
+        }
+        if (ready == 0) {
+            return outcome(BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, !known);
+        }
+        reason = "The target has no more room, and it would drop its oldest messages.";
+        return outcome(BulkEnd.TARGET_REFUSED, left(ready, 0), 0, !known);
+    }
+
+    // ---- the source ----------------------------------------------------------------------------
+
+    private void consume() throws IOException {
+        prefetch = (int) Math.min(plan.window(), limit - delivered);
+        consumerEnded = false;
+        channel().basicQos(prefetch);
+        consumer = channel().basicConsume(queue, false, new DefaultConsumer(channel()) {
+            @Override
+            public void handleDelivery(String tag, Envelope envelope, AMQP.BasicProperties properties, byte[] body) {
+                events.add(new Event.Delivered(envelope.getDeliveryTag(), properties, body));
+            }
+
+            @Override
+            public void handleCancelOk(String tag) {
+                events.add(new Event.ConsumerEnded(false));
+            }
+
+            @Override
+            public void handleCancel(String tag) {
+                events.add(new Event.ConsumerEnded(true));
+            }
+        });
+    }
+
+    private void cancel() throws IOException {
+        String tag = consumer;
+        if (tag != null && !consumerEnded) {
+            consumer = null;
+            channel().basicCancel(tag);
+        }
+    }
+
+    private long ready() throws IOException {
+        return channel().queueDeclarePassive(queue).getMessageCount();
+    }
+
+    /**
+     * Acknowledges what is confirmed without a gap, when it is at least {@code least} messages or all that may be. One
+     * frame covers them all: a channel holds acknowledgements back when it has many frames on the way.
+     */
+    private void acknowledgeConfirmed(int least) throws IOException {
+        long confirmed = acknowledged;
+        for (Map.Entry<Long, Held> entry : held.entrySet()) {
+            if (entry.getValue().state != State.CONFIRMED) {
+                break;
+            }
+            confirmed = entry.getKey();
+        }
+        long highest = limit - prefetch;
+        long upTo = Math.min(confirmed, highest);
+        if (upTo > acknowledged && (upTo - acknowledged >= least || upTo == highest)) {
+            settle(upTo);
+        }
+    }
+
+    /** Acknowledges everything delivered. Only when all of it is confirmed and no consumer would be given more. */
+    private void acknowledgeAll() throws IOException {
+        if (delivered > acknowledged) {
+            settle(delivered);
+        }
+    }
+
+    private void settle(long upTo) throws IOException {
+        acknowledge(upTo, true);
+        acknowledged = upTo;
+    }
+
+    private void acknowledge(long tag, boolean allBefore) throws IOException {
+        if (abandoned) {
+            throw new IOException("The caller no longer waits.");
+        }
+        channel().basicAck(tag, allBefore);
+        if (allBefore) {
+            held.headMap(tag, true).clear();
+        } else {
+            held.remove(tag);
+        }
+    }
+
+    // ---- events --------------------------------------------------------------------------------
+
+    private void handle(Event event) throws IOException {
+        switch (event) {
+            case Event.Delivered message -> delivered(message);
+            case Event.Confirmed confirm -> confirmed(confirm);
+            case Event.Returned back -> returned(back);
+            case Event.ConsumerEnded ended -> {
+                consumerEnded = true;
+                if (ended.byBroker()) {
+                    end(BulkEnd.SOURCE_GONE, GONE);
+                }
+            }
+            case Event.Lost gone -> throw new IOException(gone.signal());
+        }
+    }
+
+    private void delivered(Event.Delivered message) throws IOException {
+        Held mine = new Held(message.body());
+        held.put(message.tag(), mine);
+        delivered = message.tag();
+        checkTime();
+        if (end != null) {
+            return;
+        }
+        String user = message.properties().getUserId();
+        if (user != null && !plan.impersonates() && !plan.account().equals(Optional.of(user))) {
+            end(
+                    BulkEnd.MESSAGE_REFUSED,
+                    "The next message names another user as its sender (user-id), and RabbitMQ takes such a message only"
+                            + " from that user or from an account with the impersonator tag.");
+            return;
+        }
+        long size = size(message);
+        if (size > bytesLeft) {
+            end(BulkEnd.TARGET_REFUSED, "The target has no more room, and it would drop its oldest messages.");
+            return;
+        }
+        if (abandoned) {
+            throw new IOException("The caller no longer waits.");
+        }
+        bytesLeft -= size;
+        mine.state = State.SENT;
+        outstanding++;
+        channel().basicPublish("", plan.target().name(), true, properties(message.properties()), message.body());
+    }
+
+    /**
+     * What the message takes from a limit in bytes, at the most. A classic queue counts the body; a quorum queue of a
+     * later release also counts the properties, and guesses {@link #HEADER_GUESS} for each header when the broker changed them.
+     */
+    private long size(Event.Delivered message) throws IOException {
+        if (plan.bytesRoom().isEmpty()) {
+            return 0;
+        }
+        AMQP.BasicProperties properties = message.properties();
+        int headers =
+                properties.getHeaders() == null ? 0 : properties.getHeaders().size();
+        long encoded = properties.toFrame(1, message.body().length).size();
+        return message.body().length + Math.max(encoded, HEADER_GUESS * (headers + ADDED_HEADERS));
+    }
+
+    /** The message's properties as they are, without the headers that would act again in the target. */
+    private AMQP.BasicProperties properties(AMQP.BasicProperties properties) {
+        Map<String, Object> headers = properties.getHeaders();
+        if (headers == null || headers.keySet().stream().noneMatch(this::removed)) {
+            return properties;
+        }
+        Map<String, Object> kept = new HashMap<>(headers);
+        kept.keySet().removeIf(this::removed);
+        return properties.builder().headers(kept).build();
+    }
+
+    private boolean removed(String header) {
+        return NEVER_COPIED.contains(header)
+                || !plan.keepsDeathHistory()
+                        && (header.equals(DEATH) || header.startsWith(FIRST_DEATH) || header.startsWith(LAST_DEATH));
+    }
+
+    private void confirmed(Event.Confirmed confirm) {
+        Map<Long, Held> answered = confirm.multiple()
+                ? held.headMap(confirm.number(), true)
+                : held.subMap(confirm.number(), true, confirm.number(), true);
+        for (Held message : answered.values()) {
+            if (message.state == State.SENT) {
+                message.state = confirm.taken() ? State.CONFIRMED : State.REFUSED;
+                outstanding--;
+            }
+        }
+        if (!confirm.taken()) {
+            end(BulkEnd.TARGET_REFUSED, "The target refused a message: it is full, or it cannot take messages now.");
+        }
+    }
+
+    /**
+     * The target is gone. A return does not carry the message's number, and the broker confirms a returned message like
+     * any other, so from the first message that equals it on, no confirm is believed.
+     */
+    private void returned(Event.Returned back) {
+        returned++;
+        if (firstReturned == Long.MAX_VALUE) {
+            long first = Long.MAX_VALUE;
+            for (Map.Entry<Long, Held> entry : held.entrySet()) {
+                if (entry.getValue().state == State.SENT) {
+                    first = Math.min(first, entry.getKey());
+                    if (entry.getValue().is(back.body())) {
+                        first = entry.getKey();
+                        break;
+                    }
+                }
+            }
+            firstReturned = first;
+        }
+        if (end == null || end == BulkEnd.TARGET_REFUSED) {
+            targetGone(
+                    back.code() == NO_ROUTE
+                            ? TARGET_GONE
+                            : "RabbitMQ returned a message with code " + back.code() + ".");
+        }
+    }
+
+    private void end(BulkEnd why, String text) {
+        if (end == null) {
+            end = why;
+            reason = text;
+        }
+    }
+
+    // ---- the end -------------------------------------------------------------------------------
+
+    /**
+     * Handles events until the consumer has ended and every publish is confirmed. With {@code patience}, gives up when
+     * nothing arrives for that long.
+     */
+    private void awaitConfirms(@Nullable Duration patience) throws IOException, InterruptedException {
+        long quietSince = System.nanoTime();
+        while (!consumerEnded || outstanding > 0) {
+            if (patience == null) {
+                checkTime();
+                if (end != null) {
+                    return;
+                }
+            } else if (System.nanoTime() - quietSince > patience.toNanos()) {
+                return;
+            }
+            Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+            if (event != null) {
+                handle(event);
+                quietSince = System.nanoTime();
+            }
+        }
+    }
+
+    /** Stopped before the end: waits for the confirms on the way, acknowledges what is moved and gives the rest back. */
+    private BulkOutcome stop() throws IOException, InterruptedException {
+        cancel();
+        awaitConfirms(LAST_CONFIRMS);
+        long before = acknowledged;
+        acknowledgeMoved();
+        long unknown = unknown();
+        if (end == BulkEnd.SOURCE_GONE) {
+            return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
+        }
+        // For a classic queue the answer also says that the acknowledgements are done.
+        long ready = ready() + held.size();
+        if (!held.isEmpty() && plan.nackReturns()) {
+            channel().basicNack(held.lastKey(), true, true);
+        }
+        if (end == BulkEnd.TARGET_REFUSED && targetGone()) {
+            targetGone(TARGET_GONE);
+        }
+        boolean known = acknowledged == before || !plan.quorum();
+        return outcome(end == null ? BulkEnd.PARTIAL : end, left(ready, unknown), unknown, unknown > 0 || !known);
+    }
+
+    /**
+     * Acknowledges every message that is known to be in the target: up to the first that is not with one frame, and
+     * those after it one by one.
+     */
+    private void acknowledgeMoved() throws IOException {
+        long unbroken = 0;
+        for (Map.Entry<Long, Held> entry : held.entrySet()) {
+            if (!moved(entry)) {
+                break;
+            }
+            unbroken = entry.getKey();
+        }
+        long moved = acknowledged;
+        if (unbroken > 0) {
+            moved += held.headMap(unbroken, true).size();
+            acknowledge(unbroken, true);
+            acknowledged = moved;
+        }
+        int row = 0;
+        for (Map.Entry<Long, Held> entry : List.copyOf(held.entrySet())) {
+            if (moved(entry)) {
+                acknowledge(entry.getKey(), false);
+                acknowledged = ++moved;
+                if (++row % ACKS_IN_A_ROW == 0) {
+                    ready();
+                }
+            }
+        }
+    }
+
+    /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
+    private boolean targetGone() {
+        try {
+            new AmqpCalls(connections, clock)
+                    .queueDeclarePassive(
+                            plan.target().path().segments().getFirst(),
+                            plan.target().name(),
+                            deadline);
+            return false;
+        } catch (BrokerException e) {
+            return e.status() == Status.NOT_FOUND;
+        }
+    }
+
+    private void targetGone(String text) {
+        end = BulkEnd.TARGET_GONE;
+        reason = text;
+    }
+
+    private boolean moved(Map.Entry<Long, Held> entry) {
+        return entry.getValue().state == State.CONFIRMED && entry.getKey() < firstReturned;
+    }
+
+    /** Of the messages still in hand, how many may be in the target: published, and neither confirmed nor refused. */
+    private long unknown() {
+        long before = 0;
+        long after = 0;
+        for (Map.Entry<Long, Held> entry : held.entrySet()) {
+            State state = entry.getValue().state;
+            if (entry.getKey() >= firstReturned && (state == State.SENT || state == State.CONFIRMED)) {
+                after++;
+            } else if (state == State.SENT) {
+                before++;
+            }
+        }
+        // The broker returned some of those after the first return; when it is all of them, none is in doubt.
+        return before + Math.max(0, after - returned);
+    }
+
+    private Count left(long ready, long unknown) {
+        return Count.estimate(Math.max(0, Math.min(plan.maximum() - acknowledged - unknown, ready)));
+    }
+
+    private BulkOutcome outcome(BulkEnd why, Count left, long unknown, boolean mayRepeat) {
+        return new BulkOutcome(
+                acknowledged, List.of(), reason, why, left, unknown, mayRepeat && acknowledged + unknown > 0);
+    }
+
+    /** The channel is gone. The broker gives back what was not acknowledged, whether or not the target has it. */
+    private BulkOutcome lost(Exception cause) {
+        BrokerException because = LinkEnv.failure(cause, Optional.empty());
+        failure = because;
+        long unknown = 0;
+        for (Held message : held.values()) {
+            if (message.state == State.SENT || message.state == State.CONFIRMED) {
+                unknown++;
+            }
+        }
+        if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0) {
+            // The account may not read the source or publish to the target, so the broker took none of them.
+            unknown = 0;
+        }
+        if (because.status() == Status.NOT_FOUND) {
+            reason = GONE;
+            return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
+        }
+        String text = because.getMessage() == null ? "The connection was lost." : because.getMessage();
+        return new BulkOutcome(
+                acknowledged,
+                List.of(),
+                text,
+                BulkEnd.LINK_LOST,
+                Count.unavailable("The connection was lost before the source could be counted."),
+                unknown,
+                acknowledged + unknown > 0);
+    }
+
+    private void close() {
+        Channel open = channel;
+        try {
+            if (open != null && open.isOpen()) {
+                open.close();
+            }
+        } catch (IOException | TimeoutException | ShutdownSignalException _) {
+            // The channel is gone either way.
+        }
+    }
+}
