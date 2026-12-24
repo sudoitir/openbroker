@@ -85,7 +85,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -101,6 +103,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -667,9 +670,7 @@ public abstract class OpenBrokerTck {
                 sendNumbered(id, i);
             }
 
-            PeekResult peek = connection
-                    .messages()
-                    .peek(id, Scope.whole(), new PeekRequest(3, 1024, Set.of(PeekEffect.values())));
+            PeekResult peek = peek(id, 3);
 
             assertTheseMessages(peek.messages(), 0, 1, 2);
             assertThat(peek.effects()).contains(PeekEffect.REDELIVERED);
@@ -677,8 +678,43 @@ public abstract class OpenBrokerTck {
             List<Message> left = new ArrayList<>(take(transport, id));
             left.sort(Comparator.comparing(m -> m.headers().correlationId().orElse("")));
             assertTheseMessages(left, 0, 1, 2, 3, 4);
+            // What an application that gives up by the delivery count sees has to be what the peek said.
+            boolean counted = left.subList(0, 3).stream().anyMatch(m -> deliveries(m) > deliveries(left.getLast()));
+            assertThat(peek.effects().contains(PeekEffect.DELIVERY_COUNTED))
+                    .as("the next consumer sees one more delivery: " + counted)
+                    .isEqualTo(counted);
         } finally {
             delete(id);
+        }
+    }
+
+    private static int deliveries(Message message) {
+        return message.headers().deliveryCount().orElse(1);
+    }
+
+    /** Peeks without any consent, and when that is refused with the consent the refusal asks for, and no other. */
+    private PeekResult peek(ResourceId id, int limit) {
+        try {
+            return connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024));
+        } catch (BrokerException e) {
+            assertThat(e.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED);
+            Set<PeekEffect> needed = Arrays.stream(
+                            e.info().metadata().get(ErrorReasons.EFFECTS).split(","))
+                    .map(PeekEffect::valueOf)
+                    .collect(Collectors.toSet());
+            assertThat(needed).isNotEmpty();
+            for (PeekEffect missing : needed) {
+                Set<PeekEffect> others = new HashSet<>(needed);
+                others.remove(missing);
+                assertThatThrownBy(() ->
+                                connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024, others)))
+                        .isInstanceOfSatisfying(
+                                BrokerException.class,
+                                refused -> assertThat(refused.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED));
+            }
+            PeekResult peek = connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024, needed));
+            assertThat(peek.effects()).containsAll(needed);
+            return peek;
         }
     }
 
@@ -697,7 +733,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aBoundedMoveTakesTheFirstMessagesUnchanged() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
@@ -733,7 +769,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMoveOfMoreThanThereIsEndsWithTheSource() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
@@ -755,7 +791,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMoveToAMissingTargetTakesNothing() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         try {
@@ -775,7 +811,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMaximumThatTheDriverCannotKeepIsRefused() {
-        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.MOVE_ALL_MESSAGES));
+        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.MOVE_FIRST_MESSAGES));
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
         try {

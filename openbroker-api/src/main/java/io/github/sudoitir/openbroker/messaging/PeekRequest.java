@@ -8,7 +8,7 @@ import java.util.Set;
  *
  * @param limit the most messages to show, at most {@link #MAX_MESSAGES}: while they are shown nobody else gets them
  * @param maxBodyBytes the most body bytes to return per message; a longer body is cut and marked truncated
- * @param accepted the effects the caller accepts. The driver refuses a peek with an effect that is not here, before it
+ * @param accepted the effects the caller accepts, named one by one: {@link PeekEffect} gets new values. The driver refuses a peek with an effect that is not here, before it
  *     takes a message
  */
 @Incubating
@@ -27,7 +27,7 @@ public record PeekRequest(int limit, long maxBodyBytes, Set<PeekEffect> accepted
         accepted = Set.copyOf(accepted);
     }
 
-    /** A peek that accepts nothing beyond the mark that the messages were delivered before. */
+    /** A peek that accepts nothing beyond the mark and the count of one more delivery. */
     public PeekRequest(int limit, long maxBodyBytes) {
         this(limit, maxBodyBytes, Set.of());
     }

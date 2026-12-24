@@ -204,7 +204,8 @@ final class RabbitMqOperations implements Operations {
         }
         String why = depth.all() instanceof Count.Unavailable(String reason)
                 ? reason
-                : "Management's count is a few seconds old, and there is no AMQP connection to ask the queue itself.";
+                : "What its consumers hold was last counted a few seconds ago, or there is no AMQP connection to ask"
+                        + " the queue itself.";
         throw Writes.refused(
                 Status.FAILED_PRECONDITION,
                 ErrorReasons.PRECONDITION_FAILED,

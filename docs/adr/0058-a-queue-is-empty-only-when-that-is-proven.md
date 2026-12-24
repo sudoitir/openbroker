@@ -21,8 +21,8 @@ deleted queues with messages in them.
 
 ## Decision
 
-- **A quorum queue's 0 needs a second witness**: an answer that was not slow, and a last sample that also says 0. Otherwise the
-  count is the sample's, as an estimate, or unavailable. It is never 0.
+- **A quorum queue's 0 needs a leader**, the same one before and after the answer, as ADR-0056 says. Otherwise the count is the
+  sample's, as an estimate, or unavailable. It is never 0.
 - **`Delete` with `ifEmpty` needs an exact 0** on a quorum queue or a stream. What cannot be told is refused with its reason. A
   quorum queue with consumers is refused as well, because what they hold is only in the sample. A stream is read from its start.
 - **A purge reports how many messages were ready just before it**, asked of the queue, and no number when that is not known.
@@ -30,9 +30,10 @@ deleted queues with messages in them.
 
 ## Consequences
 
-- After a quorum queue was emptied, its count is an estimate of the old number for up to 5 seconds, and it is not deleted as empty.
+- After a quorum queue was emptied, its count is an estimate for up to 5 seconds, because somebody may hold what was in it, and it is
+  not deleted as empty.
 - Without an AMQP endpoint a quorum queue or a stream is never deleted as empty. A delete without the condition works.
-- A quorum queue that got its first messages and lost its leader within the same 5 seconds is still counted as empty before
-  4.4, where management does not say that no member is online.
+- Who took a message without being a consumer (`basic.get`) in the last 5 seconds, from a queue that no sample saw filled, is not
+  seen, and the queue can then be deleted as empty.
 - A stream that delivers nothing for a second, and has no sampled messages, counts as empty.
 - Messages that come between the check and the delete are lost, as with any check before an action.

@@ -36,7 +36,15 @@ peek at a queue that drops a message the first time it is given back.
 
 #### Scenario: A peek that counts as a delivery
 - **WHEN** a quorum queue with a delivery limit is peeked at on 4.2 and the request accepts nothing
-- **THEN** the peek is refused with `EFFECT_NOT_ACCEPTED` naming `DELIVERY_COUNTED`, and no message is taken
+- **THEN** the peek is refused with `EFFECT_NOT_ACCEPTED` naming `DELIVERY_LIMIT_USED`, and no message is taken
+
+#### Scenario: The next consumer sees the peek
+- **WHEN** a quorum queue is peeked at on any release
+- **THEN** the result names `DELIVERY_COUNTED`, because the messages' delivery count went up
+
+#### Scenario: A stream named as a queue
+- **WHEN** a stream is peeked at under the name of a classic queue
+- **THEN** the peek is refused, and the shared connection stays open
 
 #### Scenario: A negative delivery limit on 3.13
 - **WHEN** a quorum queue with a delivery limit of -1 is peeked at on 3.13, whatever the request accepts

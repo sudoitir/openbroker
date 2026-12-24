@@ -3,6 +3,7 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.endsWith;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -30,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Supplier;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** A cluster, a management client, and an AMQP connection and channel that are mocks, shared by the messaging tests. */
@@ -69,6 +71,14 @@ final class MessagingMocks {
     void info(String json) {
         when(management.get(anyString(), anyMap(), any(), anyString()))
                 .thenReturn(new ManagementClient.Response(JSON.readTree(json), Optional.empty()));
+    }
+
+    /** The only member of the quorum queue is in {@code state}. */
+    void member(String state) {
+        JsonNode members = JSON.readTree("[{\"Node Name\":\"a\",\"Raft State\":\"" + state
+                + "\",\"Term\":1,\"Last Log Index\":5,\"Last Applied\":5}]");
+        when(management.get(endsWith("/status"), anyMap(), any(), anyString()))
+                .thenReturn(new ManagementClient.Response(members, Optional.empty()));
     }
 
     /** Each {@code basicConsume} delivers the stream messages whose offset is at or after its argument, up to {@code offsets}. */

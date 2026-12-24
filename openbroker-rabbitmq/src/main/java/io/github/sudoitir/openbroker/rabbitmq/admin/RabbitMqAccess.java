@@ -90,8 +90,8 @@ final class RabbitMqAccess implements Access {
         if (Capability.RECEIVE.equals(capability)) {
             return receive(resource);
         }
-        if (Capability.MOVE_ALL_MESSAGES.equals(capability)) {
-            return moveAll(resource);
+        if (Capability.MOVE_FIRST_MESSAGES.equals(capability)) {
+            return moveFirst(resource);
         }
         if (Capability.MOVE_MESSAGES.equals(capability)
                 || Capability.COPY_MESSAGES.equals(capability)
@@ -144,7 +144,7 @@ final class RabbitMqAccess implements Access {
         out.put(Capability.RECEIVE, receive(Optional.empty()));
         Assessment cannotTake = Assessment.unavailable(CANNOT_TAKE, Optional.empty());
         out.put(Capability.MOVE_MESSAGES, cannotTake);
-        out.put(Capability.MOVE_ALL_MESSAGES, moveAll(Optional.empty()));
+        out.put(Capability.MOVE_FIRST_MESSAGES, moveFirst(Optional.empty()));
         out.put(Capability.COPY_MESSAGES, cannotTake);
         out.put(Capability.DELETE_MESSAGES, cannotTake);
         if (read.available()) {
@@ -346,7 +346,7 @@ final class RabbitMqAccess implements Access {
         return hasData() ? Assessment.unknown(NOT_TRIED) : noData();
     }
 
-    private Assessment moveAll(Optional<ResourceId> resource) {
+    private Assessment moveFirst(Optional<ResourceId> resource) {
         if (resource.isPresent() && RabbitMqKinds.STREAM.equals(resource.get().kind())) {
             return Assessment.unavailable("A stream keeps its messages.", Optional.empty());
         }

@@ -34,9 +34,12 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** What a peek asks consent for, by release and by limit, and what it does when the broker fails or is silent. */
 class QueuePeekTest {
+
+    private String kind = "rabbitmq.quorum-queue";
 
     private static final int MIB = 1024 * 1024;
 
@@ -72,7 +75,7 @@ class QueuePeekTest {
         return new QueuePeek(
                         mocks.cluster,
                         mocks.connections,
-                        ResourceId.of("rabbitmq.quorum-queue", "/", "q"),
+                        ResourceId.of(kind, "/", "q"),
                         new PeekRequest(limit, 16, Set.of(accepted)),
                         Deadline.after(time, Clock.systemUTC()))
                 .run();
@@ -80,6 +83,19 @@ class QueuePeekTest {
 
     private PeekResult peek(PeekEffect... accepted) {
         return peek(5, Duration.ofSeconds(10), accepted);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"type\":\"stream\"}", "{\"type\":\"classic\"}", "{}"})
+    void aQueueOfAnotherTypeOrOfNoneIsNotTouched(String info) throws IOException {
+        release("4.4");
+        messages(1, 1);
+        mocks.info(info);
+
+        assertThatThrownBy(this::peek)
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED));
+        verify(mocks.channel, never()).basicGet(anyString(), anyBoolean());
     }
 
     /** {@code none}: no consent needed; {@code consent}: only with it; {@code never}: refused in any case. */
@@ -108,7 +124,7 @@ class QueuePeekTest {
                 + "}}");
 
         if (answer.equals("none")) {
-            assertThat(peek().effects()).containsExactly(PeekEffect.REDELIVERED);
+            assertThat(peek().effects()).containsExactlyInAnyOrder(PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED);
             return;
         }
         boolean never = answer.equals("never");
@@ -123,7 +139,7 @@ class QueuePeekTest {
             assertThatThrownBy(() -> peek(PeekEffect.values())).isInstanceOf(BrokerException.class);
             verify(mocks.channel, never()).basicGet(anyString(), anyBoolean());
         } else {
-            assertThat(peek(PeekEffect.values()).effects()).contains(PeekEffect.DELIVERY_COUNTED);
+            assertThat(peek(PeekEffect.DELIVERY_LIMIT_USED).effects()).contains(PeekEffect.DELIVERY_LIMIT_USED);
         }
     }
 
@@ -139,6 +155,7 @@ class QueuePeekTest {
                         BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED));
         verify(mocks.channel, never()).basicGet(anyString(), anyBoolean());
 
+        kind = "rabbitmq.classic-queue";
         mocks.info("{\"type\":\"classic\"}");
         assertThat(peek().messages()).hasSize(1);
     }
@@ -159,6 +176,7 @@ class QueuePeekTest {
     @Test
     void largeMessagesEndThePeekEarly() throws IOException {
         release("4.4");
+        kind = "rabbitmq.classic-queue";
         mocks.info("{\"type\":\"classic\",\"effective_policy_definition\":{}}");
         messages(9, 9 * MIB);
 
@@ -179,7 +197,7 @@ class QueuePeekTest {
 
         assertThat(peek.messages()).hasSize(1);
         assertThat(peek.behind()).isInstanceOf(Count.Unavailable.class);
-        assertThat(peek.effects()).contains(PeekEffect.DELIVERY_COUNTED);
+        assertThat(peek.effects()).contains(PeekEffect.DELIVERY_LIMIT_USED);
     }
 
     @Test

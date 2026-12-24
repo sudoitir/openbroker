@@ -16,8 +16,8 @@ import java.util.Optional;
 import tools.jackson.databind.JsonNode;
 
 /**
- * What a classic or quorum queue holds. The ready messages come from a passive declare. For a quorum queue its "none" is
- * believed only when the last sample agrees, because a queue without a leader answers the same, at once.
+ * What a classic or quorum queue holds. The ready messages come from a passive declare, which for a quorum queue has to be
+ * {@link QueueCounts#proven}; what consumers hold comes from the last sample.
  */
 final class QueueDepths {
 
@@ -26,8 +26,9 @@ final class QueueDepths {
 
     private static final String READY = "messages_ready";
     private static final String UNACKNOWLEDGED = "messages_unacknowledged";
-    private static final String UNKNOWN = "RabbitMQ does not say how many messages the queue holds: its leader does not"
-            + " answer, or has none of the messages that were there a few seconds ago.";
+    private static final String UNKNOWN =
+            "RabbitMQ does not say how many messages the queue holds: it has no leader that"
+                    + " answers, or this account may not see who leads it.";
 
     private final RabbitMqCluster cluster;
     private final AmqpConnections connections;
@@ -49,17 +50,15 @@ final class QueueDepths {
                 .queueDeclarePassive(vhost, queue.name(), deadline);
         Optional<JsonNode> sample =
                 sample(() -> RabbitMqMessages.queueInfo(cluster, vhost, queue.name(), deadline, operation));
-        return depth(now, sample);
+        // Whatever the caller named it: what a quorum queue says has to be proven.
+        boolean quorum =
+                sample.map(json -> json.path("type").asString("")).orElse("").equals("quorum");
+        return quorum ? quorum(queue, deadline) : depth(now, sample);
     }
 
     private QueueDepth quorum(ResourceId queue, Deadline deadline) {
-        Optional<AMQP.Queue.DeclareOk> now = QueueCounts.read(
-                cluster,
-                connections,
-                queue,
-                true,
-                Deadline.after(ANSWER, cluster.options().clock()),
-                deadline);
+        Optional<AMQP.Queue.DeclareOk> now =
+                QueueCounts.read(cluster, connections, queue, true, ANSWER, deadline, operation);
         Optional<JsonNode> sample = sample(() -> cluster.management()
                 .get(
                         RabbitMqMessages.queuePath(queue.path().segments().getFirst(), queue.name()),
@@ -67,18 +66,16 @@ final class QueueDepths {
                         deadline,
                         operation)
                 .body());
-        if (now.isPresent() && (now.get().getMessageCount() > 0 || now.get().getConsumerCount() > 0)) {
-            return depth(now.get(), sample);
+        long sampledReady = sample.map(json -> json.path(READY).asLong(0)).orElse(0L);
+        if (now.isEmpty()) {
+            long held = sample.map(json -> json.path(UNACKNOWLEDGED).asLong(0)).orElse(0L);
+            return new QueueDepth(sampled(sampledReady), sampled(sampledReady + held), false);
         }
-        long ready = sample.map(json -> json.path(READY).asLong(0)).orElse(0L);
-        boolean leaderless = sample.isEmpty()
-                || sample.get().path("online").isArray()
-                        && sample.get().path("online").isEmpty();
-        if (now.isPresent() && !leaderless && ready == 0) {
-            return depth(now.get(), sample);
-        }
-        long held = sample.map(json -> json.path(UNACKNOWLEDGED).asLong(0)).orElse(0L);
-        return new QueueDepth(sampled(ready), sampled(ready + held), false);
+        QueueDepth depth = depth(now.get(), sample);
+        // Messages that were ready at the last sample and are not now may be held by somebody.
+        return now.get().getMessageCount() == 0 && sampledReady > 0 && depth.all() instanceof Count.Exact(long all)
+                ? new QueueDepth(depth.ready(), Count.estimate(all), depth.consumers())
+                : depth;
     }
 
     /** The number of a sample that may be out of date. None is not a number that it can give. */

@@ -6,6 +6,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalLong;
 
 /** What the settings of two queues would do to messages that move from one to the other: refused, or worth knowing. */
@@ -27,15 +28,18 @@ final class RelayChecks {
         notices.add(new BulkNotice(code, false, text));
     }
 
+    /** Why {@code queue} is not taken for what {@code id} says it is, if so. A type that is not known is another one. */
+    static Optional<String> otherType(String role, ResourceId id, QueueSettings queue) {
+        String type = queue.type();
+        return id.kind().value().equals("rabbitmq." + type + "-queue")
+                ? Optional.empty()
+                : Optional.of("The " + role + " is named as a " + id.kind().value()
+                        + ", and the broker says its type is " + (type.isEmpty() ? "unknown" : type) + ".");
+    }
+
     /** What holds for either queue: it is the kind it is named as, and everything set on it is understood. */
     void either(String role, ResourceId id, QueueSettings queue) {
-        String type = queue.type();
-        if (!id.kind().value().equals("rabbitmq." + type + "-queue")) {
-            refuse(
-                    ErrorReasons.PRECONDITION_FAILED,
-                    "The " + role + " is named as a " + id.kind().value() + ", and the broker says its type is "
-                            + (type.isEmpty() ? "unknown" : type) + ".");
-        }
+        otherType(role, id, queue).ifPresent(why -> refuse(ErrorReasons.PRECONDITION_FAILED, why));
         queue.unknown()
                 .ifPresent(why -> refuse(
                         ErrorReasons.PRECONDITION_FAILED,
@@ -138,6 +142,14 @@ final class RelayChecks {
                     "The target is a classic queue. It keeps messages on one node, and loses those that are not marked"
                             + " persistent when that node restarts.");
         }
+    }
+
+    /** Management has not counted a target that drops its oldest messages, so what is held from it is not known. */
+    void unsampled() {
+        refuse(
+                ErrorReasons.DESTINATION_FULL,
+                "The room in the target is not known yet: the broker has not counted what its consumers hold. It does so"
+                        + " every few seconds.");
     }
 
     /**

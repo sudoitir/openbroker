@@ -306,6 +306,7 @@ class RabbitMqMessagesTest {
     void aQueueWithUnacknowledgedMessagesHasAnEstimate() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
         m.info("{\"messages_unacknowledged\":4}");
+        m.member("leader");
         when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 7, 0));
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
@@ -329,16 +330,21 @@ class RabbitMqMessagesTest {
                 .isEqualTo(Count.estimate(7));
     }
 
-    /** A quorum queue without a leader answers "none" at once; the sample gives it away. */
+    /** A quorum queue that nobody leads answers "none" at once, so then the count is the sample's, and never 0. */
     @ParameterizedTest
-    @CsvSource(delimiter = '|', textBlock = """
-            {"messages_ready":0,"messages_unacknowledged":0,"online":["a"]} | 0
-            {"messages_ready":0,"messages_unacknowledged":0,"online":[]}    |
-            {"messages_ready":8,"messages_unacknowledged":1,"online":["a"]} | 9
-            """)
-    void aQuorumQueueThatSaysNoneIsBelievedOnlyWhenItsSampleAgrees(String sample, Long expected) throws Exception {
+    @CsvSource({
+        // state, sampled ready, sampled unacknowledged, count
+        "leader, 0, 0, Exact[value=0]",
+        "leader, 0, 2, Estimate[value=2]",
+        "leader, 8, 0, Estimate[value=0]",
+        "noproc, 8, 1, Estimate[value=9]",
+        "noproc, 0, 0, Unavailable"
+    })
+    void aQuorumQueueThatSaysNoneIsBelievedOnlyWithALeader(String state, int ready, int held, String expected)
+            throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info(sample);
+        m.info("{\"messages_ready\":" + ready + ",\"messages_unacknowledged\":" + held + "}");
+        m.member(state);
         when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 0, 0));
 
         Count count = new RabbitMqMessages(m.cluster, m.connections)
@@ -346,11 +352,7 @@ class RabbitMqMessagesTest {
                 .value()
                 .count();
 
-        if (expected == null) {
-            assertThat(count).isInstanceOf(Count.Unavailable.class);
-        } else {
-            assertThat(count).isEqualTo(expected == 0 ? Count.exact(0) : Count.estimate(expected));
-        }
+        assertThat(count.toString()).startsWith(expected);
     }
 
     @Test

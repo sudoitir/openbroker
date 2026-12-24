@@ -113,6 +113,23 @@ class QueueDepthIT {
                 .isEqualTo(Count.exact(20));
     }
 
+    /** Nothing gives the false answer away: no sample has seen the messages. */
+    @Test
+    void aMissingLeaderIsNotTakenForEmptyBeforeTheFirstSample() throws Exception {
+        String queue = queue(QUORUM);
+        publish(queue, 20);
+
+        leader(queue, "ra:stop_server(quorum_queues, P)");
+        Count gone = count(QUORUM, queue);
+        Partial<OperationResult> deleted = delete(QUORUM, queue);
+        leader(queue, "ra:restart_server(quorum_queues, P)");
+
+        assertThat(gone).isNotIn(Count.exact(0), Count.estimate(0));
+        assertThat(failure(deleted).reason()).isIn(ErrorReasons.PRECONDITION_FAILED, ErrorReasons.NOT_EMPTY);
+        assertThat(RabbitMq.eventually(WAIT, () -> count(QUORUM, queue), Count.exact(20)::equals))
+                .isEqualTo(Count.exact(20));
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {CLASSIC, QUORUM})
     void anEmptyQueueIsStillCountedAsEmpty(String type) throws Exception {
