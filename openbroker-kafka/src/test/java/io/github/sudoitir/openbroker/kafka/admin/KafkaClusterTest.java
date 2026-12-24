@@ -19,11 +19,14 @@ import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.TlsMaterial;
 import io.github.sudoitir.openbroker.TlsProvider;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.security.BrokerHosts;
 import io.github.sudoitir.openbroker.kafka.security.CredentialCallbackHandler;
 import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.spi.DriverContext;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -32,6 +35,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -43,6 +47,7 @@ import javax.security.auth.callback.PasswordCallback;
 import javax.security.auth.login.LoginException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
+import org.apache.kafka.common.errors.SslAuthenticationException;
 import org.apache.kafka.common.security.JaasContext;
 import org.apache.kafka.common.security.auth.SaslExtensions;
 import org.apache.kafka.common.security.authenticator.LoginManager;
@@ -416,6 +421,133 @@ class KafkaClusterTest {
                             .getSSLParameters()
                             .getEndpointIdentificationAlgorithm())
                     .isEqualToIgnoringCase("https");
+        }
+    }
+
+    private static KafkaCluster limited(String protocol, String hosts, String server) {
+        return cluster(
+                spec(Map.of(KafkaOptions.SECURITY_PROTOCOL, protocol, KafkaOptions.BROKER_HOSTS, hosts), server),
+                CredentialSource.none(),
+                ConnectOptions.defaults());
+    }
+
+    @Test
+    void aBrokerHostOutsideTheAllowedOnesGetsNoConnection() {
+        try (KafkaCluster cluster =
+                limited(KafkaOptions.SSL, "*.kafka.example.com, Other.example.com", "b-1.kafka.example.com:9092")) {
+            TlsEngineFactory factory = new TlsEngineFactory();
+            factory.configure(cluster.clientConfig(Plane.DATA));
+
+            for (String allowed : List.of("b-1.kafka.example.com", "B-1.c2.Kafka.Example.com", "other.example.com")) {
+                assertThat(factory.createClientSslEngine(allowed, 9093, "https"))
+                        .isNotNull();
+            }
+            for (String refused : List.of(
+                    "kafka.example.com",
+                    ".kafka.example.com",
+                    "evilkafka.example.com",
+                    "b-1.kafka.example.com.evil.net",
+                    "b-1.kafka.example.com.",
+                    "x.other.example.com",
+                    "10.0.0.1")) {
+                assertThatThrownBy(() -> factory.createClientSslEngine(refused, 9093, "https"))
+                        .as(refused)
+                        .isInstanceOf(SslAuthenticationException.class)
+                        .hasMessageContaining(refused);
+            }
+        }
+    }
+
+    /** Through Kafka's own client: the socket opens, and closes without a byte. */
+    @Test
+    void nothingIsSentToABrokerHostThatIsNotAllowed() throws Exception {
+        try (ServerSocket broker = new ServerSocket(0, 5, InetAddress.getLoopbackAddress());
+                KafkaCluster cluster = limited(KafkaOptions.SSL, "*.kafka.example.com", "b-1.kafka.example.com:9093")) {
+            broker.setSoTimeout(20_000);
+            Map<String, Object> config = new HashMap<>(cluster.clientConfig(Plane.MANAGEMENT));
+            config.put("bootstrap.servers", "localhost:" + broker.getLocalPort());
+            try (Admin admin = Admin.create(config)) {
+                admin.describeCluster();
+                try (Socket client = broker.accept()) {
+                    client.setSoTimeout(20_000);
+                    assertThat(client.getInputStream().read()).isEqualTo(-1);
+                }
+            }
+        }
+    }
+
+    @Test
+    void aClientOfAnAddressTheConnectionLeftGetsNoCredentials() {
+        Map<String, String> sasl = Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_SSL);
+        try (KafkaCluster cluster = cluster(
+                spec(sasl, "one:9092"),
+                plane -> Credentials.usernamePassword("app", UUID.randomUUID().toString()),
+                ConnectOptions.defaults())) {
+            Supplier<?> source = (Supplier<?>) cluster.clientConfig(Plane.DATA).get("openbroker.credentials");
+            assertThat(source.get()).isInstanceOf(Credentials.UsernamePassword.class);
+
+            cluster.reconfigure(spec(sasl, "one:9092", "two:9092"));
+            assertThat(source.get()).as("its address is still one of them").isNotNull();
+
+            cluster.reconfigure(spec(sasl, "two:9092"));
+            assertThatThrownBy(source::get).isInstanceOf(BrokerException.class).hasMessageContaining("reconfigured");
+        }
+    }
+
+    /** The cluster may have given a node's address, before its hosts were limited too. */
+    @Test
+    void aNodeAtAHostThatIsNotAllowedIsNoBootstrapServer() {
+        ClusterSpec spec = new ClusterSpec(
+                List.of(new NodeSpec(
+                        NodeId.of("2"), List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, "elsewhere.net:9093")))),
+                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, "b-1.example.com:9093")),
+                Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SSL, KafkaOptions.BROKER_HOSTS, "*.example.com"));
+        try (KafkaCluster cluster = cluster(spec, CredentialSource.none(), ConnectOptions.defaults())) {
+            assertThat(cluster.bootstrapServers()).isEqualTo("b-1.example.com:9093");
+        }
+    }
+
+    /** Asking may take seconds, and what comes back is for wherever the connection was in between. */
+    @Test
+    void aConnectionThatMovedThereAndBackWhileAskingGivesNoCredentials() {
+        Map<String, String> sasl = Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_SSL);
+        AtomicReference<Runnable> meanwhile = new AtomicReference<>(() -> {});
+        try (KafkaCluster cluster = cluster(
+                spec(sasl, "one:9092"),
+                plane -> {
+                    meanwhile.get().run();
+                    return Credentials.usernamePassword("app", UUID.randomUUID().toString());
+                },
+                ConnectOptions.defaults())) {
+            Supplier<?> source = (Supplier<?>) cluster.clientConfig(Plane.DATA).get("openbroker.credentials");
+            meanwhile.set(() -> {
+                cluster.reconfigure(spec(sasl, "two:9092"));
+                cluster.reconfigure(spec(sasl, "one:9092"));
+            });
+            assertThatThrownBy(source::get).isInstanceOf(BrokerException.class);
+
+            meanwhile.set(() -> {});
+            assertThat(source.get()).isNotNull();
+        }
+    }
+
+    @Test
+    void allowedBrokerHostsNeedTlsAndNames() {
+        try (KafkaCluster clear = limited(KafkaOptions.PLAINTEXT, "*.example.com", "one:9092");
+                KafkaCluster blank = limited(KafkaOptions.SSL, " ", "one:9092");
+                KafkaCluster outside = limited(KafkaOptions.SSL, "*.example.com", "one:9092");
+                KafkaCluster wrong = limited(KafkaOptions.SSL, "*example.com", "one:9092")) {
+            assertThatThrownBy(() -> blank.clientConfig(Plane.DATA)).isInstanceOf(BrokerException.class);
+            assertThat(BrokerHosts.parse("a.".repeat(50_000) + "a").patterns()).hasSize(1);
+            assertThatThrownBy(() -> outside.clientConfig(Plane.DATA))
+                    .isInstanceOf(BrokerException.class)
+                    .hasMessageContaining("one:9092 is not at one of broker.hosts");
+            assertThatThrownBy(() -> clear.clientConfig(Plane.DATA))
+                    .isInstanceOf(BrokerException.class)
+                    .hasMessageContaining("needs a security protocol with TLS");
+            assertThatThrownBy(() -> wrong.clientConfig(Plane.DATA))
+                    .isInstanceOf(BrokerException.class)
+                    .hasMessageContaining("*example.com");
         }
     }
 
