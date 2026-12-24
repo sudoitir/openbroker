@@ -162,7 +162,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
         }
         if (RabbitMqKinds.STREAM.equals(queue.kind())) {
             Count held = reader(queue).total(deadline).count();
-            return new QueueDepth(held, held, false);
+            return new QueueDepth(held, held, false, true);
         }
         return new QueueDepths(cluster, connections, MESSAGES_COUNT).read(queue, deadline);
     }

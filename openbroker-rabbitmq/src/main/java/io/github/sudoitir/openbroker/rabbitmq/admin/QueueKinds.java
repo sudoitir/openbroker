@@ -15,7 +15,7 @@ public final class QueueKinds {
 
     /** Why {@code id} is not taken for what it says it is, if so. A type that is not known is another one. */
     public static Optional<String> otherType(String role, ResourceId id, String type) {
-        return id.kind().value().equals("rabbitmq." + type + (type.equals("stream") ? "" : "-queue"))
+        return Queues.kind(type).filter(id.kind()::equals).isPresent()
                 ? Optional.empty()
                 : Optional.of("The " + role + " is named as a " + id.kind().value()
                         + ", and the broker says its type is " + (type.isEmpty() ? "unknown" : type) + ".");

@@ -35,7 +35,9 @@ public sealed interface Operation {
     /**
      * Deletes the resource.
      *
-     * @param ifEmpty refuse with {@code FAILED_PRECONDITION} when it still holds messages
+     * @param ifEmpty refuse with {@code FAILED_PRECONDITION} when it still holds messages, or when it cannot be told; a
+     *     system that does not say what consumers hold then also refuses while there are consumers, whatever
+     *     {@code disconnectConsumers} says
      * @param disconnectConsumers close attached consumers first instead of refusing
      */
     record Delete(boolean ifEmpty, boolean disconnectConsumers) implements Operation {}

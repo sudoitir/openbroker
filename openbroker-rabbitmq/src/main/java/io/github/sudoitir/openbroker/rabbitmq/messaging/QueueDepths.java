@@ -58,7 +58,7 @@ final class QueueDepths {
         if (sample.isEmpty()) {
             // It may be a quorum queue or a stream, whose 0 proves nothing.
             Count ready = sampled(now.getMessageCount(), NO_MANAGEMENT);
-            return new QueueDepth(ready, ready, now.getConsumerCount() > 0);
+            return new QueueDepth(ready, ready, now.getConsumerCount() > 0, true);
         }
         QueueKinds.require(queue, sample.get());
         return depth(now, sample);
@@ -78,7 +78,7 @@ final class QueueDepths {
         if (now.isEmpty()) {
             long ready = number(sample, READY);
             return new QueueDepth(
-                    sampled(ready, UNKNOWN), sampled(ready + number(sample, UNACKNOWLEDGED), UNKNOWN), false);
+                    sampled(ready, UNKNOWN), sampled(ready + number(sample, UNACKNOWLEDGED), UNKNOWN), false, true);
         }
         return depth(now.get(), sample);
     }
@@ -100,7 +100,8 @@ final class QueueDepths {
                 sample.isPresent() && held == 0 && !consumers && !taken
                         ? Count.exact(ready)
                         : Count.estimate(ready + held),
-                consumers);
+                consumers,
+                true);
     }
 
     private static long number(Optional<JsonNode> sample, String name) {
