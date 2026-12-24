@@ -757,7 +757,7 @@ class RabbitMqResourcesTest {
                         "/api/queues",
                         200,
                         Map.of("Content-Type", "application/json"),
-                        "{\"items\":[{\"name\":\"bare\",\"vhost\":\"/\",\"arguments\":{}}],\"page\":1,\"page_count\":1}")) {
+                        "{\"items\":[{\"name\":\"bare\",\"type\":\"classic\",\"vhost\":\"/\",\"arguments\":{}}],\"page\":1,\"page_count\":1}")) {
             bare = new RabbitMqResources(FakeManagement.cluster(odd.endpoint()))
                     .read(ResourceQuery.of(RabbitMqKinds.CLASSIC_QUEUE))
                     .orThrow()

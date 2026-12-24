@@ -30,12 +30,12 @@ final class Queues {
     }
 
     /**
-     * The kind of the queue type {@code type}; a queue with no type is a classic queue, and a type the driver does
-     * not list (such as an MQTT QoS 0 queue) has none.
+     * The kind of the queue type {@code type}. A type the driver does not list (such as an MQTT QoS 0 queue) has none, and
+     * neither has a missing one, which every supported release gives.
      */
     static Optional<KindId> kind(String type) {
         return switch (type) {
-            case "", "classic" -> Optional.of(RabbitMqKinds.CLASSIC_QUEUE);
+            case "classic" -> Optional.of(RabbitMqKinds.CLASSIC_QUEUE);
             case "quorum" -> Optional.of(RabbitMqKinds.QUORUM_QUEUE);
             case "stream" -> Optional.of(RabbitMqKinds.STREAM);
             default -> Optional.empty();

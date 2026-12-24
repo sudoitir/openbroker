@@ -59,3 +59,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0055](0055-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md) A release runs the whole matrix, a pull request most of it (amends 0017 and 0048)
 - [0056](0056-a-queue-is-moved-by-consuming-and-publishing-with-a-stated-guarantee.md) A queue is moved by consuming and publishing, with a stated guarantee (adds to 0033)
 - [0057](0057-a-peek-is-its-own-call-and-states-what-it-does-to-the-messages.md) A peek is its own call and states what it does to the messages (adds to 0033)
+- [0058](0058-a-queue-is-empty-only-when-that-is-proven.md) A RabbitMQ queue is empty only when that is proven

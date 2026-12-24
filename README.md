@@ -319,8 +319,9 @@ event-exchange queue lives in).
 - **Etags say what they can tell apart.** RabbitMQ has no incarnation id, so every preview's basis is
   `CONFIGURATION`: a resource deleted and created again with the same configuration is not told apart (ADR-0034).
 - **Destructive operations are honest.** Purge empties a classic or quorum queue's ready messages; a stream has
-  no purge. A quorum queue or stream is deleted only after the driver has checked the emptiness or unused
-  condition the broker does not enforce for it. Shovels, federation upstreams and users carry secrets the SDK
+  no purge. A queue is deleted under the condition that it is empty only when nobody holds messages of it
+  either, which RabbitMQ's own condition does not see; for a stream that takes 11 seconds, more than the default deadline. A queue that is named as another
+  kind than it is, is refused (ADR-0058). Shovels, federation upstreams and users carry secrets the SDK
   cannot yet accept write-only, so they are read and deleted, never created.
 - **Counts are estimates** where the management statistics are sampled, and say so.
 - **A crash right after a queue is declared.** RabbitMQ writes a new quorum queue's membership to disk about every
@@ -379,7 +380,7 @@ store. The options are `activemq.watch_interval` (how often the polling watch re
   receiving and browsing still work over OpenWire.
 - **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
   copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
-  producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
+  producers are listed. The broker also moves a message that it has already dispatched to a consumer, which may still process it. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
 - **Failover is the driver's.** The driver dials the node of a store group that served last, then the others of the
   group, and names the serving node on every link event; the client's `failover:` transport is not used, and two
   nodes of one group serving at once are refused (ADR-0046, ADR-0052).

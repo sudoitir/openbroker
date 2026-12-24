@@ -1,7 +1,12 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import com.rabbitmq.client.AMQP;
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Optional;
@@ -19,11 +24,39 @@ final class QueueCounts {
 
     private static final Duration AGAIN = Duration.ofMillis(50);
 
+    private static final int COMPARISONS = 3;
+
     private QueueCounts() {}
 
     @FunctionalInterface
     interface Question<T, E extends Exception> {
         T ask() throws E;
+    }
+
+    /** What {@code queue} says, on channels of its own, when that is {@link #proven} within {@code patience}. */
+    static Optional<AMQP.Queue.DeclareOk> read(
+            RabbitMqCluster cluster,
+            AmqpConnections connections,
+            ResourceId queue,
+            boolean quorum,
+            Duration patience,
+            Deadline deadline,
+            String operation) {
+        Clock clock = cluster.options().clock();
+        Deadline longest = Deadline.after(patience, clock);
+        Deadline until = longest.at().isBefore(deadline.at()) ? longest : deadline;
+        AmqpCalls calls = new AmqpCalls(connections, clock);
+        String vhost = queue.path().segments().getFirst();
+        return QueueCounts.<BrokerException>proven(
+                quorum,
+                () -> calls.queueDeclarePassive(vhost, queue.name(), deadline),
+                () -> {
+                    calls.exchangeDeclarePassive(vhost, "amq.direct", deadline);
+                    return true;
+                },
+                QueueLeader.of(cluster, queue, until, operation),
+                until,
+                clock);
     }
 
     /**
@@ -82,12 +115,21 @@ final class QueueCounts {
             if (!quorum || answer.getMessageCount() > 0 || answer.getConsumerCount() > 0 || took < SLOW.toNanos()) {
                 return Optional.of(answer);
             }
-            start = System.nanoTime();
-            other.ask();
-            if (took - (System.nanoTime() - start) < SLOW.toNanos()) {
+            if (took - fastest(other) < SLOW.toNanos()) {
                 return Optional.of(answer);
             }
         } while (!until.expired(clock));
         return Optional.empty();
+    }
+
+    /** What an answer takes at least: a single one can be slow for a reason of its own. */
+    private static <E extends Exception> long fastest(Question<?, E> question) throws E {
+        long fastest = Long.MAX_VALUE;
+        for (int i = 0; i < COMPARISONS; i++) {
+            long start = System.nanoTime();
+            question.ask();
+            fastest = Math.min(fastest, System.nanoTime() - start);
+        }
+        return fastest;
     }
 }

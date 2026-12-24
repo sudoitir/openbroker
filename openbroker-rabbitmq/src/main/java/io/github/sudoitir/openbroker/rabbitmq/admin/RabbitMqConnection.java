@@ -56,8 +56,8 @@ public final class RabbitMqConnection implements ClusterConnection {
         this.connections = new PooledAmqpConnections(cluster);
         this.nodes = new RabbitMqNodes(cluster);
         this.resources = new RabbitMqResources(cluster);
-        this.operations = new RabbitMqOperations(cluster);
         this.messages = new RabbitMqMessages(cluster, connections);
+        this.operations = new RabbitMqOperations(cluster, messages::depth);
         this.access = new RabbitMqAccess(cluster);
         this.notifications = new RabbitMqNotifications(cluster, resources, Optional.of(connections));
         this.transport = new RabbitMqTransport(cluster, connections);
