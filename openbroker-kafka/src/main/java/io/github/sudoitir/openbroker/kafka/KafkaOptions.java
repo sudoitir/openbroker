@@ -20,8 +20,8 @@ public final class KafkaOptions {
     /**
      * The hosts a broker may be at, separated by commas: a name, or {@code *.} and a domain for every name below it.
      * A cluster tells its clients where its brokers are, so without this they, and a token of the connection, go
-     * wherever it says. Any other host is refused at each connection before a byte is sent. It takes TLS, which proves
-     * the name. Absent allows every host.
+     * wherever it says. Nothing is sent to any other host. It takes TLS, which proves the name; a name outside ASCII is
+     * given in its xn-- form. Absent allows every host.
      */
     public static final String BROKER_HOSTS = "broker.hosts";
     /** How often the watch reads the cluster, as an ISO-8601 duration such as {@code PT10S}. */

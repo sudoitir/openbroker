@@ -28,7 +28,7 @@ public record BrokerHosts(List<String> patterns) {
         return new BrokerHosts(patterns);
     }
 
-    boolean allow(String host) {
+    public boolean allow(String host) {
         String name = host.toLowerCase(Locale.ROOT);
         return patterns.stream()
                 .anyMatch(p -> p.startsWith("*.")

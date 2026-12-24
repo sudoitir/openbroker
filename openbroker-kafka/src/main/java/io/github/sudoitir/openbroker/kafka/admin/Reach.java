@@ -47,7 +47,7 @@ final class Reach {
     /** The metadata key of the address a broker advertises. */
     static final String ENDPOINT = "kafka.endpoint";
 
-    /** The metadata key of the step that failed: {@code dns}, {@code refused}, {@code timeout}, {@code tls} or {@code authentication}. */
+    /** The metadata key of the step that failed: {@code dns}, {@code refused}, {@code timeout}, {@code tls}, {@code authentication} or {@code not_allowed}. */
     static final String FAILURE = "kafka.reach_failure";
 
     private static final String TIMEOUT = "timeout";
@@ -141,6 +141,10 @@ final class Reach {
         Optional<Endpoint> advertised = advertised(node);
         if (advertised.isEmpty()) {
             return Optional.empty();
+        }
+        if (!cluster.mayReach(advertised.get().address())) {
+            return Optional.of(
+                    unreached(node, "not_allowed", "is not at one of the connection's " + KafkaOptions.BROKER_HOSTS));
         }
         Optional<Sockets.Failure> failure = Sockets.open(advertised.get().address(), limit, clock);
         if (failure.isPresent()) {

@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.kafka.admin;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterSpec;
@@ -25,6 +26,7 @@ import io.github.sudoitir.openbroker.model.Serving;
 import io.github.sudoitir.openbroker.spi.DriverContext;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
 import java.util.EnumSet;
 import java.util.List;
@@ -102,6 +104,33 @@ class ReachTest {
 
     private static BrokerException answered(Status status, String reason) {
         return KafkaErrors.refused(status, reason, "answer");
+    }
+
+    /** The broker listens, and is still not connected to. */
+    @Test
+    void aBrokerAdvertisedAtAHostThatIsNotAllowedIsNamedAndNotContacted() throws IOException {
+        ClusterSpec spec = new ClusterSpec(
+                List.of(),
+                List.of(Endpoint.of(Plane.DATA, KafkaOptions.PROTOCOL, "b-1.kafka.example.com:9093")),
+                Map.of(
+                        KafkaOptions.SECURITY_PROTOCOL,
+                        KafkaOptions.SSL,
+                        KafkaOptions.BROKER_HOSTS,
+                        "*.kafka.example.com"));
+        try (ServerSocket server = new ServerSocket(0);
+                KafkaCluster cluster =
+                        new KafkaCluster(spec, CredentialSource.none(), context(ConnectOptions.defaults()))) {
+            NodeDescription broker = node("1", EnumSet.of(NodeFunction.BROKER), "127.0.0.1:" + server.getLocalPort());
+            Partial<List<NodeDescription>> outcome = Reach.of(
+                    cluster,
+                    Partial.complete(List.of(broker), List.of(broker.node())),
+                    Deadline.after(Duration.ofSeconds(20), cluster.options().clock()));
+
+            assertThat(outcome.failures().get(broker.node()))
+                    .hasMessageContaining("is not at one of the connection's broker.hosts");
+            server.setSoTimeout(300);
+            assertThatThrownBy(server::accept).isInstanceOf(SocketTimeoutException.class);
+        }
     }
 
     @Test
