@@ -10,6 +10,7 @@ import static io.github.sudoitir.openbroker.model.Verb.DELETE;
 import static io.github.sudoitir.openbroker.model.Verb.DELETE_MESSAGES;
 import static io.github.sudoitir.openbroker.model.Verb.GET;
 import static io.github.sudoitir.openbroker.model.Verb.LIST;
+import static io.github.sudoitir.openbroker.model.Verb.MOVE_FIRST_MESSAGES;
 import static io.github.sudoitir.openbroker.model.Verb.MOVE_MESSAGES;
 import static io.github.sudoitir.openbroker.model.Verb.PAUSE;
 import static io.github.sudoitir.openbroker.model.Verb.PURGE;
@@ -65,6 +66,7 @@ public final class Catalog {
                             SEND,
                             RECEIVE,
                             MOVE_MESSAGES,
+                            MOVE_FIRST_MESSAGES,
                             COPY_MESSAGES,
                             DELETE_MESSAGES,
                             RETRY_MESSAGES,

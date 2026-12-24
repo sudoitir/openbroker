@@ -1,0 +1,206 @@
+package io.github.sudoitir.openbroker.artemis.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.sudoitir.openbroker.BrokerDrivers;
+import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.ClusterConnection;
+import io.github.sudoitir.openbroker.ClusterSpec;
+import io.github.sudoitir.openbroker.ConnectOptions;
+import io.github.sudoitir.openbroker.ConnectRequest;
+import io.github.sudoitir.openbroker.CredentialSource;
+import io.github.sudoitir.openbroker.Credentials;
+import io.github.sudoitir.openbroker.Endpoint;
+import io.github.sudoitir.openbroker.NodeId;
+import io.github.sudoitir.openbroker.NodeSpec;
+import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.messaging.MessageAction;
+import io.github.sudoitir.openbroker.messaging.Selection;
+import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.model.Scope;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+
+/** The ends of a move with a maximum that a healthy broker does not show, over the Jolokia fake. */
+class FirstMoveTest {
+
+    private static final Map<String, String> JSON_TYPE = Map.of("Content-Type", "application/json");
+    private static final ResourceId SOURCE = ResourceId.of(ArtemisKinds.QUEUE.value(), "q");
+    private static final ResourceId TARGET = ResourceId.of(ArtemisKinds.QUEUE.value(), "t");
+
+    private final FixtureServer server = new FixtureServer();
+    private final BrokerDrivers drivers = BrokerDrivers.load();
+
+    @AfterEach
+    void stop() {
+        drivers.close();
+        server.close();
+    }
+
+    @Test
+    void anAnswerThatNeverComesLeavesItsMessagesUnknown() {
+        ready(60).answer(rows(50)).answer(moved(50, "true")).answer(rows(10)).respond(500, JSON_TYPE, "");
+
+        BulkOutcome outcome = move(60);
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(outcome.unknown()).isEqualTo(10);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(0));
+        assertThat(outcome.end()).isNotEqualTo(BulkEnd.COMPLETE);
+        assertThat(outcome.notDoneReason()).isNotEmpty();
+        assertThat(outcome.mayRepeat()).isFalse();
+    }
+
+    @Test
+    void aTargetDeletedHalfwayEndsTheMove() {
+        ready(60)
+                .answer(rows(50))
+                .answer(moved(50, "true"))
+                .answer(rows(10))
+                .answer(entries(10, "{\"status\":500,\"error\":\"AMQ229017: Queue t does not exist\"}"));
+
+        BulkOutcome outcome = move(60);
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(outcome.unknown()).isZero();
+        assertThat(outcome.left()).isEqualTo(Count.estimate(10));
+        assertThat(outcome.end()).isEqualTo(BulkEnd.TARGET_GONE);
+    }
+
+    @Test
+    void messagesTheBrokerKeepsDecliningEndTheMoveAndAreNamed() {
+        ready(5);
+        for (int i = 0; i < 3; i++) {
+            answer(rows(2)).answer(moved(2, "false"));
+        }
+
+        BulkOutcome outcome = move(2);
+
+        assertThat(outcome.done()).isZero();
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
+        assertThat(outcome.notDone()).hasSize(2);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(2));
+    }
+
+    static Stream<MessageAction> otherActions() {
+        return Stream.of(
+                new MessageAction.Retry(),
+                new MessageAction.Delete(),
+                new MessageAction.DeadLetter(),
+                new MessageAction.Copy(TARGET));
+    }
+
+    @ParameterizedTest
+    @MethodSource("otherActions")
+    void aMaximumIsKeptForAMoveOnly(MessageAction action) {
+        try (ClusterConnection cluster = connect("n1")) {
+            assertThatThrownBy(() -> cluster.messages().bulk(SOURCE, Scope.whole(), Selection.first(1), action))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED));
+        }
+        assertThat(server.received()).isEmpty();
+    }
+
+    /** Each node has its own first messages, and a maximum for each would be more than the one asked for. */
+    @Test
+    void aMaximumOverTwoNodesIsRefused() {
+        try (ClusterConnection cluster = connect("n1", "n2")) {
+            assertThatThrownBy(() -> cluster.messages()
+                            .bulk(SOURCE, Scope.whole(), Selection.first(1), new MessageAction.Move(TARGET)))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT));
+        }
+        assertThat(server.received()).isEmpty();
+    }
+
+    @Test
+    void aMoveToTheSameQueueIsRefused() {
+        try (ClusterConnection cluster = connect("n1")) {
+            assertThatThrownBy(() -> cluster.messages()
+                            .bulk(SOURCE, Scope.whole(), Selection.first(1), new MessageAction.Move(SOURCE)))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.INVALID_ARGUMENT));
+        }
+        assertThat(server.received()).isEmpty();
+    }
+
+    /** What the broker says of both queues before a move: {@code messages} in the source, nothing against it. */
+    private FirstMoveTest ready(int messages) {
+        server.json("search-broker.json");
+        return answer(mbean("q"))
+                .answer("{\"MessageCount\":" + messages
+                        + ",\"ScheduledCount\":0,\"DeliveringCount\":0,\"ConsumerCount\":0}")
+                .answer("\"{}\"")
+                .answer(mbean("t"))
+                .answer("{\"RingSize\":-1,\"LastValue\":false,\"PurgeOnNoConsumers\":false,\"Enabled\":true,"
+                        + "\"ConsumerCount\":0}")
+                .answer("\"{}\"");
+    }
+
+    private FirstMoveTest answer(String value) {
+        return respond(
+                200, JSON_TYPE, value.startsWith("[{\"status") ? value : "{\"status\":200,\"value\":" + value + "}");
+    }
+
+    private FirstMoveTest respond(int status, Map<String, String> headers, String body) {
+        server.respond(status, headers, body);
+        return this;
+    }
+
+    private static String mbean(String queue) {
+        return ("[\"org.apache.activemq.artemis:address=%s,broker=\\\"primary\\\",component=addresses,queue=%s,"
+                        + "routing-type=\\\"anycast\\\",subcomponent=queues\"]")
+                .formatted("\\\"" + queue + "\\\"", "\\\"" + queue + "\\\"");
+    }
+
+    private static String rows(int count) {
+        return IntStream.range(0, count)
+                .mapToObj(i -> "{\"messageID\":" + (100 + i) + "}")
+                .collect(Collectors.joining(",", "[", "]"));
+    }
+
+    private static String moved(int count, String value) {
+        return entries(count, "{\"status\":200,\"value\":" + value + "}");
+    }
+
+    private static String entries(int count, String entry) {
+        return "[" + String.join(",", Collections.nCopies(count, entry)) + "]";
+    }
+
+    private BulkOutcome move(long maximum) {
+        try (ClusterConnection cluster = connect("n1")) {
+            return cluster.messages()
+                    .bulk(SOURCE, Scope.whole(), Selection.first(maximum), new MessageAction.Move(TARGET))
+                    .orThrow();
+        }
+    }
+
+    private ClusterConnection connect(String... nodes) {
+        return drivers.connect(new ConnectRequest(
+                "artemis",
+                ClusterSpec.ofNodes(Stream.of(nodes)
+                        .map(n -> new NodeSpec(
+                                NodeId.of(n),
+                                List.of(Endpoint.of(
+                                        Plane.MANAGEMENT,
+                                        "jolokia",
+                                        server.endpoint().toString()))))
+                        .toList()),
+                CredentialSource.of(Credentials.usernamePassword("artemis", "artemis")),
+                ConnectOptions.defaults()));
+    }
+}

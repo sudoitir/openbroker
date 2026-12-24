@@ -69,6 +69,20 @@ The driver SHALL read an address's routing types in every shape the broker retur
 - **WHEN** a consumer lists addresses on a real broker
 - **THEN** an anycast address reports point-to-point delivery
 
+### Requirement: A move keeps to its maximum
+The driver SHALL move the first messages of a queue, all or those that match a filter, up to a maximum, on one node. It SHALL NOT
+move more than the maximum, nor a scheduled message. Before it takes a message it SHALL refuse a target that can lose what
+is moved to it: a full policy of `DROP` or `FAIL`, a ring or last-value queue, a disabled queue, or a purge-on-no-consumers queue
+without a consumer. A maximum for any other action SHALL be refused with `UNIMPLEMENTED`.
+
+#### Scenario: Fewer ready messages than the maximum
+- **WHEN** five messages are to be moved from a queue with three ready and four scheduled ones
+- **THEN** three are moved, the move ends with `SOURCE_EMPTY`, and the four stay scheduled
+
+#### Scenario: The broker does not answer
+- **WHEN** the answer to one round of a move is lost
+- **THEN** the messages of that round are counted as unknown, not as moved or left
+
 ### Requirement: A by-id action reports each id the broker did not act on
 
 A by-id move, copy, delete, retry or dead-letter SHALL count an id as done only when the broker answers `true` for it.

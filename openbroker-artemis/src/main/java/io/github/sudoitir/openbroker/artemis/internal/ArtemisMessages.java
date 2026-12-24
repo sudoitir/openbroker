@@ -17,6 +17,7 @@ import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Cursor;
 import io.github.sudoitir.openbroker.messaging.Denominator;
@@ -307,7 +308,7 @@ public final class ArtemisMessages implements Messages {
     }
 
     /** The queue's address settings, read on the broker MBean its object name names. */
-    private static JolokiaRequest addressSettings(String queueMbean) {
+    static JolokiaRequest addressSettings(String queueMbean) {
         try {
             ObjectName queue = ObjectName.getInstance(queueMbean);
             String broker = queue.getDomain() + ":broker=" + queue.getKeyProperty("broker");
@@ -598,7 +599,17 @@ public final class ArtemisMessages implements Messages {
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         requireQueue(subscription);
         if (selection.maximum().isPresent()) {
-            throw Unimplemented.of("keep an action on messages to a maximum number");
+            NodeHandle node = firstMoveNode(subscription, scope, action);
+            Deadline within = Deadlines.current(cluster.options());
+            return Fanout.each(
+                            List.of(node),
+                            cluster.options(),
+                            n -> List.of(retryOnceIfGone(
+                                    n,
+                                    subscription,
+                                    () -> firstMove(n, subscription, selection, action, within)
+                                            .run())))
+                    .map(done -> done.isEmpty() ? BulkOutcome.accounted(0, List.of(), "", false) : done.getFirst());
         }
         if (action instanceof MessageAction.Move(ResourceId to)) {
             requireQueue(to);
@@ -635,6 +646,51 @@ public final class ArtemisMessages implements Messages {
                     };
                 })));
         return outcomes.map(ArtemisMessages::combine);
+    }
+
+    @Override
+    public BulkPreview preview(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
+        requireQueue(subscription);
+        if (selection.maximum().isEmpty()) {
+            throw Unimplemented.of("preview an action on messages that has no maximum");
+        }
+        NodeHandle node = firstMoveNode(subscription, scope, action);
+        Deadline deadline = Deadlines.current(cluster.options());
+        return retryOnceIfGone(
+                node,
+                subscription,
+                () -> firstMove(node, subscription, selection, action, deadline).preview());
+    }
+
+    /** The one node of a move with a maximum, or a refusal before any call to the broker. */
+    private NodeHandle firstMoveNode(ResourceId source, Scope scope, MessageAction action) {
+        if (!(action instanceof MessageAction.Move(ResourceId to))) {
+            throw Unimplemented.of("keep any action on messages but a move to a maximum number");
+        }
+        requireQueue(to);
+        if (to.name().equals(source.name())) {
+            throw Queries.invalid("The target is the queue the messages are in.");
+        }
+        return oneNode(
+                scope, "Each node has its own first messages; scope a move with a maximum to one node instance.");
+    }
+
+    private FirstMove firstMove(
+            NodeHandle node, ResourceId source, Selection selection, MessageAction action, Deadline deadline) {
+        String selector =
+                switch (selection) {
+                    case Selection.ByFilter f -> Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                    case Selection.All all -> Selectors.bounded("", all.producedAtOrBefore());
+                    case Selection.ById byId -> throw new IllegalStateException("Chosen messages have no maximum.");
+                };
+        return new FirstMove(
+                cluster,
+                node,
+                source,
+                ((MessageAction.Move) action).target(),
+                selector,
+                selection.maximum().getAsLong(),
+                deadline);
     }
 
     /** The ids of the refs that are on this node, ascending: a selection is a set, so its own order says nothing. */
