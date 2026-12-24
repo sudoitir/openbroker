@@ -124,6 +124,12 @@ class ArtemisTckIT extends OpenBrokerTck {
                 return brokerOffers("copyMessage");
             }
 
+            /** A Core message has a type, text or bytes, and no content type. */
+            @Override
+            public boolean carriesContentType() {
+                return false;
+            }
+
             @Override
             public KindId subscriptionKind() {
                 return ArtemisKinds.QUEUE;

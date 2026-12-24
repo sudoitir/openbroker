@@ -81,6 +81,14 @@ public interface TckEnvironment {
         return true;
     }
 
+    /**
+     * Whether a message keeps its content type from the sender to the receiver. False for a system that has none; the
+     * TCK then checks that the driver reports none. The default is true.
+     */
+    default boolean carriesContentType() {
+        return true;
+    }
+
     private void requireOwnKind(KindId kind) {
         if (!kind.equals(subscriptionKind())) {
             throw new IllegalArgumentException("This environment makes only " + subscriptionKind() + ", not " + kind);

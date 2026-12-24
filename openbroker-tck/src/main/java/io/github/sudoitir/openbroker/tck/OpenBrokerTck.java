@@ -674,9 +674,6 @@ public abstract class OpenBrokerTck {
             PeekResult peek = peek(id, 3);
 
             assertTheseMessages(peek.messages(), 0, 1, 2);
-            assertThat(peek.messages())
-                    .extracting(m -> m.headers().contentType())
-                    .containsOnly(Optional.of("text/plain"));
             assertThat(peek.effects()).contains(PeekEffect.REDELIVERED);
             // Counted by receiving, in any order: a peek promises the messages, not their place.
             List<Message> left = new ArrayList<>(take(transport, id));
@@ -763,14 +760,8 @@ public abstract class OpenBrokerTck {
             assertThat(outcome.unknown()).isZero();
 
             // Counted by receiving: a counter does not say which message is where.
-            List<Message> moved = take(transport, target);
-            List<Message> stayed = take(transport, source);
-            assertTheseMessages(moved, 0, 1, 2);
-            assertTheseMessages(stayed, 3, 4);
-            // Not every system carries a content type; a move carries what the system does.
-            assertThat(moved)
-                    .extracting(m -> m.headers().contentType())
-                    .containsOnly(stayed.getFirst().headers().contentType());
+            assertTheseMessages(take(transport, target), 0, 1, 2);
+            assertTheseMessages(take(transport, source), 3, 4);
         } finally {
             delete(source);
             delete(target);
@@ -910,12 +901,14 @@ public abstract class OpenBrokerTck {
                                 Map.of()));
     }
 
-    private static void assertTheseMessages(List<Message> messages, int... numbers) {
+    private void assertTheseMessages(List<Message> messages, int... numbers) {
         assertThat(messages).hasSize(numbers.length);
         for (int i = 0; i < numbers.length; i++) {
             Message message = messages.get(i);
             assertThat(new String(readAll(message), StandardCharsets.UTF_8)).isEqualTo("body " + numbers[i]);
             assertThat(message.headers().correlationId()).contains("c-" + numbers[i]);
+            assertThat(message.headers().contentType())
+                    .isEqualTo(env.carriesContentType() ? Optional.of("text/plain") : Optional.empty());
             assertThat(message.properties()).containsEntry("n", PropertyValue.of(String.valueOf(numbers[i])));
         }
     }
