@@ -507,6 +507,30 @@ class KafkaClusterTest {
         }
     }
 
+    /** Asking may take seconds, and what comes back is for wherever the connection was in between. */
+    @Test
+    void aConnectionThatMovedThereAndBackWhileAskingGivesNoCredentials() {
+        Map<String, String> sasl = Map.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_SSL);
+        AtomicReference<Runnable> meanwhile = new AtomicReference<>(() -> {});
+        try (KafkaCluster cluster = cluster(
+                spec(sasl, "one:9092"),
+                plane -> {
+                    meanwhile.get().run();
+                    return Credentials.usernamePassword("app", UUID.randomUUID().toString());
+                },
+                ConnectOptions.defaults())) {
+            Supplier<?> source = (Supplier<?>) cluster.clientConfig(Plane.DATA).get("openbroker.credentials");
+            meanwhile.set(() -> {
+                cluster.reconfigure(spec(sasl, "two:9092"));
+                cluster.reconfigure(spec(sasl, "one:9092"));
+            });
+            assertThatThrownBy(source::get).isInstanceOf(BrokerException.class);
+
+            meanwhile.set(() -> {});
+            assertThat(source.get()).isNotNull();
+        }
+    }
+
     @Test
     void allowedBrokerHostsNeedTlsAndNames() {
         try (KafkaCluster clear = limited(KafkaOptions.PLAINTEXT, "*.example.com", "one:9092");

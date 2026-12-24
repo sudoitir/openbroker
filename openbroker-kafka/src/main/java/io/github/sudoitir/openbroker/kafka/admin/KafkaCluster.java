@@ -38,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -76,6 +77,9 @@ public final class KafkaCluster implements AutoCloseable {
     private final DriverContext context;
     private final Function<Map<String, Object>, Admin> adminFactory;
     private final AtomicReference<ClusterSpec> spec;
+    /** Counts the reconfigures. */
+    private final AtomicLong moves = new AtomicLong();
+
     private @Nullable Admin admin;
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
@@ -140,6 +144,7 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** Points the connection at a new cluster description; the next call uses a new Admin client. */
     public void reconfigure(ClusterSpec spec) {
+        moves.incrementAndGet();
         this.spec.set(spec);
         features.set(null);
         forgetBrokers();
@@ -543,12 +548,15 @@ public final class KafkaCluster implements AutoCloseable {
     /**
      * The credentials for a client that was made for {@code made}. After a reconfigure they may belong to another
      * address, so a client whose own is no longer the connection's gets none. They are asked for first: what they are
-     * for is then never newer than what is compared.
+     * for is then never newer than what is compared. A connection that moved while they were asked for, even there and
+     * back, gives none either.
      */
     private Credentials credentialsOf(ClusterSpec made, Plane plane) {
+        long before = moves.get();
         Credentials now = credentials.forPlane(plane);
         ClusterSpec current = spec.get();
-        boolean same = entryOf(current).containsAll(entryOf(made))
+        boolean same = moves.get() == before
+                && entryOf(current).containsAll(entryOf(made))
                 && Stream.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_MECHANISM, KafkaOptions.BROKER_HOSTS)
                         .allMatch(key -> current.option(key, "").equals(made.option(key, "")));
         if (!same) {
