@@ -10,6 +10,7 @@ import java.util.Set;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
+import org.apache.kafka.common.errors.SslAuthenticationException;
 import org.apache.kafka.common.security.auth.SslEngineFactory;
 import org.jspecify.annotations.Nullable;
 
@@ -21,6 +22,8 @@ import org.jspecify.annotations.Nullable;
  * <p>The server's host name is always verified against its certificate, whatever the material says:
  * Kafka's own default, the {@code https} identification, is kept.
  *
+ * <p>A host outside {@link #HOSTS} gets no engine, so nothing is sent to it.
+ *
  * <p>Read from the client configuration under {@link #TLS}.
  */
 public final class TlsEngineFactory implements SslEngineFactory {
@@ -28,9 +31,13 @@ public final class TlsEngineFactory implements SslEngineFactory {
     /** The client configuration key that holds the {@link TlsProvider}. */
     public static final String TLS = "openbroker.tls";
 
+    /** The client configuration key that holds the {@link BrokerHosts} a connection may reach; absent allows all. */
+    public static final String HOSTS = "openbroker.broker.hosts";
+
     private static final String HTTPS = "HTTPS";
 
     private TlsProvider provider = TlsProvider.none();
+    private @Nullable BrokerHosts hosts;
 
     @Override
     public void configure(Map<String, ?> configs) {
@@ -39,10 +46,16 @@ public final class TlsEngineFactory implements SslEngineFactory {
             throw new IllegalArgumentException("The client configuration carries no " + TLS);
         }
         this.provider = tls;
+        this.hosts = (BrokerHosts) configs.get(HOSTS);
     }
 
     @Override
     public SSLEngine createClientSslEngine(String peerHost, int peerPort, @Nullable String endpointIdentification) {
+        // Kafka makes the engine before it writes anything, for the bootstrap servers and every broker they name.
+        if (hosts != null && !hosts.allow(peerHost)) {
+            throw new SslAuthenticationException(
+                    "The broker host " + peerHost + " is not one the connection may reach");
+        }
         @Nullable TlsMaterial material = provider.current().orElse(null);
         SSLEngine engine = context(material).createSSLEngine(peerHost, peerPort);
         engine.setUseClientMode(true);

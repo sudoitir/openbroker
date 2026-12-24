@@ -19,6 +19,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.security.BrokerHosts;
 import io.github.sudoitir.openbroker.kafka.security.CredentialCallbackHandler;
 import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.model.ResourceId;
@@ -482,7 +483,12 @@ public final class KafkaCluster implements AutoCloseable {
                 Math.min(setupTimeout(options().timeouts().connect()).toMillis(), Integer.MAX_VALUE));
         String protocol = current.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
         config.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, protocol);
-        if (protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL)) {
+        boolean tls = protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL);
+        String hosts = current.option(KafkaOptions.BROKER_HOSTS, "");
+        if (!hosts.isBlank()) {
+            config.put(TlsEngineFactory.HOSTS, brokerHosts(hosts, tls));
+        }
+        if (tls) {
             // The engine factory asks the TLS provider for every new connection, and verifies the
             // broker's host name against its certificate.
             config.put(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, TlsEngineFactory.class);
@@ -512,6 +518,23 @@ public final class KafkaCluster implements AutoCloseable {
      */
     Duration connectionSetupTimeout() {
         return setupTimeout(options().timeouts().connect());
+    }
+
+    private static BrokerHosts brokerHosts(String hosts, boolean tls) {
+        if (!tls) {
+            throw KafkaErrors.refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    KafkaOptions.BROKER_HOSTS + " needs a security protocol with TLS, which proves a broker's name.");
+        }
+        try {
+            return BrokerHosts.parse(hosts);
+        } catch (IllegalArgumentException e) {
+            throw KafkaErrors.refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    KafkaOptions.BROKER_HOSTS + ": " + e.getMessage() + ".");
+        }
     }
 
     private Duration setupTimeout(Duration connect) {
