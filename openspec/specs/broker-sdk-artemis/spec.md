@@ -83,6 +83,15 @@ without a consumer. A maximum for any other action SHALL be refused with `UNIMPL
 - **WHEN** the answer to one round of a move is lost
 - **THEN** the messages of that round are counted as unknown, not as moved or left
 
+### Requirement: No message is sent to where it can be lost
+The driver SHALL refuse a move, a copy, a dead-lettering or a retry, with a maximum or without and also of messages chosen by id,
+when a queue that the messages go to can lose them, before any message is taken. It SHALL refuse a dead-lettering when there is no
+dead-letter address, or no queue on it.
+
+#### Scenario: The target drops messages when it is full
+- **WHEN** all messages of a queue are moved to one whose address is full with the policy `DROP`
+- **THEN** the move is refused with `DESTINATION_FULL`, and the messages are still in their queue
+
 ### Requirement: A by-id action reports each id the broker did not act on
 
 A by-id move, copy, delete, retry or dead-letter SHALL count an id as done only when the broker answers `true` for it.

@@ -90,6 +90,22 @@ class ArtemisMessagesTest {
                         BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED));
     }
 
+    /** What the broker says of the targets before the action, with nothing against them. */
+    private static List<String> asked(MessageAction action) {
+        String deadLetters = "[\"" + MBEAN.replace("\\\"q\\\"", "\\\"DLQ\\\"") + "\"]";
+        return switch (action) {
+            case MessageAction.Retry r -> List.of("\"{}\"");
+            case MessageAction.DeadLetter d ->
+                List.of(
+                        "\"{\\\"deadLetterAddress\\\":\\\"DLQ\\\"}\"",
+                        deadLetters,
+                        deadLetters,
+                        "{\"RingSize\":-1,\"LastValue\":false,\"PurgeOnNoConsumers\":false,\"Enabled\":true}",
+                        "\"{}\"");
+            default -> List.of();
+        };
+    }
+
     private static String answer(String value) {
         return "{\"status\":200,\"value\":" + value + "}";
     }
@@ -103,9 +119,11 @@ class ArtemisMessagesTest {
     }
 
     private BulkOutcome run(MessageAction action, String batch, Selection selection) {
-        server.json("search-broker.json")
-                .respond(200, JSON_TYPE, "{\"status\":200,\"value\":[\"" + MBEAN + "\"]}")
-                .respond(200, JSON_TYPE, batch);
+        server.json("search-broker.json").respond(200, JSON_TYPE, answer("[\"" + MBEAN + "\"]"));
+        for (String target : asked(action)) {
+            server.respond(200, JSON_TYPE, answer(target));
+        }
+        server.respond(200, JSON_TYPE, batch);
         try (ClusterConnection cluster = drivers.connect(new ConnectRequest(
                 "artemis",
                 ClusterSpec.ofNodes(List.of(new NodeSpec(

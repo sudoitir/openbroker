@@ -21,6 +21,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.management.MalformedObjectNameException;
+import javax.management.ObjectName;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -165,6 +167,22 @@ public final class Cluster {
         }
         queueMBeans.put(key, found.getFirst());
         return found.getFirst();
+    }
+
+    /** The names of the queues an address has on this node. */
+    public List<String> queuesOf(NodeHandle node, String address, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return client.search(ArtemisMBeans.queuesPattern(client.brokerName(deadline), address), deadline).stream()
+                .map(mbean -> ObjectName.unquote(name(mbean).getKeyProperty("queue")))
+                .toList();
+    }
+
+    private static ObjectName name(String mbean) {
+        try {
+            return ObjectName.getInstance(mbean);
+        } catch (MalformedObjectNameException e) {
+            throw new IllegalStateException("Not a queue MBean: " + mbean, e);
+        }
     }
 
     /** Forgets a queue's MBean after the broker said it is not registered: it was deleted or recreated. */

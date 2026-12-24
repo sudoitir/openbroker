@@ -122,7 +122,8 @@ These are the requests the driver tests build against real clusters
   error is a `BrokerException` with a gRPC status, a reason, and whether the request was sent.
 - **A move can have a maximum.** `Selection.first(n)`, or a filter with a maximum, moves the first messages of a queue and no more,
   also while new ones arrive. RabbitMQ takes the first ones only; Artemis also takes a filter, for one node at a time, and refuses a
-  target that can lose messages, such as one that drops them when it is full (ADR-0059). `messages().preview` shows what would
+  target that can lose messages, such as one that drops them when it is full, as it does for every move, copy, dead-lettering and
+  retry (ADR-0059). `messages().preview` shows what would
   happen first.
 - **What only one system has** is reached through `cluster.unwrap(…)`: for Artemis
   `ArtemisManagement`, for Kafka its `Admin` client. The connection owns the `Admin`; closing the view

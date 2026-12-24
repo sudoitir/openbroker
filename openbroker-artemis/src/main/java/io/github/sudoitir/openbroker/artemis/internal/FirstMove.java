@@ -4,7 +4,6 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
-import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.JolokiaRequest;
 import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.messaging.BulkEnd;
@@ -17,6 +16,7 @@ import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -44,7 +44,8 @@ final class FirstMove {
             + "paged to disk, where an older Artemis does not find a message by its id. Those follow once the messages "
             + "before them have left the queue.";
 
-    private static final Set<String> LOSES_OR_FAILS = Set.of("DROP", "FAIL");
+    private static final String KEPT = "The queue still holds messages that the broker answered it had moved: it is a "
+            + "non-destructive queue, so they are in both queues.";
 
     private final Cluster cluster;
     private final NodeHandle node;
@@ -54,6 +55,7 @@ final class FirstMove {
     private final String selector;
     private final long maximum;
     private final Deadline deadline;
+    private final TargetCheck targets;
 
     FirstMove(
             Cluster cluster,
@@ -71,6 +73,7 @@ final class FirstMove {
         this.selector = selector;
         this.maximum = maximum;
         this.deadline = deadline;
+        this.targets = new TargetCheck(cluster, node, deadline);
     }
 
     BulkPreview preview() {
@@ -87,21 +90,10 @@ final class FirstMove {
 
     BulkOutcome run() {
         Plan plan = plan();
-        for (BulkNotice notice : plan.notices()) {
-            if (notice.refuses()) {
-                throw Errors.of(
-                        Status.FAILED_PRECONDITION,
-                        BulkNotice.TARGET_LIMIT.equals(notice.code())
-                                ? ErrorReasons.DESTINATION_FULL
-                                : ErrorReasons.PRECONDITION_FAILED,
-                        Dispatch.NOT_SENT,
-                        node.id(),
-                        notice.text(),
-                        (Throwable) null);
-            }
-        }
+        targets.require(plan.notices());
         long done = 0;
         int idle = 0;
+        Set<Long> movedBefore = Set.of();
         while (done < maximum) {
             List<Long> ids = List.of();
             Round round;
@@ -109,6 +101,9 @@ final class FirstMove {
                 ids = front((int) Math.min(ROUND, maximum - done));
                 if (ids.isEmpty()) {
                     return outcome(done, List.of(), "", BulkEnd.SOURCE_EMPTY, Count.exact(0), 0);
+                }
+                if (ids.stream().anyMatch(movedBefore::contains)) {
+                    return outcome(done, List.of(), KEPT, BulkEnd.PARTIAL, left(plan, done, 0), 0, true);
                 }
                 round = move(ids);
             } catch (BrokerException e) {
@@ -119,7 +114,8 @@ final class FirstMove {
                 long unknown = e.dispatch() == Dispatch.IN_DOUBT ? ids.size() : 0;
                 return outcome(done, List.of(), e.getMessage(), end(e), left(plan, done, unknown), unknown);
             }
-            done += round.moved();
+            done += round.moved().size();
+            movedBefore = round.moved();
             if (round.failure() != null) {
                 if (done == 0) {
                     throw round.failure();
@@ -127,7 +123,7 @@ final class FirstMove {
                 return outcome(
                         done, List.of(), round.failure().getMessage(), end(round.failure()), left(plan, done, 0), 0);
             }
-            idle = round.moved() == 0 ? idle + 1 : 0;
+            idle = round.moved().isEmpty() ? idle + 1 : 0;
             if (idle == IDLE_ROUNDS) {
                 return outcome(done, ids, DECLINED, BulkEnd.PARTIAL, left(plan, done, 0), 0);
             }
@@ -135,12 +131,20 @@ final class FirstMove {
         return outcome(done, List.of(), "", BulkEnd.COMPLETE, Count.exact(0), 0);
     }
 
-    /** {@code mayRepeat} is false: a move is one transaction of the broker, so a message is in one queue only. */
+    /**
+     * {@code mayRepeat} is false: a move is one transaction of the broker, so a message is in one queue only. The one
+     * exception the driver cannot see is a queue that is non-destructive by its own configuration (ADR-0059).
+     */
     private BulkOutcome outcome(long done, List<Long> notDone, String reason, BulkEnd end, Count left, long unknown) {
+        return outcome(done, notDone, reason, end, left, unknown, false);
+    }
+
+    private BulkOutcome outcome(
+            long done, List<Long> notDone, String reason, BulkEnd end, Count left, long unknown, boolean mayRepeat) {
         List<MessageRef> refs = notDone.stream()
                 .map(id -> new MessageRef(source, Shard.node(node.id()), String.valueOf(id)))
                 .toList();
-        return new BulkOutcome(done, refs, reason, end, left, unknown, false);
+        return new BulkOutcome(done, refs, reason, end, left, unknown, mayRepeat);
     }
 
     private Count left(Plan plan, long done, long unknown) {
@@ -149,8 +153,8 @@ final class FirstMove {
 
     /** The ids at the front of the queue, in its order. Scheduled and delivered messages are not among them. */
     private List<Long> front(int size) {
-        JolokiaResponse res =
-                single(JolokiaRequest.exec(sourceMBean, "browse(int,int,java.lang.String)", 1, size, selector), source);
+        JolokiaResponse res = targets.single(
+                JolokiaRequest.exec(sourceMBean, "browse(int,int,java.lang.String)", 1, size, selector), source);
         List<Long> ids = new ArrayList<>();
         if (res.value() != null) {
             res.value().forEach(row -> ids.add(BrowseRows.num(row, "messageID")));
@@ -158,7 +162,7 @@ final class FirstMove {
         return ids;
     }
 
-    private record Round(long moved, @Nullable BrokerException failure) {}
+    private record Round(Set<Long> moved, @Nullable BrokerException failure) {}
 
     private Round move(List<Long> ids) {
         List<JolokiaResponse> answers = cluster.jolokia(node)
@@ -172,13 +176,14 @@ final class FirstMove {
         if (answers.size() < ids.size()) {
             throw Errors.badResponse(node.id(), "The broker returned fewer results than operations.", null);
         }
-        long moved = 0;
+        Set<Long> moved = new HashSet<>();
         BrokerException failure = null;
-        for (JolokiaResponse answer : answers) {
+        for (int i = 0; i < ids.size(); i++) {
+            JolokiaResponse answer = answers.get(i);
             if (!answer.ok()) {
                 failure = failure == null ? Errors.refusal(node.id(), answer, "moveMessage") : failure;
             } else if (answer.value() != null && answer.value().asBoolean()) {
-                moved++;
+                moved.add(ids.get(i));
             }
         }
         return new Round(moved, failure);
@@ -203,8 +208,8 @@ final class FirstMove {
 
     private Plan plan() {
         List<BulkNotice> notices = new ArrayList<>();
-        JsonNode from =
-                attributes(sourceMBean, source, "MessageCount", "ScheduledCount", "DeliveringCount", "ConsumerCount");
+        JsonNode from = targets.attributes(
+                sourceMBean, source, "MessageCount", "ScheduledCount", "DeliveringCount", "ConsumerCount");
         long consumers = from.path("ConsumerCount").asLong();
         if (consumers > 0) {
             notices.add(new BulkNotice(
@@ -212,13 +217,13 @@ final class FirstMove {
                     false,
                     "The queue has " + consumers + " consumers; what they hold is not moved."));
         }
-        if (settings(sourceMBean, source).path("defaultNonDestructive").asBoolean(false)) {
-            notices.add(refuses(
+        if (targets.settings(sourceMBean, source).path("defaultNonDestructive").asBoolean(false)) {
+            notices.add(TargetCheck.refuses(
                     ErrorReasons.PRECONDITION_FAILED,
                     "The queue keeps its messages when they are taken (default-non-destructive), so a moved message "
                             + "would be in both queues."));
         }
-        target(notices);
+        notices.addAll(targets.queue(target));
         return new Plan(ready(from), consumers, notices);
     }
 
@@ -230,114 +235,9 @@ final class FirstMove {
                             - queue.path("ScheduledCount").asLong()
                             - queue.path("DeliveringCount").asLong());
         }
-        JsonNode matching = single(
+        JsonNode matching = targets.single(
                         JolokiaRequest.exec(sourceMBean, "countMessages(java.lang.String)", selector), source)
                 .value();
         return matching == null ? 0 : matching.asLong();
-    }
-
-    /** In each refused case the broker answers that it moved the message, or keeps it out of reach until a restart. */
-    private void target(List<BulkNotice> notices) {
-        String mbean = cluster.queueMBean(node, target.name(), deadline);
-        JsonNode queue;
-        try {
-            queue = attributes(
-                    mbean, target, "RingSize", "LastValue", "PurgeOnNoConsumers", "Enabled", "ConsumerCount");
-        } catch (BrokerException e) {
-            if (ErrorReasons.RESOURCE_GONE.equals(e.reason())) {
-                cluster.forgetQueue(node, target.name());
-            }
-            throw e;
-        }
-        if (queue.path("RingSize").asLong(-1) >= 0) {
-            notices.add(refuses(
-                    BulkNotice.TARGET_LIMIT,
-                    "The target is a ring queue: when it is full it drops its oldest message."));
-        }
-        if (queue.path("LastValue").asBoolean(false)) {
-            notices.add(refuses(
-                    ErrorReasons.PRECONDITION_FAILED,
-                    "The target is a last-value queue: a message replaces the one with the same key."));
-        }
-        if (!queue.path("Enabled").asBoolean(true)) {
-            notices.add(refuses(
-                    ErrorReasons.PRECONDITION_FAILED, "The target is disabled: the broker drops what is moved to it."));
-        }
-        if (queue.path("PurgeOnNoConsumers").asBoolean(false)
-                && queue.path("ConsumerCount").asLong() == 0) {
-            notices.add(
-                    refuses(
-                            ErrorReasons.PRECONDITION_FAILED,
-                            "The target keeps messages only while it has a consumer (purge-on-no-consumers), and it has none."));
-        }
-        JsonNode settings = settings(mbean, target);
-        if (LOSES_OR_FAILS.contains(settings.path("addressFullMessagePolicy").asString(""))) {
-            notices.add(refuses(
-                    BulkNotice.TARGET_LIMIT,
-                    "The target's address-full-policy is "
-                            + settings.path("addressFullMessagePolicy").asString("")
-                            + ": when the address is full, the broker "
-                            + fullEffect(
-                                    settings.path("addressFullMessagePolicy").asString(""))));
-        }
-        boolean pageLimit = settings.path("pageLimitBytes").asLong(-1) >= 0
-                || settings.path("pageLimitMessages").asLong(-1) >= 0;
-        if (pageLimit
-                && LOSES_OR_FAILS.contains(
-                        settings.path("pageFullMessagePolicy").asString(""))) {
-            notices.add(refuses(
-                    BulkNotice.TARGET_LIMIT,
-                    "The target's page-full-policy is "
-                            + settings.path("pageFullMessagePolicy").asString("")
-                            + ": when its page limit is reached, the broker "
-                            + fullEffect(settings.path("pageFullMessagePolicy").asString(""))));
-        }
-        if (LOSES_OR_FAILS.contains(settings.path("diskFullMessagePolicy").asString(""))) {
-            notices.add(refuses(
-                    BulkNotice.TARGET_LIMIT,
-                    "The target's disk-full-policy is "
-                            + settings.path("diskFullMessagePolicy").asString("")
-                            + ": when the disk is full, the broker "
-                            + fullEffect(settings.path("diskFullMessagePolicy").asString(""))));
-        }
-        if (settings.path("expiryDelay").asLong(-1) >= 0
-                || settings.path("maxExpiryDelay").asLong(-1) >= 0) {
-            notices.add(new BulkNotice(
-                    BulkNotice.TARGET_EXPIRES, false, "The target's address settings give messages an expiry time."));
-        }
-    }
-
-    private static String fullEffect(String policy) {
-        return policy.equals("DROP")
-                ? "drops a moved message and reports it as moved."
-                : "refuses a moved message and keeps it from the source's consumers until it restarts.";
-    }
-
-    private static BulkNotice refuses(String code, String text) {
-        return new BulkNotice(code, true, text);
-    }
-
-    private JsonNode attributes(String mbean, ResourceId queue, String... names) {
-        JsonNode value = single(JolokiaRequest.read(mbean, names), queue).value();
-        if (value == null || !value.isObject()) {
-            throw Errors.badResponse(node.id(), "The broker did not return the attributes of a queue.", null);
-        }
-        return value;
-    }
-
-    private JsonNode settings(String mbean, ResourceId queue) {
-        JsonNode value = single(ArtemisMessages.addressSettings(mbean), queue).valueParsed(cluster.mapper());
-        if (value == null || !value.isObject()) {
-            throw Errors.badResponse(node.id(), "The broker did not return the address settings of a queue.", null);
-        }
-        return value;
-    }
-
-    private JolokiaResponse single(JolokiaRequest request, ResourceId queue) {
-        JolokiaResponse res = cluster.jolokia(node).single(request, deadline, Optional.of(queue));
-        if (!res.ok()) {
-            throw Errors.refusal(node.id(), res, request.operation() == null ? "read" : request.operation());
-        }
-        return res;
     }
 }

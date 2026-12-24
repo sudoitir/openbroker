@@ -310,12 +310,20 @@ public final class ArtemisMessages implements Messages {
     /** The queue's address settings, read on the broker MBean its object name names. */
     static JolokiaRequest addressSettings(String queueMbean) {
         try {
+            return addressSettings(
+                    queueMbean,
+                    ObjectName.unquote(ObjectName.getInstance(queueMbean).getKeyProperty("address")));
+        } catch (MalformedObjectNameException | RuntimeException e) {
+            throw new IllegalStateException("Not a queue MBean: " + queueMbean, e);
+        }
+    }
+
+    /** The settings of another address of the broker that holds the queue. */
+    static JolokiaRequest addressSettings(String queueMbean, String address) {
+        try {
             ObjectName queue = ObjectName.getInstance(queueMbean);
             String broker = queue.getDomain() + ":broker=" + queue.getKeyProperty("broker");
-            return JolokiaRequest.exec(
-                    broker,
-                    "getAddressSettingsAsJSON(java.lang.String)",
-                    ObjectName.unquote(queue.getKeyProperty("address")));
+            return JolokiaRequest.exec(broker, "getAddressSettingsAsJSON(java.lang.String)", address);
         } catch (MalformedObjectNameException | RuntimeException e) {
             throw new IllegalStateException("Not a queue MBean: " + queueMbean, e);
         }
@@ -623,26 +631,25 @@ public final class ArtemisMessages implements Messages {
                 cluster.options(),
                 node -> List.of(retryOnceIfGone(node, subscription, () -> {
                     String mbean = cluster.queueMBean(node, subscription.name(), deadline);
+                    TargetCheck targets = new TargetCheck(cluster, node, deadline);
                     return switch (selection) {
-                        case Selection.ById byId -> byIds(node, subscription, mbean, ids(byId, node), action, deadline);
-                        case Selection.ByFilter f ->
-                            byFilter(
-                                    node,
-                                    subscription,
-                                    mbean,
-                                    Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore()),
-                                    false,
-                                    action,
-                                    deadline);
-                        case Selection.All all ->
-                            byFilter(
-                                    node,
-                                    subscription,
-                                    mbean,
-                                    Selectors.bounded("", all.producedAtOrBefore()),
-                                    all.producedAtOrBefore().isEmpty(),
-                                    action,
-                                    deadline);
+                        case Selection.ById byId -> {
+                            List<Long> ids = ids(byId, node);
+                            if (!ids.isEmpty()) {
+                                targets.require(action, subscription, mbean, "", ids);
+                            }
+                            yield byIds(node, subscription, mbean, ids, action, deadline);
+                        }
+                        case Selection.ByFilter f -> {
+                            String selector = Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                            targets.require(action, subscription, mbean, selector, null);
+                            yield byFilter(node, subscription, mbean, selector, false, action, deadline);
+                        }
+                        case Selection.All all -> {
+                            String selector = Selectors.bounded("", all.producedAtOrBefore());
+                            targets.require(action, subscription, mbean, selector, null);
+                            yield byFilter(node, subscription, mbean, selector, selector.isEmpty(), action, deadline);
+                        }
                     };
                 })));
         return outcomes.map(ArtemisMessages::combine);
@@ -716,6 +723,9 @@ public final class ArtemisMessages implements Messages {
             List<Long> ids,
             MessageAction action,
             Deadline deadline) {
+        if (ids.isEmpty()) {
+            return BulkOutcome.accounted(0, List.of(), "", staysInSource(action));
+        }
         LongFunction<JolokiaRequest> request =
                 switch (action) {
                     case MessageAction.Move(ResourceId to) ->
@@ -781,7 +791,11 @@ public final class ArtemisMessages implements Messages {
         };
     }
 
-    /** The broker takes a message off the queue and routes it in one transaction, so it is never in both places. */
+    /**
+     * The broker takes a message off the queue and routes it in one transaction, so it is never in both places. The one
+     * exception the driver cannot see is a queue that is non-destructive by its own configuration: it gives the
+     * messages back when the broker restarts (ADR-0059).
+     */
     private static BulkOutcome moved(long done) {
         return BulkOutcome.accounted(done, List.of(), "", false);
     }

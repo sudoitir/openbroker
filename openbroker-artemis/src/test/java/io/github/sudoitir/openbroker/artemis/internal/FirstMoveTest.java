@@ -53,7 +53,11 @@ class FirstMoveTest {
 
     @Test
     void anAnswerThatNeverComesLeavesItsMessagesUnknown() {
-        ready(60).answer(rows(50)).answer(moved(50, "true")).answer(rows(10)).respond(500, JSON_TYPE, "");
+        ready(60)
+                .answer(rows(50))
+                .answer(moved(50, "true"))
+                .answer(rowsFrom(500, 10))
+                .respond(500, JSON_TYPE, "");
 
         BulkOutcome outcome = move(60);
 
@@ -70,7 +74,7 @@ class FirstMoveTest {
         ready(60)
                 .answer(rows(50))
                 .answer(moved(50, "true"))
-                .answer(rows(10))
+                .answer(rowsFrom(500, 10))
                 .answer(entries(10, "{\"status\":500,\"error\":\"AMQ229017: Queue t does not exist\"}"));
 
         BulkOutcome outcome = move(60);
@@ -79,6 +83,18 @@ class FirstMoveTest {
         assertThat(outcome.unknown()).isZero();
         assertThat(outcome.left()).isEqualTo(Count.estimate(10));
         assertThat(outcome.end()).isEqualTo(BulkEnd.TARGET_GONE);
+    }
+
+    /** A non-destructive queue whose messages are paged lists what it was moved from. */
+    @Test
+    void aMessageThatIsStillListedAfterItsMoveMayRepeat() {
+        ready(60).answer(rows(50)).answer(moved(50, "true")).answer(rows(10));
+
+        BulkOutcome outcome = move(60);
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(outcome.mayRepeat()).isTrue();
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
     }
 
     @Test
@@ -168,8 +184,12 @@ class FirstMoveTest {
     }
 
     private static String rows(int count) {
+        return rowsFrom(100, count);
+    }
+
+    private static String rowsFrom(int first, int count) {
         return IntStream.range(0, count)
-                .mapToObj(i -> "{\"messageID\":" + (100 + i) + "}")
+                .mapToObj(i -> "{\"messageID\":" + (first + i) + "}")
                 .collect(Collectors.joining(",", "[", "]"));
     }
 
