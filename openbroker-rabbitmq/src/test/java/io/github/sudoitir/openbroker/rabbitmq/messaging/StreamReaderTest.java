@@ -41,7 +41,8 @@ import org.junit.jupiter.api.Test;
 class StreamReaderTest {
 
     private static final ResourceId STREAM = ResourceId.of("rabbitmq.stream", "/", "events");
-    private static final String INFO = "{\"committed_offset\":9,\"messages\":10,\"first_timestamp\":1000}";
+    private static final String INFO =
+            "{\"type\":\"stream\",\"committed_offset\":9,\"messages\":10,\"first_timestamp\":1000}";
     private static final Duration WAIT = Duration.ofSeconds(5);
 
     private static StreamReader reader(MessagingMocks m, ReceiverOptions options) {
@@ -89,7 +90,7 @@ class StreamReaderTest {
     @Test
     void aProductionTimeBoundAfterTheLastMessageReadsToTheEnd() throws Exception {
         MessagingMocks m = new MessagingMocks(MessagingMocks.WITH_DATA);
-        m.info("{\"committed_offset\":1,\"first_timestamp\":1000}");
+        m.info("{\"type\":\"stream\",\"committed_offset\":1,\"first_timestamp\":1000}");
         m.stream(0, 1);
         m.timeStart = 100;
         StreamReader reader = reader(
@@ -101,7 +102,7 @@ class StreamReaderTest {
     @Test
     void aReceiverAppliesItsPortableFilter() throws Exception {
         MessagingMocks m = new MessagingMocks(MessagingMocks.WITH_DATA);
-        m.info("{\"committed_offset\":1,\"first_timestamp\":1000}");
+        m.info("{\"type\":\"stream\",\"committed_offset\":1,\"first_timestamp\":1000}");
         when(m.channel.basicConsume(
                         anyString(),
                         anyBoolean(),

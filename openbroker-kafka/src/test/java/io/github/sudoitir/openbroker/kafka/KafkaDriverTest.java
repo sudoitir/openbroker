@@ -28,6 +28,7 @@ class KafkaDriverTest {
                         "security.protocol",
                         "sasl.mechanism",
                         "client.id",
+                        "broker.hosts",
                         "watch.interval",
                         "setup.grace",
                         "registry.kind",

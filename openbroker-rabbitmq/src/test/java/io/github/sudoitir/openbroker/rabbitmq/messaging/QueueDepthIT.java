@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
@@ -11,6 +12,7 @@ import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Partial;
+import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -59,7 +62,8 @@ class QueueDepthIT {
                 .connect(
                         rabbit.spec(),
                         CredentialSource.of(rabbit.credentials()),
-                        new Context(ConnectOptions.defaults()));
+                        new Context(ConnectOptions.defaults()
+                                .withTimeouts(Timeouts.fixed(Duration.ofSeconds(3), Duration.ofSeconds(25)))));
         admin = RabbitMq.of(rabbit, 0);
         String[] address = rabbit.amqpAddress(0).split(":");
         ConnectionFactory factory = new ConnectionFactory();
@@ -146,6 +150,49 @@ class QueueDepthIT {
                 .isEqualTo(Count.exact(0));
     }
 
+    /** Management says only seconds later that the messages are with the consumer. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void whatAConsumerJustTookIsNotCountedAsNoMessages(String type) throws Exception {
+        String queue = queue(type);
+        try (Channel holder = raw.createChannel()) {
+            holder.basicConsume(queue, false, (tag, d) -> {}, tag -> {});
+            publish(queue, 3);
+            assertThat(RabbitMq.eventually(WAIT, () -> readyNow(queue), n -> n == 0))
+                    .isZero();
+
+            assertThat(count(type, queue)).isNotEqualTo(Count.exact(0));
+        }
+    }
+
+    // ---- a queue that is named as another kind ---------------------------------------------------
+
+    /** RabbitMQ takes no notice of if-empty for a stream, so the wrong name must not get as far as the delete. */
+    @ParameterizedTest
+    @CsvSource({
+        "stream, classic",
+        "stream, quorum",
+        "quorum, classic",
+        "quorum, stream",
+        "classic, quorum",
+        "classic, stream"
+    })
+    void aQueueThatIsNamedAsAnotherKindIsNeitherCountedNorDeleted(String type, String named) throws Exception {
+        String queue = queue(type);
+        publish(queue, 20);
+
+        assertThatExceptionOfType(BrokerException.class)
+                .isThrownBy(() -> count(named, queue))
+                .satisfies(e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED))
+                .withMessageContaining(type);
+        for (Operation delete : List.of(new Operation.Delete(true, false), new Operation.Delete(false, true))) {
+            BrokerException refused = failure(run(named, queue, delete));
+            assertThat(refused.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+            assertThat(refused).hasMessageContaining(type);
+        }
+        assertThat(count(type, queue)).isIn(Count.exact(20), Count.estimate(20));
+    }
+
     // ---- delete if empty -----------------------------------------------------------------------
 
     /** Management knows of the messages only seconds later. */
@@ -172,20 +219,69 @@ class QueueDepthIT {
         assertThat(count(QUORUM, queue)).isEqualTo(Count.exact(3));
     }
 
-    /** What a consumer holds is only in a sample for a quorum queue, so the queue is not proven to be empty. */
-    @Test
-    void aQueueWhoseMessagesAConsumerHoldsIsNotDeletedAsEmpty() throws Exception {
-        String queue = queue(QUORUM);
+    /** What a consumer holds is only in a sample, so the queue is not proven to be empty. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aQueueWhoseMessagesAConsumerHoldsIsNotDeletedAsEmpty(String type) throws Exception {
+        String queue = queue(type);
         try (Channel holder = raw.createChannel()) {
             holder.basicConsume(queue, false, (tag, d) -> {}, tag -> {});
             publish(queue, 3);
 
-            assertThat(failure(run(QUORUM, queue, new Operation.Delete(true, true)))
+            assertThat(failure(run(type, queue, new Operation.Delete(true, true)))
                             .reason())
                     .isIn(ErrorReasons.HAS_CONSUMERS, ErrorReasons.NOT_EMPTY);
         }
-        assertThat(RabbitMq.eventually(WAIT, () -> count(QUORUM, queue), Count.exact(3)::equals))
+        assertThat(RabbitMq.eventually(WAIT, () -> count(type, queue), Count.exact(3)::equals))
                 .isEqualTo(Count.exact(3));
+    }
+
+    /** RabbitMQ's own if-empty looks at the ready messages only. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aQueueWhoseMessagesWereTakenOneByOneIsNotDeletedAsEmpty(String type) throws Exception {
+        String queue = queue(type);
+        try (Channel holder = raw.createChannel()) {
+            publish(queue, 3);
+            for (int i = 0; i < 3; i++) {
+                assertThat(holder.basicGet(queue, false)).isNotNull();
+            }
+            awaitHeld(queue, 3);
+
+            assertThat(failure(delete(type, queue)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
+        }
+        assertThat(RabbitMq.eventually(WAIT, () -> readyNow(queue), n -> n == 3))
+                .isEqualTo(3);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aQueueWhoseMessagesACancelledConsumerHoldsIsNotDeletedAsEmpty(String type) throws Exception {
+        String queue = queue(type);
+        try (Channel holder = raw.createChannel()) {
+            String tag = holder.basicConsume(queue, false, (t, d) -> {}, t -> {});
+            publish(queue, 3);
+            awaitHeld(queue, 3);
+            holder.basicCancel(tag);
+
+            assertThat(failure(delete(type, queue)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
+        }
+        assertThat(RabbitMq.eventually(WAIT, () -> readyNow(queue), n -> n == 3))
+                .isEqualTo(3);
+    }
+
+    /** A stream whose writer does not answer delivers nothing, like an empty one. */
+    @Test
+    void aSilentStreamIsNotDeletedAsEmpty() throws Exception {
+        String queue = queue(STREAM);
+        publish(queue, 3);
+
+        CompletableFuture<Void> back = silent(queue, Duration.ofSeconds(20));
+        Partial<OperationResult> result = delete(STREAM, queue);
+        back.join();
+
+        assertThat(failure(result).reason()).isIn(ErrorReasons.PRECONDITION_FAILED, ErrorReasons.NOT_EMPTY);
+        assertThat(admin.exists("/api/queues/%2F/" + queue)).isTrue();
     }
 
     @ParameterizedTest
@@ -286,6 +382,25 @@ class QueueDepthIT {
                 channel.basicPublish("", queue, null, Integer.toString(i).getBytes());
             }
             channel.waitForConfirmsOrDie(WAIT.toMillis());
+        }
+    }
+
+    /** Waits until management has seen that somebody holds {@code count} messages of the queue. */
+    private static void awaitHeld(String queue, long count) {
+        assertThat(RabbitMq.eventually(
+                        WAIT,
+                        () -> admin.get("/api/queues/%2F/" + queue)
+                                .path("messages_unacknowledged")
+                                .asLong(0),
+                        n -> n == count))
+                .isEqualTo(count);
+    }
+
+    private static long readyNow(String queue) {
+        try {
+            return ready(queue);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
         }
     }
 

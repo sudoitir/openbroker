@@ -231,6 +231,48 @@ class RabbitMqOperationsTest {
         assertThat(run(QUORUM, ifEmpty).failures()).isEmpty();
     }
 
+    /** RabbitMQ's if-empty sees the ready messages only, and its if-unused is not asked when consumers may be cut off. */
+    @Test
+    void aClassicQueueIsNotDeletedAsEmptyWhileSomebodyMayHoldItsMessages() {
+        get(QUEUE, queue("classic", 0, 0, "[]"));
+        Operation ifEmpty = new Operation.Delete(true, true);
+        Count none = Count.exact(0);
+
+        depth = new QueueDepth(none, Count.estimate(3), false);
+        assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
+        depth = new QueueDepth(none, Count.estimate(0), true);
+        assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.HAS_CONSUMERS);
+        depth = new QueueDepth(none, Count.estimate(0), false);
+        assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        assertThat(writes()).isEmpty();
+    }
+
+    /** The broker finds a queue by its name alone, and a stream takes no notice of if-empty. */
+    @Test
+    void aQueueThatIsNamedAsAnotherKindIsLeftAlone() {
+        get(QUEUE, queue("stream", 5, 0, "[\"rabbit@a\"]"));
+        for (Operation operation :
+                List.of(new Operation.Delete(true, false), new Operation.Delete(false, true), Operation.purge())) {
+            assertThat(failure(run(CLASSIC, operation)))
+                    .hasMessageContaining("stream")
+                    .extracting(BrokerException::reason)
+                    .isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        }
+        assertThat(writes()).isEmpty();
+    }
+
+    /** It delivers nothing, and to be sure takes longer than this call may. */
+    @Test
+    void aStreamIsNotTakenForEmptyInAHurry() {
+        depth = new QueueDepth(Count.estimate(0), Count.estimate(0), false);
+        get(QUEUE, queue("stream", 0, 0, "[\"rabbit@a\"]"));
+        assertThat(failure(run(STREAM, new Operation.Delete(true, true))))
+                .hasMessageContaining("deadline")
+                .extracting(BrokerException::reason)
+                .isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        assertThat(writes()).isEmpty();
+    }
+
     @Test
     void aPurgeSaysNothingOfANumberThatIsNotKnown() {
         get(QUEUE, queue("quorum", 0, 0, "[\"rabbit@a\"]"));

@@ -97,7 +97,7 @@ final class QueueSettings {
      */
     private static final Pattern SHARED_SYNTAX = Pattern.compile(
             "(?:[A-Za-z0-9 _/:;,@#%&=~!'\"<>-]|\\\\[.\\-_/:|+*?()\\[\\]{}^$\\\\dDwWsSbB]|[.^$|)]|\\((?:\\?(?:[:=!]|i\\))|(?!\\?))"
-                    + "|\\[\\^?(?:[A-Za-z0-9 _/:.,@#%=~!+*?$()|-]|\\\\[.\\-dws])+\\]|[*+?]|\\{\\d+(?:,\\d*)?})*+");
+                    + "|\\[\\^?(?:[A-Za-z0-9 _/:.,@#%=~!+*?$()|-]|\\\\[.\\-dws])++\\]|[*+?]|\\{\\d+(?:,\\d*)?})*+");
 
     private static final Pattern PRINTABLE = Pattern.compile("[ -~]*");
 

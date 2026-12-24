@@ -36,6 +36,7 @@ import io.github.sudoitir.openbroker.messaging.Total;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.rabbitmq.admin.QueueDepth;
+import io.github.sudoitir.openbroker.rabbitmq.admin.QueueKinds;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
@@ -156,6 +157,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
         if (!hasDataEndpoint(cluster.spec())) {
             JsonNode info =
                     queueInfo(cluster, queue.path().segments().getFirst(), queue.name(), deadline, MESSAGES_COUNT);
+            QueueKinds.require(queue, info);
             return QueueDepth.sampled(info);
         }
         if (RabbitMqKinds.STREAM.equals(queue.kind())) {

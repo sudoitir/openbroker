@@ -65,6 +65,12 @@ final class RabbitMqOperations implements Operations {
     /** How long a look at the messages may take away from the operation itself. */
     private static final Duration LOOK = Duration.ofSeconds(3);
 
+    /**
+     * How long until management shows what a stream held before: the broker counts every 5 seconds, and management asks it
+     * every 5 seconds.
+     */
+    private static final Duration SAMPLED = Duration.ofSeconds(11);
+
     private final Writes writes;
     private final QueueDepth.Reader depths;
 
@@ -156,21 +162,8 @@ final class RabbitMqOperations implements Operations {
     private void delete(ResourceId id, Operation.Delete delete, Plan plan, Deadline deadline) {
         KindId kind = id.kind();
         Map<String, String> query = Map.of();
-        if (kind.equals(RabbitMqKinds.CLASSIC_QUEUE)) {
-            query = Map.of(
-                    "if-empty", Boolean.toString(delete.ifEmpty()),
-                    "if-unused", Boolean.toString(!delete.disconnectConsumers()));
-        } else if (Writes.isQueue(kind)) {
-            // Quorum queues and streams refuse the conditions as flags, so they are checked here.
-            QueueDepth depth = plan.depth().orElseThrow();
-            if (delete.ifEmpty()) {
-                requireEmpty(id, depth);
-            }
-            if (!delete.disconnectConsumers()
-                    && (depth.consumers()
-                            || plan.current().orElseThrow().path("consumers").asLong(0) > 0)) {
-                throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.HAS_CONSUMERS, id + " has consumers.");
-            }
+        if (Writes.isQueue(kind)) {
+            query = queueConditions(id, delete, plan, deadline);
         } else if (kind.equals(RabbitMqKinds.EXCHANGE)) {
             query = exchangeConditions(id, delete, deadline);
         } else if (kind.equals(RabbitMqKinds.VHOST)
@@ -187,13 +180,82 @@ final class RabbitMqOperations implements Operations {
         writes.delete(id, query, deadline);
     }
 
+    /** Checks what the broker does not, and gives the flags for what it does. */
+    private Map<String, String> queueConditions(ResourceId id, Operation.Delete delete, Plan plan, Deadline deadline) {
+        QueueDepth depth = plan.depth().orElseThrow();
+        boolean classic = id.kind().equals(RabbitMqKinds.CLASSIC_QUEUE);
+        if (delete.ifEmpty()) {
+            if (id.kind().equals(RabbitMqKinds.STREAM) && isNone(depth.all())) {
+                depth = lookAgain(id, delete, deadline);
+            }
+            // Without an answer from a classic queue itself, the broker still checks the ready messages.
+            boolean onlySampled = classic && !(depth.ready() instanceof Count.Exact);
+            if (!onlySampled || depth.consumers() || isSome(depth.all())) {
+                requireEmpty(id, depth);
+            }
+        }
+        if (classic) {
+            // The broker's if-empty does not see the messages that somebody holds, so it is not enough alone.
+            return Map.of(
+                    "if-empty", Boolean.toString(delete.ifEmpty()),
+                    "if-unused", Boolean.toString(!delete.disconnectConsumers()));
+        }
+        // It refuses both flags for a quorum queue, and takes no notice of them for a stream.
+        if (!delete.disconnectConsumers()
+                && (depth.consumers()
+                        || plan.current().orElseThrow().path("consumers").asLong(0) > 0)) {
+            throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.HAS_CONSUMERS, id + " has consumers.");
+        }
+        return Map.of();
+    }
+
+    private static boolean isSome(Count count) {
+        return count instanceof Count.Exact(long exact) && exact > 0
+                || count instanceof Count.Estimate(long about) && about > 0;
+    }
+
+    private static boolean isNone(Count count) {
+        return count instanceof Count.Exact(long exact) && exact == 0
+                || count instanceof Count.Estimate(long about) && about == 0;
+    }
+
+    /**
+     * A stream that delivers nothing can be empty or silent, and its sample can be from before the messages. What it held
+     * at the first look is in a sample that is taken {@link #SAMPLED} later, whoever answers.
+     */
+    private QueueDepth lookAgain(ResourceId id, Operation.Delete delete, Deadline deadline) {
+        Clock clock = cluster.options().clock();
+        if (deadline.remaining(clock).compareTo(SAMPLED.plusSeconds(2)) < 0) {
+            throw Writes.refused(
+                    Status.FAILED_PRECONDITION,
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "It takes " + SAMPLED.toSeconds() + " seconds to tell whether " + id
+                            + " is empty. Give the call a deadline of at least 20 seconds.");
+        }
+        try {
+            Thread.sleep(SAMPLED);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw Deadlines.cancelled(RabbitMqCluster.CLUSTER, e);
+        }
+        JsonNode sample = writes.read(id, deadline)
+                .orElseThrow(
+                        () -> RabbitMqErrors.fromStatus(404, "operation on " + id, Writes.objectPath(id), "", false));
+        QueueKinds.require(id, sample);
+        QueueDepth sampled = QueueDepth.sampled(sample);
+        if (!isNone(sampled.all())) {
+            return sampled;
+        }
+        QueueDepth now = depth(id, delete, sample, deadline);
+        return isNone(now.all()) ? new QueueDepth(Count.exact(0), Count.exact(0), false) : now;
+    }
+
     /** Refuses unless the queue is proven to be empty: what is not known may be messages. */
     private static void requireEmpty(ResourceId id, QueueDepth depth) {
         if (depth.all() instanceof Count.Exact(long count) && count == 0 && !depth.consumers()) {
             return;
         }
-        if (depth.all() instanceof Count.Exact(long count) && count > 0
-                || depth.all() instanceof Count.Estimate(long about) && about > 0) {
+        if (isSome(depth.all())) {
             throw Writes.refused(Status.FAILED_PRECONDITION, ErrorReasons.NOT_EMPTY, id + " holds messages.");
         }
         if (depth.consumers()) {
@@ -255,6 +317,9 @@ final class RabbitMqOperations implements Operations {
                         id + " comes from the node's configuration; remove it there.");
             }
             throw RabbitMqErrors.fromStatus(404, "operation on " + id, Writes.objectPath(id), "", false);
+        }
+        if (Writes.isQueue(kind) && !(operation instanceof Operation.Create)) {
+            QueueKinds.require(id, current.orElseThrow());
         }
         Map<String, Object> before =
                 current.map(json -> Writes.attributes(kind, json)).orElse(Map.of());
