@@ -256,6 +256,9 @@ final class RabbitMqOperations implements Operations {
             }
             throw RabbitMqErrors.fromStatus(404, "operation on " + id, Writes.objectPath(id), "", false);
         }
+        if (Writes.isQueue(kind) && !(operation instanceof Operation.Create)) {
+            QueueKinds.require(id, current.orElseThrow());
+        }
         Map<String, Object> before =
                 current.map(json -> Writes.attributes(kind, json)).orElse(Map.of());
         Optional<QueueDepth> depth =

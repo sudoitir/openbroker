@@ -61,7 +61,8 @@ class RabbitMqMessagesTest {
     private static final ResourceId STREAM = ResourceId.of("rabbitmq.stream", "/", "events");
     private static final ResourceId CLASSIC = ResourceId.of("rabbitmq.classic-queue", "/", "orders");
     private static final ResourceId QUORUM = ResourceId.of("rabbitmq.quorum-queue", "/", "orders");
-    private static final String INFO = "{\"committed_offset\":9,\"messages\":10,\"first_timestamp\":1000}";
+    private static final String INFO =
+            "{\"type\":\"stream\",\"committed_offset\":9,\"messages\":10,\"first_timestamp\":1000}";
     private static final OutboundMessage HELLO = OutboundMessage.of(MessageBody.of("hello".getBytes()));
 
     private static BrowseRequest request(Position position, int limit) {
@@ -142,7 +143,7 @@ class RabbitMqMessagesTest {
     @Test
     void thePageEndsAtTheCommittedOffsetWithoutACursor() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"committed_offset\":2,\"messages\":3,\"first_timestamp\":1000}");
+        m.info("{\"type\":\"stream\",\"committed_offset\":2,\"messages\":3,\"first_timestamp\":1000}");
         m.stream(0, 1, 2, 3, 4);
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
@@ -187,7 +188,7 @@ class RabbitMqMessagesTest {
     @Test
     void aCursorOfAnotherIncarnationOfTheStreamIsRefused() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"committed_offset\":9,\"first_timestamp\":2000}");
+        m.info("{\"type\":\"stream\",\"committed_offset\":9,\"first_timestamp\":2000}");
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
         Cursor stale = StreamOffsets.cursor(3, Instant.ofEpochMilli(1000));
 
@@ -264,7 +265,7 @@ class RabbitMqMessagesTest {
     @Test
     void aStreamOfUnknownEndIsBrowsedUntilItGoesQuiet() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{}");
+        m.info("{\"type\":\"stream\"}");
         m.stream(0, 1);
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
@@ -278,7 +279,7 @@ class RabbitMqMessagesTest {
     @Test
     void anEmptyStreamHasNothingToBrowseOrCount() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"committed_offset\":-1,\"messages\":0,\"first_timestamp\":0}");
+        m.info("{\"type\":\"stream\",\"committed_offset\":-1,\"messages\":0,\"first_timestamp\":0}");
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
         BrowsePage page = messages.browse(STREAM, Scope.whole(), request(Position.earliest(), 2));
@@ -292,7 +293,7 @@ class RabbitMqMessagesTest {
     @Test
     void aQueueWithNothingUnacknowledgedHasAnExactCount() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"messages_unacknowledged\":0}");
+        m.info("{\"type\":\"classic\",\"messages_unacknowledged\":0}");
         when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 7, 0));
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
@@ -305,7 +306,7 @@ class RabbitMqMessagesTest {
     @Test
     void aQueueWithUnacknowledgedMessagesHasAnEstimate() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"messages_unacknowledged\":4}");
+        m.info("{\"type\":\"quorum\",\"messages_unacknowledged\":4}");
         m.member("leader");
         when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 7, 0));
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
@@ -343,7 +344,7 @@ class RabbitMqMessagesTest {
     void aQuorumQueueThatSaysNoneIsBelievedOnlyWithALeader(String state, int ready, int held, String expected)
             throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"messages_ready\":" + ready + ",\"messages_unacknowledged\":" + held + "}");
+        m.info("{\"type\":\"quorum\",\"messages_ready\":" + ready + ",\"messages_unacknowledged\":" + held + "}");
         m.member(state);
         when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 0, 0));
 
@@ -358,7 +359,7 @@ class RabbitMqMessagesTest {
     @Test
     void withoutADataEndpointTheCountIsManagementsSample() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITHOUT_DATA);
-        m.info("{\"messages\":12}");
+        m.info("{\"type\":\"classic\",\"messages\":12}");
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
         assertThat(messages.count(CLASSIC, Scope.whole(), Optional.empty())
@@ -371,7 +372,7 @@ class RabbitMqMessagesTest {
     @Test
     void aStreamsCountIsManagementsSampledCountAsAnEstimate() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"messages\":70}");
+        m.info("{\"type\":\"stream\",\"messages\":70}");
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 
         assertThat(messages.count(STREAM, Scope.whole(), Optional.empty())
@@ -384,7 +385,7 @@ class RabbitMqMessagesTest {
     @Test
     void whereTheFirstOffsetIsKnownTheSampledCountHintsTheEnd() throws Exception {
         MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
-        m.info("{\"messages\":3,\"first_timestamp\":1000}");
+        m.info("{\"type\":\"stream\",\"messages\":3,\"first_timestamp\":1000}");
         m.stream(0, 1, 2);
         RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
 

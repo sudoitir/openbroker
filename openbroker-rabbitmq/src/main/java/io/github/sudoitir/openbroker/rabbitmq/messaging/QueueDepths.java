@@ -6,6 +6,7 @@ import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.admin.QueueDepth;
+import io.github.sudoitir.openbroker.rabbitmq.admin.QueueKinds;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
@@ -50,10 +51,8 @@ final class QueueDepths {
                 .queueDeclarePassive(vhost, queue.name(), deadline);
         Optional<JsonNode> sample =
                 sample(() -> RabbitMqMessages.queueInfo(cluster, vhost, queue.name(), deadline, operation));
-        // Whatever the caller named it: what a quorum queue says has to be proven.
-        boolean quorum =
-                sample.map(json -> json.path("type").asString("")).orElse("").equals("quorum");
-        return quorum ? quorum(queue, deadline) : depth(now, sample);
+        sample.ifPresent(json -> QueueKinds.require(queue, json));
+        return depth(now, sample);
     }
 
     private QueueDepth quorum(ResourceId queue, Deadline deadline) {
@@ -66,6 +65,7 @@ final class QueueDepths {
                         deadline,
                         operation)
                 .body());
+        sample.ifPresent(json -> QueueKinds.require(queue, json));
         long sampledReady = sample.map(json -> json.path(READY).asLong(0)).orElse(0L);
         if (now.isEmpty()) {
             long held = sample.map(json -> json.path(UNACKNOWLEDGED).asLong(0)).orElse(0L);

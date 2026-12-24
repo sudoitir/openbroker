@@ -231,6 +231,20 @@ class RabbitMqOperationsTest {
         assertThat(run(QUORUM, ifEmpty).failures()).isEmpty();
     }
 
+    /** The broker finds a queue by its name alone, and a stream takes no notice of if-empty. */
+    @Test
+    void aQueueThatIsNamedAsAnotherKindIsLeftAlone() {
+        get(QUEUE, queue("stream", 5, 0, "[\"rabbit@a\"]"));
+        for (Operation operation :
+                List.of(new Operation.Delete(true, false), new Operation.Delete(false, true), Operation.purge())) {
+            assertThat(failure(run(CLASSIC, operation)))
+                    .hasMessageContaining("stream")
+                    .extracting(BrokerException::reason)
+                    .isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        }
+        assertThat(writes()).isEmpty();
+    }
+
     @Test
     void aPurgeSaysNothingOfANumberThatIsNotKnown() {
         get(QUEUE, queue("quorum", 0, 0, "[\"rabbit@a\"]"));

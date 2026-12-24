@@ -3,6 +3,7 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.model.ResourceId;
+import io.github.sudoitir.openbroker.rabbitmq.admin.QueueKinds;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,11 +31,7 @@ final class RelayChecks {
 
     /** Why {@code queue} is not taken for what {@code id} says it is, if so. A type that is not known is another one. */
     static Optional<String> otherType(String role, ResourceId id, QueueSettings queue) {
-        String type = queue.type();
-        return id.kind().value().equals("rabbitmq." + type + "-queue")
-                ? Optional.empty()
-                : Optional.of("The " + role + " is named as a " + id.kind().value()
-                        + ", and the broker says its type is " + (type.isEmpty() ? "unknown" : type) + ".");
+        return QueueKinds.otherType(role, id, queue.type());
     }
 
     /** What holds for either queue: it is the kind it is named as, and everything set on it is understood. */

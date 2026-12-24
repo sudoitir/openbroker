@@ -1,6 +1,7 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -144,6 +146,34 @@ class QueueDepthIT {
 
         assertThat(RabbitMq.eventually(WAIT, () -> count(type, queue), Count.exact(0)::equals))
                 .isEqualTo(Count.exact(0));
+    }
+
+    // ---- a queue that is named as another kind ---------------------------------------------------
+
+    /** RabbitMQ takes no notice of if-empty for a stream, so the wrong name must not get as far as the delete. */
+    @ParameterizedTest
+    @CsvSource({
+        "stream, classic",
+        "stream, quorum",
+        "quorum, classic",
+        "quorum, stream",
+        "classic, quorum",
+        "classic, stream"
+    })
+    void aQueueThatIsNamedAsAnotherKindIsNeitherCountedNorDeleted(String type, String named) throws Exception {
+        String queue = queue(type);
+        publish(queue, 20);
+
+        assertThatExceptionOfType(BrokerException.class)
+                .isThrownBy(() -> count(named, queue))
+                .satisfies(e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED))
+                .withMessageContaining(type);
+        for (Operation delete : List.of(new Operation.Delete(true, false), new Operation.Delete(false, true))) {
+            BrokerException refused = failure(run(named, queue, delete));
+            assertThat(refused.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+            assertThat(refused).hasMessageContaining(type);
+        }
+        assertThat(count(type, queue)).isIn(Count.exact(20), Count.estimate(20));
     }
 
     // ---- delete if empty -----------------------------------------------------------------------

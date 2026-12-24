@@ -27,6 +27,7 @@ import io.github.sudoitir.openbroker.messaging.Sender;
 import io.github.sudoitir.openbroker.messaging.Total;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqOptions;
+import io.github.sudoitir.openbroker.rabbitmq.admin.QueueKinds;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
@@ -296,6 +297,7 @@ final class StreamReader implements Receiver {
 
     private Stats stats(Deadline deadline) {
         JsonNode info = RabbitMqMessages.queueInfo(cluster, vhost, name, deadline, "messages.stream-info");
+        QueueKinds.require(stream, info);
         JsonNode committed = info.path("committed_offset");
         return new Stats(
                 committed.isNumber() ? OptionalLong.of(committed.asLong()) : OptionalLong.empty(),
