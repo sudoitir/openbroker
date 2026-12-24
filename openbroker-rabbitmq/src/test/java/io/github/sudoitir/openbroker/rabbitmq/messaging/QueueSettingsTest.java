@@ -137,6 +137,14 @@ class QueueSettingsTest {
         assertThat(read().has("max-length")).isEqualTo(matches);
     }
 
+    @Test
+    void aVeryLongPatternDoesNotOverflowTheStack() {
+        operator(policy("[" + "o".repeat(20_000) + "]", "queues", 1, "{\"max-length\":1}"));
+
+        assertThat(read().unknown()).isEmpty();
+        assertThat(read().has("max-length")).isTrue();
+    }
+
     /** Only {@code reject-publish} refuses without a side effect, and one other value anywhere is enough to doubt it. */
     @ParameterizedTest
     @CsvSource({
