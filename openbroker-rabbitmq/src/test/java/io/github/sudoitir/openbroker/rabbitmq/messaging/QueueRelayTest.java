@@ -52,6 +52,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** What a move does when the broker answers in ways that a test cluster does not produce on request. */
 class QueueRelayTest {
@@ -238,10 +240,11 @@ class QueueRelayTest {
                 .isInstanceOf(Count.Unavailable.class);
     }
 
-    @Test
-    void doneLeftAndUnknownAddUp() throws Exception {
+    @ParameterizedTest
+    @ValueSource(ints = {995, 985})
+    void doneLeftAndUnknownAddUp(int ready) throws Exception {
         deliver(5);
-        when(channel.queueDeclarePassive(anyString())).thenReturn(new AMQImpl.Queue.DeclareOk("q", 95, 0));
+        when(channel.queueDeclarePassive(anyString())).thenReturn(new AMQImpl.Queue.DeclareOk("q", ready, 0));
         onPublish(n -> {
             if (n == 1) {
                 confirmed.handle(1, false);
@@ -254,7 +257,7 @@ class QueueRelayTest {
 
         assertThat(outcome.done()).isEqualTo(1);
         assertThat(outcome.unknown()).isEqualTo(3);
-        assertThat(outcome.left()).isEqualTo(Count.estimate(96));
+        assertThat(outcome.left()).isEqualTo(Count.estimate(996));
     }
 
     @Test

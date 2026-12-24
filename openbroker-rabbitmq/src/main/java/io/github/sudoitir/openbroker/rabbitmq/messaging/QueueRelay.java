@@ -67,7 +67,7 @@ final class QueueRelay {
 
     private static final String SILENT = "The source did not answer in time.";
 
-    /** How long the source may take to answer, and to take back what was on the way. */
+    /** How long the source may take to answer. */
     private static final Duration ANSWER = Duration.ofSeconds(1);
 
     /** How long a queue that is being deleted can still be seen. */
@@ -428,20 +428,17 @@ final class QueueRelay {
 
     /**
      * The messages in the source and in hand. What a quorum queue had on the way to a consumer that is cancelled comes
-     * back a moment later and is in neither until then.
+     * back a moment later and is in neither until then. Without other consumers nothing else is missing, and it is one
+     * window at the most.
      */
-    private OptionalLong there() throws IOException, InterruptedException {
-        long expected = plan.quorum() && plan.consumers() == 0 ? plan.ready() - acknowledged : 0;
-        Deadline settled = Deadline.after(ANSWER, clock);
+    private OptionalLong there() throws IOException {
         OptionalLong ready = ready();
-        while (ready.isPresent()
-                && ready.getAsLong() + held.size() < expected
-                && !settled.expired(clock)
-                && deadline.remaining(clock).compareTo(ANSWER) > 0) {
-            Thread.sleep(IDLE);
-            ready = ready();
+        if (ready.isEmpty()) {
+            return ready;
         }
-        return ready.isPresent() ? OptionalLong.of(ready.getAsLong() + held.size()) : ready;
+        long seen = ready.getAsLong() + held.size();
+        long expected = plan.quorum() && plan.consumers() == 0 ? plan.ready() - acknowledged : 0;
+        return OptionalLong.of(Math.max(seen, Math.min(expected, seen + prefetch)));
     }
 
     /**
