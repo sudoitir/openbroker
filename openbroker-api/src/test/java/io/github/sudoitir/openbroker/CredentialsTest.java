@@ -6,6 +6,7 @@ import io.github.sudoitir.openbroker.Credentials.BearerToken;
 import io.github.sudoitir.openbroker.Credentials.None;
 import io.github.sudoitir.openbroker.Credentials.UsernamePassword;
 import java.time.Instant;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class CredentialsTest {
@@ -29,6 +30,14 @@ class CredentialsTest {
                 .contains("2026-10-27T12:00:00Z");
         assertThat(c.token().reveal()).isEqualTo("eyJhbGciOi.payload.signature");
         assertThat(c.expiresAt()).isEqualTo(expires);
+    }
+
+    @Test
+    void aBearerTokenCarriesWhatGoesBesideIt() {
+        Instant expires = Instant.parse("2026-10-27T12:00:00Z");
+        assertThat(Credentials.bearerToken("t", expires).extensions()).isEmpty();
+        assertThat(new BearerToken(Secret.of("t"), expires, Map.of("logicalCluster", "lkc-1")).extensions())
+                .containsExactly(Map.entry("logicalCluster", "lkc-1"));
     }
 
     @Test

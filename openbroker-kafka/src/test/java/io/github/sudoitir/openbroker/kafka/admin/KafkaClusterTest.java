@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.Secret;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.TlsMaterial;
@@ -23,6 +24,7 @@ import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.spi.DriverContext;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -42,10 +44,12 @@ import javax.security.auth.login.LoginException;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
 import org.apache.kafka.common.security.JaasContext;
+import org.apache.kafka.common.security.auth.SaslExtensions;
 import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerToken;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerTokenCallback;
 import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerRefreshingLogin;
+import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerSaslClient;
 import org.junit.jupiter.api.Test;
 
 class KafkaClusterTest {
@@ -232,6 +236,62 @@ class KafkaClusterTest {
                 List.of(one, again, data, management).forEach(LoginManager::release);
             }
         }
+    }
+
+    /** What the broker is sent is what the connection is told, not what the login holds. */
+    @Test
+    void whatGoesBesideATokenIsSentToTheBroker() throws Exception {
+        Credentials token = new Credentials.BearerToken(
+                Secret.of("tok3n"), Instant.now().plusSeconds(3600), Map.of("logicalCluster", "lkc-1"));
+        CredentialCallbackHandler handler = new CredentialCallbackHandler();
+        handler.configure(
+                Map.of(CredentialCallbackHandler.CREDENTIALS, (Supplier<Credentials>) () -> token),
+                KafkaOptions.OAUTHBEARER,
+                List.of());
+
+        byte[] sent = new OAuthBearerSaslClient(handler).evaluateChallenge(new byte[0]);
+
+        assertThat(new String(sent, StandardCharsets.UTF_8))
+                .contains("auth=Bearer tok3n")
+                .contains("logicalCluster=lkc-1");
+    }
+
+    @Test
+    void anExtensionKafkaWouldRefuseIsRefusedWhenTheClientIsConfigured() {
+        for (Map<String, String> beside :
+                List.of(Map.of("logical_cluster", "a"), Map.of("auth", "a"), Map.of("logicalCluster", ""))) {
+            try (KafkaCluster cluster = oauth(CredentialSource.of(
+                    new Credentials.BearerToken(Secret.of("t"), Instant.now().plusSeconds(3600), beside)))) {
+                assertThatThrownBy(() -> cluster.clientConfig(Plane.DATA))
+                        .isInstanceOf(BrokerException.class)
+                        .hasMessageContaining("SASL extension");
+            }
+        }
+    }
+
+    /** A token without any still signs in. */
+    @Test
+    void whatGoesBesideATokenReachesKafkasLogin() throws Exception {
+        Instant expires = Instant.now().plusSeconds(3600);
+        Map<String, String> beside = Map.of("logicalCluster", "lkc-1", "identityPoolId", "pool-1");
+        try (KafkaCluster with =
+                        oauth(CredentialSource.of(new Credentials.BearerToken(Secret.of("with"), expires, beside)));
+                KafkaCluster without = oauth(CredentialSource.of(Credentials.bearerToken("without", expires)))) {
+            LoginManager one = login(with, Plane.DATA);
+            LoginManager other = login(without, Plane.DATA);
+            try {
+                assertThat(extensions(one)).containsExactly(beside);
+                assertThat(extensions(other)).containsExactly(Map.of());
+            } finally {
+                List.of(one, other).forEach(LoginManager::release);
+            }
+        }
+    }
+
+    private static List<Map<String, String>> extensions(LoginManager login) {
+        return login.subject().getPublicCredentials(SaslExtensions.class).stream()
+                .map(SaslExtensions::map)
+                .toList();
     }
 
     /** Kafka adds the renewed token to a set, then removes the old one: equal tokens would leave none. */

@@ -15,7 +15,8 @@ string as a sentinel is a trap.
 
 - `Credentials` is a sealed interface with three forms:
   - `UsernamePassword(String username, Secret password)`;
-  - `BearerToken(Secret token, Instant expiresAt)`, where `Instant.MAX` is a token that does not expire;
+  - `BearerToken(Secret token, Instant expiresAt)`, where `Instant.MAX` is a token that does not expire. Since
+    0.28.0 it also has `extensions`: what SASL `OAUTHBEARER` sends beside the token, not secret;
   - `None`, which replaces the empty pair, `none()` and `isNone()`. Mutual TLS is `None` with a
     `TlsProvider`.
 - A `CredentialSource` is still asked on every connect and reconnect, so a rotated secret or a fresh
