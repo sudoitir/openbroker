@@ -35,6 +35,19 @@ a full address:
 
 By the broker's source it also drops what is moved to a purge-on-no-consumers queue without a consumer.
 
+A retry sends a message to its original address, and there to the queue it came from. A dead-lettering sends it to every multicast
+queue of the dead-letter address and to one of its anycast queues, but not to those whose filter does not match. So more can go wrong:
+
+| What | What the broker does |
+| --- | --- |
+| a retry when the original queue is gone, or the message has no origin | keeps the message, and answers that it retried it |
+| a retry when the original queue is now on another address | sends the message to the old address, where nothing takes it |
+| a dead-lettering when every queue of the address has a filter that does not match | deletes the message and answers that it dead-lettered it |
+| an exclusive divert on the original or the dead-letter address | sends the messages to the divert, not to the queues |
+
+`listMessages` with a filter looks at the first 200 messages of a queue only (`management-browse-page-size`), so it cannot show that a
+message is not there. `browse` with a page and a filter reads the whole queue.
+
 ## Decision
 
 - **A move with a maximum lists the messages at the front and moves them by id**, 50 at a time, until it has the maximum or the queue
@@ -46,9 +59,17 @@ By the broker's source it also drops what is moved to a purge-on-no-consumers qu
   a ring queue, a last-value queue, a disabled queue, and a purge-on-no-consumers queue without a consumer. It does not
   matter whether it is full now, because the room can be used up while the move runs.
 - **Every action that sends messages somewhere is checked like this**, with a maximum or without: a move, a copy, a dead-lettering and
-  a retry. A retry is refused when one of the queues that its messages came from is unsafe; of messages that were chosen by id, only
-  their own queues count. 2.33.0 does not name the queue of an AMQP message where it groups messages by it, so these are looked up one
-  queue at a time.
+  a retry.
+- **A dead-lettering needs one queue that is sure to take and keep every message**: a safe multicast queue without a filter, or
+  anycast queues that are all safe, one of them without a filter. The preview names the others. The queue that the broker creates by
+  itself counts too, but it takes only messages that were sent to the address, not those sent to `address::queue`.
+- **A retry is refused when one of the queues that its messages came from is unsafe**, is on another address by now, or has an
+  exclusive divert before it. Messages chosen by id are retried all the same when a browse finds each of them among those from a safe
+  queue. 2.33.0 does not name the queue of an AMQP message where it groups messages by it, so these are looked up one queue at a time.
+- **A retry names the messages that stay**, because their queue is gone or unknown, as not done, the first 1,000 of them by id. What the
+  broker counted without having moved it is taken off its number.
+- **An exclusive divert is refused by its name**, and not followed to where it sends.
+- **An action by id whose answer is lost counts those messages as unknown**, as a move with a maximum does.
 - **Only a move takes a maximum.** The others are refused with `UNIMPLEMENTED`.
 
 ## Consequences
@@ -60,4 +81,16 @@ By the broker's source it also drops what is moved to a purge-on-no-consumers qu
   the broker restarts, and then they are in both queues. The driver refuses a move with a maximum from one that is non-destructive by its
   address settings. Artemis does not tell when only the queue itself is set so; then `mayRepeat` is false although a message can
   repeat after a restart. When a message that was moved is listed again before that, the move ends and says `mayRepeat`.
-- An action without a maximum costs two or three more requests, and one that worked by luck, because the target had room, is refused.
+- An action without a maximum costs a few more requests, and one that worked by luck, because the target had room, is refused.
+- **A filter makes the broker read the queue.** Each round of a move reads from the front to the 50th match, so when the matches are far
+  back, every 50 messages cost a pass over what is before them. The number that match is counted, which reads the whole queue, only for a
+  preview or when the move ends early. On a paged queue these reads load pages from disk while consumers wait for them. This was not
+  measured on a large queue.
+- **A retry reads the queue once to group its messages, and once more to look for a changed address.** Where some must stay or are unsafe,
+  chosen messages are looked for page by page, 200 at a time, and each page starts at the front again: a message a million deep can
+  take longer than the deadline, and then nothing was retried.
+- A copy, or a retry with a filter, acts on ids and takes up to 20,000 of them; more are refused before the first.
+- **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is
+  disabled, a policy that is changed or a divert that is added in between can still lose messages.
+- Not checked: whether the filter of an original queue was changed since, and the other anycast queues on an original address, which can
+  take a retried message when that address and its queue have the same name.

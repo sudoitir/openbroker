@@ -17,17 +17,21 @@ import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.Shard;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -82,6 +86,25 @@ class ArtemisMessagesTest {
                 .hasMessageContaining("status 500");
     }
 
+    /** Each of them may have been acted on, so none may be called not done. */
+    @Test
+    void idsWhoseAnswerNeverComesAreUnknown() {
+        String[] ids = IntStream.rangeClosed(1, 110).mapToObj(String::valueOf).toArray(String[]::new);
+        String done = "[" + String.join(",", Collections.nCopies(50, answer("true"))) + "]";
+        server.json("search-broker.json")
+                .respond(200, JSON_TYPE, answer("[\"" + MBEAN + "\"]"))
+                .respond(200, JSON_TYPE, done);
+        server.respond(500, JSON_TYPE, "");
+
+        BulkOutcome outcome = bulk(new MessageAction.Delete(), byId(ids));
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(outcome.unknown()).isEqualTo(50);
+        assertThat(outcome.notDone()).hasSize(10);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(10));
+        assertThat(outcome.end()).isNotEqualTo(BulkEnd.COMPLETE);
+    }
+
     /** A maximum the driver ignored would move the whole queue. */
     @Test
     void aMaximumIsRefusedBeforeAnyMessageIsTouched() {
@@ -98,6 +121,7 @@ class ArtemisMessagesTest {
             case MessageAction.DeadLetter d ->
                 List.of(
                         "\"{\\\"deadLetterAddress\\\":\\\"DLQ\\\"}\"",
+                        "[]",
                         deadLetters,
                         deadLetters,
                         "{\"RingSize\":-1,\"LastValue\":false,\"PurgeOnNoConsumers\":false,\"Enabled\":true}",
@@ -111,11 +135,15 @@ class ArtemisMessagesTest {
     }
 
     private BulkOutcome run(MessageAction action, String batch, String... ids) {
+        return run(action, batch, byId(ids));
+    }
+
+    private static Selection byId(String... ids) {
         Set<MessageRef> refs = new LinkedHashSet<>();
         for (String id : ids) {
             refs.add(new MessageRef(QUEUE, Shard.node(NodeId.of("n1")), id));
         }
-        return run(action, batch, new Selection.ById(refs));
+        return new Selection.ById(refs);
     }
 
     private BulkOutcome run(MessageAction action, String batch, Selection selection) {
@@ -124,6 +152,10 @@ class ArtemisMessagesTest {
             server.respond(200, JSON_TYPE, answer(target));
         }
         server.respond(200, JSON_TYPE, batch);
+        return bulk(action, selection);
+    }
+
+    private BulkOutcome bulk(MessageAction action, Selection selection) {
         try (ClusterConnection cluster = drivers.connect(new ConnectRequest(
                 "artemis",
                 ClusterSpec.ofNodes(List.of(new NodeSpec(

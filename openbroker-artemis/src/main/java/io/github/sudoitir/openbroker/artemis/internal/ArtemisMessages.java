@@ -16,11 +16,14 @@ import io.github.sudoitir.openbroker.artemis.JolokiaRequest;
 import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Cursor;
 import io.github.sudoitir.openbroker.messaging.Denominator;
+import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageField;
@@ -78,6 +81,9 @@ public final class ArtemisMessages implements Messages {
 
     /** Ids acted on per batch request, charged one permit. */
     static final int BY_ID_BATCH = 50;
+
+    /** The most messages that an action lists to act on them one by one. */
+    private static final int LISTED = 20_000;
 
     private static final String CURSOR_PREFIX = "artemis.page:";
 
@@ -635,20 +641,23 @@ public final class ArtemisMessages implements Messages {
                     return switch (selection) {
                         case Selection.ById byId -> {
                             List<Long> ids = ids(byId, node);
-                            if (!ids.isEmpty()) {
-                                targets.require(action, subscription, mbean, "", ids);
+                            if (ids.isEmpty()) {
+                                yield BulkOutcome.accounted(0, List.of(), "", staysInSource(action));
                             }
+                            if (action instanceof MessageAction.Retry) {
+                                yield new Retry(cluster, node, deadline, subscription, mbean, "")
+                                        .chosen(ids, some -> byIds(node, subscription, mbean, some, action, deadline));
+                            }
+                            targets.require(action, subscription, mbean, "");
                             yield byIds(node, subscription, mbean, ids, action, deadline);
                         }
                         case Selection.ByFilter f -> {
                             String selector = Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
-                            targets.require(action, subscription, mbean, selector, null);
-                            yield byFilter(node, subscription, mbean, selector, false, action, deadline);
+                            yield byFilter(targets, node, subscription, mbean, selector, action, deadline);
                         }
                         case Selection.All all -> {
                             String selector = Selectors.bounded("", all.producedAtOrBefore());
-                            targets.require(action, subscription, mbean, selector, null);
-                            yield byFilter(node, subscription, mbean, selector, selector.isEmpty(), action, deadline);
+                            yield byFilter(targets, node, subscription, mbean, selector, action, deadline);
                         }
                     };
                 })));
@@ -659,7 +668,10 @@ public final class ArtemisMessages implements Messages {
     public BulkPreview preview(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         requireQueue(subscription);
         if (selection.maximum().isEmpty()) {
-            throw Unimplemented.of("preview an action on messages that has no maximum");
+            if (action instanceof MessageAction.DeadLetter) {
+                return previewDeadLettering(subscription, scope, selection);
+            }
+            throw Unimplemented.of("preview an action on messages that has no maximum, other than a dead-lettering");
         }
         NodeHandle node = firstMoveNode(subscription, scope, action);
         Deadline deadline = Deadlines.current(cluster.options());
@@ -667,6 +679,37 @@ public final class ArtemisMessages implements Messages {
                 node,
                 subscription,
                 () -> firstMove(node, subscription, selection, action, deadline).preview());
+    }
+
+    private BulkPreview previewDeadLettering(ResourceId subscription, Scope scope, Selection selection) {
+        Deadline deadline = Deadlines.current(cluster.options());
+        long messages = 0;
+        List<BulkNotice> notices = new ArrayList<>();
+        for (NodeHandle node : cluster.nodes(scope)) {
+            messages += retryOnceIfGone(node, subscription, () -> {
+                String mbean = cluster.queueMBean(node, subscription.name(), deadline);
+                TargetCheck targets = new TargetCheck(cluster, node, deadline);
+                String selector =
+                        switch (selection) {
+                            case Selection.ByFilter f ->
+                                Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                            case Selection.All all -> Selectors.bounded("", all.producedAtOrBefore());
+                            case Selection.ById byId -> "";
+                        };
+                List<BulkNotice> found = targets.deadLetter(subscription, mbean, selector);
+                long count = selection instanceof Selection.ById byId
+                        ? ids(byId, node).size()
+                        : targets.count(mbean, subscription, selector);
+                found.stream().filter(notice -> !notices.contains(notice)).forEach(notices::add);
+                return count;
+            });
+        }
+        return new BulkPreview(
+                selection instanceof Selection.ById ? Count.estimate(messages) : Count.exact(messages),
+                Optional.empty(),
+                Guarantee.TRANSACTED,
+                FirstMove.PROMISE,
+                notices);
     }
 
     /** The one node of a move with a maximum, or a refusal before any call to the broker. */
@@ -740,14 +783,18 @@ public final class ArtemisMessages implements Messages {
         return eachId(node, subscription, ids, request, action, deadline);
     }
 
+    /** @param selector the messages it acts on, or empty for every message */
     private BulkOutcome byFilter(
+            TargetCheck targets,
             NodeHandle node,
             ResourceId subscription,
             String mbean,
             String selector,
-            boolean everything,
             MessageAction action,
             Deadline deadline) {
+        if (!(action instanceof MessageAction.Retry)) {
+            targets.require(action, subscription, mbean, selector);
+        }
         return switch (action) {
             case MessageAction.Move(ResourceId to) ->
                 moved(counted(
@@ -768,26 +815,21 @@ public final class ArtemisMessages implements Messages {
                         subscription,
                         JolokiaRequest.exec(mbean, "sendMessagesToDeadLetterAddress(java.lang.String)", selector),
                         deadline));
-            case MessageAction.Retry r
-            when everything ->
-                moved(counted(node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline));
-            // Artemis has no by-filter retry and no bulk copy: the matching ids are listed and acted on.
-            case MessageAction.Retry r ->
-                byIds(
-                        node,
-                        subscription,
-                        mbean,
-                        listIds(node, subscription, mbean, selector, deadline),
-                        action,
-                        deadline);
+            case MessageAction.Retry r -> {
+                Retry retry = new Retry(cluster, node, deadline, subscription, mbean, selector);
+                yield selector.isEmpty()
+                        ? retry.all(() ->
+                                counted(node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline))
+                        // Up to 2.33 at least, Artemis has no by-filter retry: the matching ids are listed and acted
+                        // on.
+                        : retry.matching(
+                                selector,
+                                filter -> listIds(targets, subscription, mbean, filter),
+                                ids -> byIds(node, subscription, mbean, ids, action, deadline));
+            }
+            // Artemis has no bulk copy either.
             case MessageAction.Copy c ->
-                byIds(
-                        node,
-                        subscription,
-                        mbean,
-                        listIds(node, subscription, mbean, selector, deadline),
-                        action,
-                        deadline);
+                byIds(node, subscription, mbean, listIds(targets, subscription, mbean, selector), action, deadline);
         };
     }
 
@@ -811,18 +853,13 @@ public final class ArtemisMessages implements Messages {
         return res.value() == null ? 0L : res.value().asLong();
     }
 
-    private List<Long> listIds(
-            NodeHandle node, ResourceId subscription, String mbean, String selector, Deadline deadline) {
-        JolokiaResponse res = cluster.jolokia(node)
-                .single(
-                        JolokiaRequest.exec(mbean, "listMessages(java.lang.String)", selector),
-                        deadline,
-                        Optional.of(subscription));
-        requireOk(res, node, "listMessages");
-        List<Long> ids = new ArrayList<>();
-        JsonNode listed = res.valueParsed(cluster.mapper());
-        if (listed != null) {
-            listed.forEach(m -> ids.add(m.path("messageID").asLong()));
+    private static List<Long> listIds(TargetCheck targets, ResourceId subscription, String mbean, String selector) {
+        List<Long> ids = targets.ids(mbean, subscription, selector, LISTED + 1);
+        if (ids.size() > LISTED) {
+            targets.require(List.of(TargetCheck.refuses(
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "More than " + LISTED + " messages match, and the broker needs them one by one. Nothing was done;"
+                            + " choose fewer.")));
         }
         return ids;
     }
@@ -831,8 +868,8 @@ public final class ArtemisMessages implements Messages {
      * Acts on the ids in batches and counts those the broker answers {@code true} for. An id it answers
      * {@code false} for is listed as not done with the reason for the action, and the run goes on. A
      * batch runs every operation in it even after one fails, so all its results count before the run
-     * stops; later batches are not sent. A failure that acted on nothing and declined nothing is thrown,
-     * because nothing changed.
+     * stops; later batches are not sent. Of a batch whose answer never came, nobody knows which ids were acted on:
+     * they are counted as unknown and not listed. A failure is thrown when nothing was done or declined before it.
      */
     private BulkOutcome eachId(
             NodeHandle node,
@@ -853,12 +890,13 @@ public final class ArtemisMessages implements Messages {
                 if (done == 0 && declined.isEmpty()) {
                     throw e;
                 }
+                int unknown = e.dispatch() == Dispatch.IN_DOUBT ? chunk.size() : 0;
                 List<Long> notDone = new ArrayList<>(declined);
-                notDone.addAll(ids.subList(from, ids.size()));
-                return BulkOutcome.accounted(
-                        done, refs(subscription, node, notDone), reason(action, declined, e), staysInSource(action));
+                notDone.addAll(ids.subList(from + unknown, ids.size()));
+                return stopped(node, subscription, done, declined, notDone, unknown, e, action);
             }
             List<Long> refused = new ArrayList<>();
+            int unknown = 0;
             BrokerException first = null;
             for (int i = 0; i < chunk.size(); i++) {
                 JolokiaResponse res = i < responses.size() ? responses.get(i) : null;
@@ -870,7 +908,11 @@ public final class ArtemisMessages implements Messages {
                     }
                     continue;
                 }
-                refused.add(chunk.get(i));
+                if (res == null) {
+                    unknown++;
+                } else {
+                    refused.add(chunk.get(i));
+                }
                 if (first == null) {
                     first = res == null
                             ? Errors.badResponse(node.id(), "The broker returned fewer results than operations.", null)
@@ -884,11 +926,7 @@ public final class ArtemisMessages implements Messages {
                 List<Long> notDone = new ArrayList<>(declined);
                 notDone.addAll(refused);
                 notDone.addAll(ids.subList(from + chunk.size(), ids.size()));
-                return BulkOutcome.accounted(
-                        done,
-                        refs(subscription, node, notDone),
-                        reason(action, declined, first),
-                        staysInSource(action));
+                return stopped(node, subscription, done, declined, notDone, unknown, first, action);
             }
         }
         if (declined.isEmpty()) {
@@ -898,6 +936,25 @@ public final class ArtemisMessages implements Messages {
                 done,
                 refs(subscription, node, declined),
                 declinedReason(action, declined.size()),
+                staysInSource(action));
+    }
+
+    private static BulkOutcome stopped(
+            NodeHandle node,
+            ResourceId subscription,
+            long done,
+            List<Long> declined,
+            List<Long> notDone,
+            int unknown,
+            BrokerException failure,
+            MessageAction action) {
+        return new BulkOutcome(
+                done,
+                refs(subscription, node, notDone),
+                reason(action, declined, failure),
+                FirstMove.end(failure),
+                unknown == 0 ? Count.exact(notDone.size()) : Count.estimate(notDone.size()),
+                unknown,
                 staysInSource(action));
     }
 
@@ -933,16 +990,33 @@ public final class ArtemisMessages implements Messages {
         long done = 0;
         List<MessageRef> notDone = new ArrayList<>();
         String reason = "";
+        BulkEnd end = BulkEnd.COMPLETE;
+        long left = 0;
+        boolean exact = true;
+        long unknown = 0;
         boolean mayRepeat = false;
         for (BulkOutcome o : outcomes) {
             mayRepeat |= o.mayRepeat();
             done += o.done();
+            unknown += o.unknown();
             notDone.addAll(o.notDone());
             if (reason.isEmpty()) {
                 reason = o.notDoneReason();
             }
+            if (end == BulkEnd.COMPLETE) {
+                end = o.end();
+            }
+            switch (o.left()) {
+                case Count.Exact(long value) -> left += value;
+                case Count.Estimate(long value) -> {
+                    left += value;
+                    exact = false;
+                }
+                case Count.Unavailable unavailable -> exact = false;
+            }
         }
-        return BulkOutcome.accounted(done, notDone, reason, mayRepeat);
+        return new BulkOutcome(
+                done, notDone, reason, end, exact ? Count.exact(left) : Count.estimate(left), unknown, mayRepeat);
     }
 
     // ---- helpers ------------------------------------------------------------

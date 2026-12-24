@@ -37,7 +37,7 @@ final class FirstMove {
     /** Rounds in a row in which the broker moves none of the messages it lists, before the move gives up. */
     private static final int IDLE_ROUNDS = 3;
 
-    private static final String PROMISE = "The broker moves each message in one step, so an interruption leaves it in "
+    static final String PROMISE = "The broker moves each message in one step, so an interruption leaves it in "
             + "the source or in the target, never in both and never in neither.";
 
     private static final String DECLINED = "The broker did not move the next messages: others took them, or they are "
@@ -78,7 +78,7 @@ final class FirstMove {
 
     BulkPreview preview() {
         Plan plan = plan();
-        long messages = Math.min(maximum, plan.ready());
+        long messages = Math.min(maximum, selector.isEmpty() ? plan.ready() : matching());
         return new BulkPreview(
                 plan.consumers() == 0 ? Count.exact(messages) : Count.estimate(messages),
                 Optional.empty(),
@@ -147,8 +147,20 @@ final class FirstMove {
         return new BulkOutcome(done, refs, reason, end, left, unknown, mayRepeat);
     }
 
+    /** A count with a filter reads the whole queue, so it is asked for only when the move ends early. */
     private Count left(Plan plan, long done, long unknown) {
-        return Count.estimate(Math.max(0, Math.min(maximum, plan.ready()) - done - unknown));
+        if (selector.isEmpty()) {
+            return Count.estimate(Math.max(0, Math.min(maximum, plan.ready()) - done - unknown));
+        }
+        try {
+            return Count.estimate(Math.max(0, Math.min(maximum - done - unknown, matching())));
+        } catch (BrokerException e) {
+            return Count.unavailable("The broker did not say how many messages still match: " + e.getMessage());
+        }
+    }
+
+    private long matching() {
+        return targets.count(sourceMBean, source, selector);
     }
 
     /** The ids at the front of the queue, in its order. Scheduled and delivered messages are not among them. */
@@ -189,7 +201,7 @@ final class FirstMove {
         return new Round(moved, failure);
     }
 
-    private static BulkEnd end(BrokerException e) {
+    static BulkEnd end(BrokerException e) {
         return switch (e.status()) {
             case NOT_FOUND ->
                 Errors.QUEUE_ABSENT.equals(e.info().metadata().get(Errors.NATIVE_CODE))
@@ -204,6 +216,7 @@ final class FirstMove {
 
     // ---- what the broker says of both queues ---------------------------------
 
+    /** @param ready how many messages the queue has ready, whatever the filter */
     private record Plan(long ready, long consumers, List<BulkNotice> notices) {}
 
     private Plan plan() {
@@ -227,17 +240,11 @@ final class FirstMove {
         return new Plan(ready(from), consumers, notices);
     }
 
-    private long ready(JsonNode queue) {
-        if (selector.isEmpty()) {
-            return Math.max(
-                    0,
-                    queue.path("MessageCount").asLong()
-                            - queue.path("ScheduledCount").asLong()
-                            - queue.path("DeliveringCount").asLong());
-        }
-        JsonNode matching = targets.single(
-                        JolokiaRequest.exec(sourceMBean, "countMessages(java.lang.String)", selector), source)
-                .value();
-        return matching == null ? 0 : matching.asLong();
+    private static long ready(JsonNode queue) {
+        return Math.max(
+                0,
+                queue.path("MessageCount").asLong()
+                        - queue.path("ScheduledCount").asLong()
+                        - queue.path("DeliveringCount").asLong());
     }
 }

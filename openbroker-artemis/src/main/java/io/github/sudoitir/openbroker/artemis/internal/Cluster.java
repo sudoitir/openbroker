@@ -173,15 +173,23 @@ public final class Cluster {
     public List<String> queuesOf(NodeHandle node, String address, Deadline deadline) {
         JolokiaClient client = jolokia(node);
         return client.search(ArtemisMBeans.queuesPattern(client.brokerName(deadline), address), deadline).stream()
-                .map(mbean -> ObjectName.unquote(name(mbean).getKeyProperty("queue")))
+                .map(mbean -> key(mbean, "queue"))
                 .toList();
     }
 
-    private static ObjectName name(String mbean) {
+    /** The MBeans of the diverts on this node. */
+    public List<String> diverts(NodeHandle node, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return client.search(ArtemisMBeans.divertsPattern(client.brokerName(deadline)), deadline);
+    }
+
+    /** What an MBean's name says for a key, such as {@code address}, without its quotes. */
+    static String key(String mbean, String key) {
         try {
-            return ObjectName.getInstance(mbean);
-        } catch (MalformedObjectNameException e) {
-            throw new IllegalStateException("Not a queue MBean: " + mbean, e);
+            String value = ObjectName.getInstance(mbean).getKeyProperty(key);
+            return value.startsWith("\"") ? ObjectName.unquote(value) : value;
+        } catch (MalformedObjectNameException | RuntimeException e) {
+            throw new IllegalStateException("Not an MBean with the key " + key + ": " + mbean, e);
         }
     }
 

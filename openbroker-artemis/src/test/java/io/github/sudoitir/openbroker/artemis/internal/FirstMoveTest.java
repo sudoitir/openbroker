@@ -21,12 +21,15 @@ import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
+import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -109,6 +112,29 @@ class FirstMoveTest {
         assertThat(outcome.done()).isZero();
         assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
         assertThat(outcome.notDone()).hasSize(2);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(2));
+    }
+
+    /** To count what matches, the broker reads the whole queue. */
+    @Test
+    void whatMatchesIsCountedOnlyWhenTheMoveEndsEarly() {
+        ready(9).answer(rows(2)).answer(moved(2, "true")).answer("[]");
+        BulkOutcome all = move(new Selection.ByFilter(
+                new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(3)));
+        assertThat(all.end()).isEqualTo(BulkEnd.SOURCE_EMPTY);
+        assertThat(server.received()).noneMatch(request -> request.toString().contains("countMessages"));
+    }
+
+    @Test
+    void whatStillMatchesIsCountedWhenTheMoveEndsEarly() {
+        ready(9);
+        for (int i = 0; i < 3; i++) {
+            answer(rows(2)).answer(moved(2, "false"));
+        }
+        answer("7");
+        BulkOutcome outcome = move(new Selection.ByFilter(
+                new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(2)));
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
         assertThat(outcome.left()).isEqualTo(Count.estimate(2));
     }
 
@@ -202,9 +228,13 @@ class FirstMoveTest {
     }
 
     private BulkOutcome move(long maximum) {
+        return move(Selection.first(maximum));
+    }
+
+    private BulkOutcome move(Selection selection) {
         try (ClusterConnection cluster = connect("n1")) {
             return cluster.messages()
-                    .bulk(SOURCE, Scope.whole(), Selection.first(maximum), new MessageAction.Move(TARGET))
+                    .bulk(SOURCE, Scope.whole(), selection, new MessageAction.Move(TARGET))
                     .orThrow();
         }
     }
