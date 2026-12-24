@@ -440,6 +440,9 @@ public final class ActiveMqMessages implements Messages, AutoCloseable {
     @Override
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         Targets.requireQueue(subscription);
+        if (selection.maximum().isPresent()) {
+            throw Unimplemented.of("keep an action on messages to a maximum number");
+        }
         Scope acting = actionScope(scope, selection);
         DestinationNames.queue(subscription);
         switch (action) {

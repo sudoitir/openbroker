@@ -23,7 +23,13 @@ public enum Verb {
     COUNT,
     SEND,
     RECEIVE,
+    /** Moving the messages one selects, by reference or by filter. */
     MOVE_MESSAGES,
+    /**
+     * Moving the first messages of a subscription, up to a maximum, without choosing among them: what a system that
+     * gives its messages only to a consumer can do.
+     */
+    MOVE_ALL_MESSAGES,
     COPY_MESSAGES,
     DELETE_MESSAGES,
     RETRY_MESSAGES,

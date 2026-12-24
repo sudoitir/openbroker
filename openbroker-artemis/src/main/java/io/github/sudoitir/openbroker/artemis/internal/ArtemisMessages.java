@@ -597,6 +597,9 @@ public final class ArtemisMessages implements Messages {
     @Override
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         requireQueue(subscription);
+        if (selection.maximum().isPresent()) {
+            throw Unimplemented.of("keep an action on messages to a maximum number");
+        }
         if (action instanceof MessageAction.Move(ResourceId to)) {
             requireQueue(to);
         }

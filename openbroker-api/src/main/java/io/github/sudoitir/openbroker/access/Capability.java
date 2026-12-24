@@ -22,6 +22,8 @@ public record Capability(String id) {
     public static final Capability RECEIVE = new Capability("messages.receive");
     /** Moving a single message to another destination. */
     public static final Capability MOVE_MESSAGES = new Capability("messages.move");
+    /** Moving the first messages of a subscription, up to a maximum. */
+    public static final Capability MOVE_ALL_MESSAGES = new Capability("messages.move-all");
     /** Copying a single message to another destination. */
     public static final Capability COPY_MESSAGES = new Capability("messages.copy");
     /** Deleting a single message. */

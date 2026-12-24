@@ -2,6 +2,7 @@ package io.github.sudoitir.openbroker.tck;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeFalse;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.sudoitir.openbroker.BrokerDrivers;
@@ -23,7 +24,9 @@ import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Disposition;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
@@ -78,6 +81,7 @@ import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -647,6 +651,138 @@ public abstract class OpenBrokerTck {
         } finally {
             delete(id);
         }
+    }
+
+    @Test
+    void aBoundedMoveTakesTheFirstMessagesUnchanged() {
+        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        Transport transport = transport();
+        ResourceId source = createSubscription();
+        ResourceId target = createSubscription();
+        try {
+            for (int i = 0; i < 5; i++) {
+                connection
+                        .messages()
+                        .send(
+                                SendTarget.subscription(source),
+                                new OutboundMessage(
+                                        MessageHeaders.builder()
+                                                .correlationId("c-" + i)
+                                                .contentType("text/plain")
+                                                .build(),
+                                        Map.of("n", PropertyValue.of(String.valueOf(i))),
+                                        MessageBody.of(("body " + i).getBytes(StandardCharsets.UTF_8)),
+                                        Map.of()));
+            }
+            Selection first = Selection.first(3);
+            MessageAction move = new MessageAction.Move(target);
+
+            BulkPreview preview = connection.messages().preview(source, Scope.whole(), first, move);
+            assertThat(preview.refused()).isFalse();
+            assertThat(preview.messages()).isIn(Count.exact(3), Count.estimate(3));
+            assertThat(preview.promise()).isNotBlank();
+
+            BulkOutcome outcome = connection
+                    .messages()
+                    .bulk(source, Scope.whole(), first, move)
+                    .orThrow();
+            assertThat(outcome.done()).isEqualTo(3);
+            assertThat(outcome.end()).isEqualTo(BulkEnd.COMPLETE);
+            assertThat(outcome.left()).isEqualTo(Count.exact(0));
+            assertThat(outcome.unknown()).isZero();
+
+            // Counted by receiving: a counter does not say which message is where.
+            assertTheseMessages(take(transport, target), 0, 1, 2);
+            assertTheseMessages(take(transport, source), 3, 4);
+        } finally {
+            delete(source);
+            delete(target);
+        }
+    }
+
+    @Test
+    void aMoveOfMoreThanThereIsEndsWithTheSource() {
+        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        Transport transport = transport();
+        ResourceId source = createSubscription();
+        ResourceId target = createSubscription();
+        try {
+            send(source, 2, "k", "v");
+            BulkOutcome outcome = connection
+                    .messages()
+                    .bulk(source, Scope.whole(), Selection.first(100), new MessageAction.Move(target))
+                    .orThrow();
+            assertThat(outcome.done()).isEqualTo(2);
+            assertThat(outcome.end()).isEqualTo(BulkEnd.SOURCE_EMPTY);
+            assertThat(take(transport, target)).hasSize(2);
+            assertThat(take(transport, source)).isEmpty();
+        } finally {
+            delete(source);
+            delete(target);
+        }
+    }
+
+    @Test
+    void aMoveToAMissingTargetTakesNothing() {
+        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        Transport transport = transport();
+        ResourceId source = createSubscription();
+        try {
+            send(source, 2, "k", "v");
+            ResourceId missing = env.subscriptionId("tck.missing." + UUID.randomUUID());
+            assertThatThrownBy(() -> connection
+                            .messages()
+                            .bulk(source, Scope.whole(), Selection.first(2), new MessageAction.Move(missing))
+                            .orThrow())
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.NOT_FOUND));
+            assertThat(take(transport, source)).hasSize(2);
+        } finally {
+            delete(source);
+        }
+    }
+
+    @Test
+    void aMaximumThatTheDriverCannotKeepIsRefused() {
+        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.MOVE_ALL_MESSAGES));
+        ResourceId source = createSubscription();
+        ResourceId target = createSubscription();
+        try {
+            assertThatThrownBy(() -> connection
+                            .messages()
+                            .bulk(source, Scope.whole(), Selection.first(1), new MessageAction.Move(target))
+                            .orThrow())
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED));
+        } finally {
+            delete(source);
+            delete(target);
+        }
+    }
+
+    private static void assertTheseMessages(List<Message> messages, int... numbers) {
+        assertThat(messages).hasSize(numbers.length);
+        for (int i = 0; i < numbers.length; i++) {
+            Message message = messages.get(i);
+            assertThat(new String(readAll(message), StandardCharsets.UTF_8)).isEqualTo("body " + numbers[i]);
+            assertThat(message.headers().correlationId()).contains("c-" + numbers[i]);
+            assertThat(message.headers().contentType()).contains("text/plain");
+            assertThat(message.properties()).containsEntry("n", PropertyValue.of(String.valueOf(numbers[i])));
+        }
+    }
+
+    /** Receives and accepts every message of {@code id}, until none comes for a while. */
+    private static List<Message> take(Transport transport, ResourceId id) {
+        List<Message> out = new ArrayList<>();
+        try (Receiver receiver = transport.receiver(id, Scope.whole(), ReceiverOptions.consume())) {
+            List<Message> next = receiver.receive(100, Duration.ofSeconds(3));
+            while (!next.isEmpty()) {
+                next.forEach(m -> receiver.settle(m, Disposition.accept()));
+                out.addAll(next);
+                next = receiver.receive(100, Duration.ofSeconds(3));
+            }
+        }
+        return out;
     }
 
     // Transport.
