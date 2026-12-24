@@ -12,6 +12,7 @@ import com.rabbitmq.client.Delivery;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.CredentialSource;
+import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.Count;
@@ -27,7 +28,10 @@ import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMq;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqTestCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.PooledAmqpConnections;
 import io.github.sudoitir.openbroker.spi.DriverContext;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -55,12 +59,13 @@ class QueuePeekIT {
 
     private static final Duration WAIT = Duration.ofSeconds(60);
     private static final Duration QUIET = Duration.ofMillis(1500);
-    private static final Set<PeekEffect> COUNTED = Set.of(PeekEffect.DELIVERY_COUNTED);
+    private static final Set<PeekEffect> LIMIT_USED = Set.of(PeekEffect.DELIVERY_LIMIT_USED);
     private static final String QUORUM = "quorum";
     private static final String CLASSIC = "classic";
     private static final String LIMIT = "x-delivery-limit";
 
     private static RabbitMqCluster cluster;
+    private static AmqpConnections connections;
     private static RabbitMqMessages messages;
     private static RabbitMq admin;
     private static Connection raw;
@@ -72,7 +77,8 @@ class QueuePeekIT {
         RabbitMqTestCluster rabbit = RabbitMqTestCluster.shared();
         cluster = new RabbitMqCluster(
                 rabbit.spec(), CredentialSource.of(rabbit.credentials()), new Context(ConnectOptions.defaults()));
-        messages = new RabbitMqMessages(cluster);
+        connections = new PooledAmqpConnections(cluster);
+        messages = new RabbitMqMessages(cluster, connections);
         admin = RabbitMq.of(rabbit, 0);
         String[] address = rabbit.amqpAddress(0).split(":");
         ConnectionFactory factory = new ConnectionFactory();
@@ -109,7 +115,7 @@ class QueuePeekIT {
 
             assertThat(peek.messages()).extracting(QueuePeekIT::body).containsExactly("0", "1", "2", "3", "4");
             assertThat(peek.behind()).isEqualTo(Count.estimate(25));
-            assertThat(peek.effects()).containsExactly(PeekEffect.REDELIVERED);
+            assertThat(peek.effects()).containsExactlyInAnyOrderElementsOf(marks(type));
         }
 
         List<Delivery> left = receive(queue);
@@ -133,7 +139,7 @@ class QueuePeekIT {
         }
         awaitReady(queue, 1);
 
-        PeekResult peek = messages.peek(id(type, queue), Scope.whole(), new PeekRequest(3, 6, COUNTED));
+        PeekResult peek = messages.peek(id(type, queue), Scope.whole(), new PeekRequest(3, 6, LIMIT_USED));
 
         assertThat(peek.behind()).isEqualTo(Count.estimate(0));
         Message message = peek.messages().getFirst();
@@ -160,7 +166,7 @@ class QueuePeekIT {
         publish(queue, 3);
         if (!counts()) {
             for (int round = 0; round < 6; round++) {
-                assertThat(peek(queue, QUORUM, 3).effects()).containsExactly(PeekEffect.REDELIVERED);
+                assertThat(peek(queue, QUORUM, 3).effects()).containsExactlyInAnyOrderElementsOf(marks(QUORUM));
             }
             assertThat(receive(queue)).hasSize(3);
             return;
@@ -169,13 +175,15 @@ class QueuePeekIT {
         assertThatThrownBy(() -> peek(queue, QUORUM, 3)).isInstanceOfSatisfying(BrokerException.class, e -> {
             assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
             assertThat(e.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED);
-            assertThat(e.info().metadata()).containsEntry(ErrorReasons.EFFECTS, "DELIVERY_COUNTED");
+            assertThat(e.info().metadata()).containsEntry(ErrorReasons.EFFECTS, "DELIVERY_LIMIT_USED");
         });
 
         for (int round = 0; round < 3; round++) {
-            PeekResult peek = eventually(() -> peek(queue, QUORUM, 3, COUNTED), queue, 3);
+            PeekResult peek = eventually(() -> peek(queue, QUORUM, 3, LIMIT_USED), queue, 3);
             assertThat(peek.messages()).hasSize(3);
-            assertThat(peek.effects()).containsExactlyInAnyOrder(PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED);
+            assertThat(peek.effects())
+                    .containsExactlyInAnyOrder(
+                            PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED, PeekEffect.DELIVERY_LIMIT_USED);
         }
         assertThat(receive(queue)).as("over the limit of 2").isEmpty();
     }
@@ -185,7 +193,7 @@ class QueuePeekIT {
     void aLimitFromAPolicySetAMomentAgoIsSeen() throws Exception {
         String queue = queue(QUORUM, cluster.atLeast(4, 0) ? Map.of(LIMIT, -1) : Map.of());
         publish(queue, 3);
-        assertThat(peek(queue, QUORUM, 1).effects()).containsExactly(PeekEffect.REDELIVERED);
+        assertThat(peek(queue, QUORUM, 1).effects()).containsExactlyInAnyOrderElementsOf(marks(QUORUM));
         awaitReady(queue, 3);
         String policy = "/api/policies/%2F/" + queue;
         Map<String, Object> limit = Map.of("delivery-limit", counts() ? 5 : 0);
@@ -241,7 +249,8 @@ class QueuePeekIT {
         PeekResult peek = peek(queue, QUORUM, 3, Set.of(PeekEffect.DELAYED));
 
         assertThat(peek.messages()).hasSize(3);
-        assertThat(peek.effects()).containsExactlyInAnyOrder(PeekEffect.REDELIVERED, PeekEffect.DELAYED);
+        assertThat(peek.effects())
+                .containsExactlyInAnyOrder(PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED, PeekEffect.DELAYED);
         assertThat(ready(queue)).isZero();
         awaitReady(queue, 3);
         assertThat(receive(queue)).hasSize(3);
@@ -259,10 +268,26 @@ class QueuePeekIT {
             assertThat(receive(queue)).hasSize(2);
             return;
         }
-        assertThatThrownBy(() -> peek(queue, type, 1, COUNTED))
+        assertThatThrownBy(() -> peek(queue, type, 1, LIMIT_USED))
                 .isInstanceOfSatisfying(
                         BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.HAS_CONSUMERS));
         assertThat(receive(queue)).hasSize(2).noneMatch(d -> d.getEnvelope().isRedeliver());
+    }
+
+    /** A stream answers a get with an error that closes the connection, which others use too. */
+    @ParameterizedTest
+    @ValueSource(strings = {CLASSIC, QUORUM})
+    void aStreamNamedAsAQueueIsRefusedAndTheConnectionStays(String named) throws Exception {
+        String stream = queue("stream", Map.of());
+        String other = queue(CLASSIC, Map.of());
+        publish(other, 1);
+        peek(other, CLASSIC, 1);
+        Connection shared = connections.connection("/", Deadline.after(WAIT, Clock.systemUTC()));
+
+        assertThatThrownBy(() -> peek(stream, named, 1))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED));
+        assertThat(shared.isOpen()).isTrue();
     }
 
     @Test
@@ -277,6 +302,13 @@ class QueuePeekIT {
     /** Whether this release counts a message that a nack or a closing channel gives back. */
     private static boolean counts() {
         return !cluster.nackIsNotADelivery();
+    }
+
+    /** What every peek reports, and needs no consent for. */
+    private static Set<PeekEffect> marks(String type) {
+        return type.equals(QUORUM)
+                ? Set.of(PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED)
+                : Set.of(PeekEffect.REDELIVERED);
     }
 
     /** Peeks when all of the queue is ready: a closing channel gives messages back a moment after the peek returned. */

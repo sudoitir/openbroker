@@ -20,9 +20,10 @@ public interface Messages {
 
     /**
      * Shows the first messages of a subscription on a system that cannot browse it: takes them and gives them back at
-     * once. That leaves marks, which the result names, and meanwhile consumers can get the messages behind them first. Where it can do more, such as use up a delivery, the call fails
-     * {@code FAILED_PRECONDITION} with {@link ErrorReasons#EFFECT_NOT_ACCEPTED}, before it takes a message, unless the
-     * request accepts it. A connection that is lost while the messages are shown can count as a delivery everywhere.
+     * once. That leaves marks, which the result names, and meanwhile consumers can get the messages behind them first.
+     * Where it can do more, such as use up a delivery that a limit allows, the call fails {@code FAILED_PRECONDITION}
+     * with {@link ErrorReasons#EFFECT_NOT_ACCEPTED}, before it takes a message, unless the request accepts it. A
+     * connection that is lost while the messages are shown can count as a delivery everywhere.
      *
      * <p>Fails {@code UNIMPLEMENTED} by default: a system that can browse has no need of it.
      */

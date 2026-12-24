@@ -23,6 +23,7 @@ public enum Verb {
     RESOLVE,
     BROWSE,
     /** Showing the first messages by taking them and giving them back, which marks them. */
+    @Incubating
     PEEK,
     COUNT,
     SEND,

@@ -36,12 +36,14 @@ import org.jspecify.annotations.Nullable;
  * that no message is shown twice.
  *
  * <p>What giving back does depends on the release. A classic queue counts nothing. A quorum queue counts every return
- * until 4.2, whether by nack or by a closing channel, and drops a message at its delivery limit. On 4.4 a nack is not
- * counted. A release that was not tested is taken to count.
+ * until 4.2, whether by nack or by a closing channel, and drops a message at its delivery limit. On 4.4 a nack does not
+ * count towards the limit, and the next consumer is told of one more delivery all the same. A release that was not tested is taken to count.
  */
 final class QueuePeek {
 
     private static final String OPERATION = "messages.peek";
+    /** What every peek does to the queue in question, so that it needs no consent. */
+    private static final Set<PeekEffect> UNASKED = Set.of(PeekEffect.REDELIVERED, PeekEffect.DELIVERY_COUNTED);
     /** Enough to show; a queue of large messages is not read into memory. */
     private static final long MAX_BYTES = 16L * 1024 * 1024;
 
@@ -70,14 +72,19 @@ final class QueuePeek {
     /** Refuses what the request does not accept, then shows the messages. */
     PeekResult run() {
         QueueSettings settings = QueueSettings.read(cluster, queue, deadline, OPERATION);
+        // A stream answers a get by closing the connection, which others use too.
+        RelayChecks.otherType("queue", queue, settings).ifPresent(why -> {
+            throw RabbitMqErrors.precondition(ErrorReasons.PRECONDITION_FAILED, why);
+        });
         boolean quorum = settings.quorum();
         boolean nackIsFree = !quorum || cluster.nackIsNotADelivery();
         Set<PeekEffect> effects = effects(settings, nackIsFree);
+        boolean limited = quorum && settings.deliveryLimit(cluster).isPresent();
         CompletableFuture<PeekResult> result = new CompletableFuture<>();
         // On a thread of its own, so that a broker that does not answer cannot hold the caller past the deadline.
         Thread.ofPlatform().daemon().name("openbroker-rabbitmq-peek").start(() -> {
             try {
-                result.complete(show(effects, quorum, nackIsFree));
+                result.complete(show(effects, limited, nackIsFree));
             } catch (RuntimeException | Error e) {
                 result.completeExceptionally(e);
             }
@@ -98,6 +105,8 @@ final class QueuePeek {
     private Set<PeekEffect> effects(QueueSettings settings, boolean nackIsFree) {
         Set<PeekEffect> effects = EnumSet.of(PeekEffect.REDELIVERED);
         if (settings.quorum()) {
+            // Every release tells the next consumer of one more delivery, in one header or another.
+            effects.add(PeekEffect.DELIVERY_COUNTED);
             settings.unknown().ifPresent(why -> {
                 throw RabbitMqErrors.precondition(
                         ErrorReasons.PRECONDITION_FAILED,
@@ -113,14 +122,14 @@ final class QueuePeek {
             }
             // With a limit of 0 on a release where a nack is free, a lost connection still drops what is shown.
             if (limit.isPresent() && (!nackIsFree || limit.getAsLong() == 0)) {
-                effects.add(PeekEffect.DELIVERY_COUNTED);
+                effects.add(PeekEffect.DELIVERY_LIMIT_USED);
             }
             if (delaysReturns(settings)) {
                 effects.add(PeekEffect.DELAYED);
             }
         }
         Set<PeekEffect> refused = EnumSet.copyOf(effects);
-        refused.remove(PeekEffect.REDELIVERED);
+        refused.removeAll(UNASKED);
         refused.removeAll(request.accepted());
         if (!refused.isEmpty()) {
             throw RabbitMqErrors.notAccepted(refused, refusal(refused));
@@ -130,9 +139,9 @@ final class QueuePeek {
 
     private static String refusal(Set<PeekEffect> refused) {
         List<String> why = new ArrayList<>();
-        if (refused.contains(PeekEffect.DELIVERY_COUNTED)) {
+        if (refused.contains(PeekEffect.DELIVERY_LIMIT_USED)) {
             why.add(
-                    "A peek counts as a delivery of the messages it shows, and the queue drops or dead-letters a message"
+                    "A peek uses up one delivery of the messages it shows, and the queue drops or dead-letters a message"
                             + " that is over its delivery limit.");
         }
         if (refused.contains(PeekEffect.DELAYED)) {
@@ -147,7 +156,7 @@ final class QueuePeek {
                 .anyMatch(type -> type.isString() && !"disabled".equals(type.asString()));
     }
 
-    private PeekResult show(Set<PeekEffect> effects, boolean quorum, boolean nackIsFree) {
+    private PeekResult show(Set<PeekEffect> effects, boolean limited, boolean nackIsFree) {
         Channel channel = null;
         List<Message> shown = new ArrayList<>();
         long behind = 0;
@@ -185,8 +194,8 @@ final class QueuePeek {
             }
             // The messages were seen, and the broker gives them back itself, which a quorum queue counts.
             Set<PeekEffect> more = EnumSet.copyOf(effects);
-            if (quorum) {
-                more.add(PeekEffect.DELIVERY_COUNTED);
+            if (limited) {
+                more.add(PeekEffect.DELIVERY_LIMIT_USED);
             }
             return new PeekResult(shown, Count.unavailable("The connection was lost."), more);
         } finally {
