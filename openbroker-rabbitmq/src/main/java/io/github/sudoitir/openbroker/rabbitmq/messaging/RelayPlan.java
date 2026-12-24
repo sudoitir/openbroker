@@ -3,7 +3,7 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 import com.rabbitmq.client.AMQP;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
-import io.github.sudoitir.openbroker.Dispatch;
+import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
@@ -13,7 +13,6 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
-import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -74,6 +73,8 @@ record RelayPlan(
     private static final String MAX_LENGTH_BYTES = "max-length-bytes";
     /** Two sampling periods: what a quorum queue's consumers held when the call began is in a sample from then on. */
     private static final Duration SAMPLED = Duration.ofSeconds(11);
+    /** How long a move and its preview wait for a queue to have a leader. */
+    private static final Duration LEADER = Duration.ofSeconds(10);
     /** How long one look at the target waits for a leader that is slow. */
     private static final Duration ANSWER = Duration.ofSeconds(1);
     /** What a quorum queue may count for a message beside its body, at the least. */
@@ -105,10 +106,10 @@ record RelayPlan(
         JsonNode fromSample = RabbitMqMessages.queueInfo(cluster, vhost, source.name(), deadline, OPERATION);
         JsonNode toSample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
         // The counts of the management API are sampled every few seconds; a passive declare answers with today's.
-        var fromNow = counts(cluster, connections, source, from.quorum(), deadline, deadline)
-                .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
-        var toNow = counts(cluster, connections, target, to.quorum(), deadline, deadline)
-                .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
+        var fromNow = counts(cluster, connections, source, from.quorum(), LEADER, deadline)
+                .orElseThrow(() -> silent("source"));
+        var toNow = counts(cluster, connections, target, to.quorum(), LEADER, deadline)
+                .orElseThrow(() -> silent("target"));
         JsonNode account = account(cluster, deadline);
 
         long ready = fromNow.getMessageCount();
@@ -117,15 +118,17 @@ record RelayPlan(
         OptionalLong deliveryLimit = from.quorum() ? from.deliveryLimit(cluster) : OptionalLong.empty();
         // Messages that a consumer gives back count again and would push others out, and a quorum queue counts them all
         // along.
-        long taken = toNow.getMessageCount()
-                + (dropsOldest || to.quorum()
-                        ? to.unacknowledged()
-                                .orElse(toSample.path(UNACKNOWLEDGED).asLong(0))
-                        : 0);
+        boolean unsampled = to.quorum() && !toSample.path(UNACKNOWLEDGED).isNumber();
+        long taken = dropsOldest && to.quorum()
+                ? Math.max(toNow.getMessageCount(), toSample.path(READY).asLong(0))
+                : toNow.getMessageCount();
+        if (dropsOldest || to.quorum()) {
+            taken += to.unacknowledged().orElse(toSample.path(UNACKNOWLEDGED).asLong(0));
+        }
         OptionalLong room = left(to.smallest(MAX_LENGTH), taken);
         // A target that refuses keeps its own limit, so its room in bytes counts only when it is known.
         OptionalLong bytesRoom = dropsOldest || sampled
-                ? left(to.smallest(MAX_LENGTH_BYTES), bytes(toSample, empty(to, toNow)))
+                ? left(to.smallest(MAX_LENGTH_BYTES), bytes(toSample, empty(to, toNow, toSample)))
                 : OptionalLong.empty();
 
         long wanted = Math.min(maximum, ready);
@@ -146,6 +149,9 @@ record RelayPlan(
         checks.source(from, deliveryLimit, consumers);
         checks.target(to, deadline.remaining(cluster.options().clock()));
         checks.room(to, none, less);
+        if (dropsOldest && unsampled && (room.isPresent() || bytesRoom.isPresent())) {
+            checks.unsampled();
+        }
         checks.safety(from, to);
         checks.note(
                 BulkNotice.EXPIRY_RESTARTS,
@@ -176,20 +182,31 @@ record RelayPlan(
             AmqpConnections connections,
             ResourceId queue,
             boolean quorum,
-            Deadline until,
+            Duration patience,
             Deadline deadline) {
         Clock clock = cluster.options().clock();
+        Deadline longest = Deadline.after(patience, clock);
+        Deadline until = longest.at().isBefore(deadline.at()) ? longest : deadline;
         AmqpCalls calls = new AmqpCalls(connections, clock);
         String vhost = queue.path().segments().getFirst();
-        return QueueCounts.<BrokerException>read(
+        return QueueCounts.<BrokerException>proven(
                 quorum,
                 () -> calls.queueDeclarePassive(vhost, queue.name(), deadline),
                 () -> {
                     calls.exchangeDeclarePassive(vhost, "amq.direct", deadline);
                     return true;
                 },
+                QueueLeader.of(cluster, queue, until, OPERATION),
                 until,
                 clock);
+    }
+
+    /** A queue that nobody leads says that it is empty, so nothing can be decided from what it says. */
+    private static BrokerException silent(String role) {
+        return RabbitMqErrors.precondition(
+                ErrorReasons.PRECONDITION_FAILED,
+                "It cannot be told how many messages the " + role + " holds: no leader of the queue answers, or this"
+                        + " account may not see who leads it. Try again when a majority of its members is up.");
     }
 
     private static OptionalLong left(OptionalLong limit, long taken) {
@@ -197,12 +214,14 @@ record RelayPlan(
     }
 
     /**
-     * Whether nothing is in {@code queue}: nothing is ready, and no consumer can hold a message. A quorum queue without a
-     * leader says so too, so its last sample has to agree.
+     * Whether nothing is in {@code queue}: nothing is ready, and nobody holds a message. Who took one from a quorum queue
+     * without being a consumer is only in the sample, so there has to be one, and it has to agree.
      */
-    private static boolean empty(QueueSettings queue, AMQP.Queue.DeclareOk now) {
+    private static boolean empty(QueueSettings queue, AMQP.Queue.DeclareOk now, JsonNode sample) {
         return now.getMessageCount() == 0
-                && (!queue.quorum() || queue.sampledEmpty())
+                && (!queue.quorum()
+                        || sample.path(READY).asLong(-1) == 0
+                                && sample.path(UNACKNOWLEDGED).asLong(-1) == 0)
                 && (queue.unacknowledged().isPresent()
                         ? queue.unacknowledged().getAsLong() == 0
                         : now.getConsumerCount() == 0);
@@ -270,19 +289,19 @@ record RelayPlan(
         String vhost = target.path().segments().getFirst();
         QueueSettings queue = QueueSettings.read(cluster, target, deadline, OPERATION);
         Clock clock = cluster.options().clock();
-        var answer = counts(cluster, connections, target, queue.quorum(), Deadline.after(ANSWER, clock), deadline);
+        var answer = counts(cluster, connections, target, queue.quorum(), ANSWER, deadline);
         if (answer.isEmpty()) {
             return false;
         }
         var now = answer.get();
-        if (empty(queue, now)) {
+        JsonNode sample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
+        if (empty(queue, now, sample)) {
             return true;
         }
-        JsonNode sample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
         boolean held = queue.unacknowledged().isPresent()
                 ? sample.path(UNACKNOWLEDGED).asLong(-1)
                         == queue.unacknowledged().getAsLong()
-                : now.getConsumerCount() == 0
+                : now.getConsumerCount() == 0 && sample.path(UNACKNOWLEDGED).isNumber()
                         || Duration.between(since, clock.instant()).compareTo(SAMPLED) >= 0;
         return held && sample.path(READY).asLong(-1) == now.getMessageCount();
     }

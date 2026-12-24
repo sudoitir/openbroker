@@ -63,6 +63,7 @@ class QueueRelayTest {
 
     private final AmqpConnections connections = mock(AmqpConnections.class);
     private final Channel channel = mock(Channel.class);
+    private volatile Optional<QueueLeader> leader = Optional.of(new QueueLeader("a", 1, 9, 9));
     private volatile ConfirmCallback confirmed;
     private volatile ConfirmCallback refused;
     private volatile ReturnCallback returned;
@@ -132,6 +133,7 @@ class QueueRelayTest {
         return new QueueRelay(
                         connections,
                         plan(maximum, window, returnLimit),
+                        () -> leader,
                         Deadline.after(time, Clock.systemUTC()),
                         Clock.systemUTC())
                 .run();
@@ -154,6 +156,20 @@ class QueueRelayTest {
                 Optional.of("admin"),
                 false,
                 List.of());
+    }
+
+    /** "None" from a queue that nobody leads is no answer. */
+    @Test
+    void aSourceThatNobodyLeadsIsNotCountedAsEmpty() throws Exception {
+        deliver(3);
+        onPublish(n -> {
+            if (n == 2) {
+                refused.handle(n, false);
+            }
+        });
+        leader = Optional.empty();
+
+        assertThat(move(5, Duration.ofSeconds(20)).left()).isInstanceOf(Count.Unavailable.class);
     }
 
     /** A message whose confirm is missing is never acknowledged along with the later ones. */
@@ -408,6 +424,7 @@ class QueueRelayTest {
         BulkOutcome outcome = new QueueRelay(
                         connections,
                         plan(5, 20, OptionalLong.empty()),
+                        () -> leader,
                         Deadline.after(Duration.ofMillis(500), stopped),
                         stopped)
                 .run();

@@ -95,6 +95,7 @@ final class ActiveMqAdmin implements QueueAdmin {
         long done = 0;
         List<MessageRef> notDone = new ArrayList<>();
         Set<String> reasons = new LinkedHashSet<>();
+        boolean failed = false;
         for (int from = 0; from < refs.size(); from += PER_POST) {
             List<MessageRef> chunk = refs.subList(from, Math.min(refs.size(), from + PER_POST));
             List<JolokiaResponse> answers;
@@ -110,6 +111,7 @@ final class ActiveMqAdmin implements QueueAdmin {
                 }
                 notDone.addAll(refs.subList(from, refs.size()));
                 reasons.add(e.getMessage());
+                failed = true;
                 break;
             }
             for (int i = 0; i < chunk.size(); i++) {
@@ -124,11 +126,16 @@ final class ActiveMqAdmin implements QueueAdmin {
                     done++;
                 } else {
                     notDone.add(chunk.get(i));
+                    failed |= answer == null || !answer.ok();
                     reasons.add(answer == null || answer.ok() ? GONE : answer.failure());
                 }
             }
         }
-        return new BulkOutcome(done, notDone, String.join("; ", reasons));
+        // The broker sends a message to the target and then removes it, without a transaction: when it answers, the
+        // message
+        // has left, and a call that failed can have stopped between the two.
+        return BulkOutcome.accounted(
+                done, notDone, String.join("; ", reasons), failed || action instanceof MessageAction.Copy);
     }
 
     @Override
@@ -164,7 +171,9 @@ final class ActiveMqAdmin implements QueueAdmin {
         }
         JolokiaResponse answer = ActiveMqOperations.call(
                 s.jolokia, JolokiaRequest.exec(s.mbean, operation, arguments.toArray()), operation);
-        return BulkOutcome.of(ActiveMqOperations.count(answer));
+        // The broker answers after it removed the last message it moved. A copy stays where it is.
+        return BulkOutcome.accounted(
+                ActiveMqOperations.count(answer), List.of(), "", action instanceof MessageAction.Copy);
     }
 
     private static String byId(MessageAction action) {

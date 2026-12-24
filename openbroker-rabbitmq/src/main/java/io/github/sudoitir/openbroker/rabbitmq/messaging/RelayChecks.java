@@ -140,6 +140,14 @@ final class RelayChecks {
         }
     }
 
+    /** Management has not counted a target that drops its oldest messages, so what is held from it is not known. */
+    void unsampled() {
+        refuse(
+                ErrorReasons.DESTINATION_FULL,
+                "The room in the target is not known yet: the broker has not counted what its consumers hold. It does so"
+                        + " every few seconds.");
+    }
+
     /**
      * The room in the target.
      *

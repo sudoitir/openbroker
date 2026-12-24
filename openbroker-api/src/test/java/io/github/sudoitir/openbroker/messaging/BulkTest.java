@@ -34,15 +34,24 @@ class BulkTest {
 
     @Test
     void anOutcomeOfNamedMessagesIsAccountedFor() {
-        BulkOutcome all = BulkOutcome.of(3);
+        BulkOutcome all = BulkOutcome.accounted(3, List.of(), "", false);
         assertThat(all.end()).isEqualTo(BulkEnd.COMPLETE);
         assertThat(all.left()).isEqualTo(Count.exact(0));
         assertThat(all.unknown()).isZero();
         assertThat(all.mayRepeat()).isFalse();
 
-        BulkOutcome some = new BulkOutcome(2, List.of(REF), "gone");
+        BulkOutcome some = BulkOutcome.accounted(2, List.of(REF), "gone", true);
         assertThat(some.end()).isEqualTo(BulkEnd.PARTIAL);
         assertThat(some.left()).isEqualTo(Count.exact(1));
+        assertThat(some.mayRepeat()).isTrue();
+    }
+
+    /** A driver written before the question was asked has not answered it with "no". */
+    @Test
+    @SuppressWarnings("deprecation")
+    void anOutcomeThatDoesNotSayIsNotKnownToBeSafe() {
+        assertThat(BulkOutcome.of(3).mayRepeat()).isTrue();
+        assertThat(new BulkOutcome(2, List.of(REF), "gone").mayRepeat()).isTrue();
     }
 
     @Test

@@ -249,12 +249,6 @@ final class QueueSettings {
         return CLASSIC.equals(type()) && number.isNumber() ? OptionalLong.of(number.asLong()) : OptionalLong.empty();
     }
 
-    /** Whether the last sample, which is a few seconds old, had nothing in the queue. */
-    boolean sampledEmpty() {
-        return queue.path("messages_ready").asLong(0) == 0
-                && queue.path("messages_unacknowledged").asLong(0) == 0;
-    }
-
     /** The settings that no release is known to have, in order. An argument without {@code x-} is never the broker's. */
     List<String> unfamiliar() {
         Set<String> out = new TreeSet<>();

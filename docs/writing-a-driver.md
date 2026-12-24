@@ -34,7 +34,10 @@ Declare `BROWSE` only when reading leaves a message as it was. A system that has
 and implements `peek`: refuse an effect that the request does not accept before you take a message, and name every effect in
 the result.
 
-A bulk action on messages has two verbs. `MOVE_MESSAGES` moves the messages a caller chooses. `MOVE_ALL_MESSAGES` moves the first
+A bulk action says whether a message may be in the source and in the target afterwards (`mayRepeat` of `BulkOutcome.accounted`):
+`false` only when the system guarantees it, with the reason in a comment.
+
+A bulk action on messages has two verbs. `MOVE_MESSAGES` moves the messages a caller chooses. `MOVE_FIRST_MESSAGES` moves the first
 ones, up to `Selection.maximum()`; refuse a maximum you cannot keep to. The `BulkOutcome` says `mayRepeat` whenever you do not know
 that everything it counts as done has left the source.
 
