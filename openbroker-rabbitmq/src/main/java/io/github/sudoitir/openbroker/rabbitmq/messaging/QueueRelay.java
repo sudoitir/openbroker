@@ -143,6 +143,7 @@ final class QueueRelay {
 
     private final AmqpConnections connections;
     private final RelayPlan plan;
+    private final QueueLeader.Question leader;
     private final Deadline deadline;
     private final Clock clock;
     private final Duration reserve;
@@ -176,9 +177,12 @@ final class QueueRelay {
     private String reason = "";
     private @Nullable BrokerException failure;
 
-    QueueRelay(AmqpConnections connections, RelayPlan plan, Deadline deadline, Clock clock) {
+    /** @param leader who leads the source, when it is a quorum queue */
+    QueueRelay(
+            AmqpConnections connections, RelayPlan plan, QueueLeader.Question leader, Deadline deadline, Clock clock) {
         this.connections = connections;
         this.plan = plan;
+        this.leader = leader;
         this.deadline = deadline;
         this.clock = clock;
         Duration quarter = deadline.remaining(clock).dividedBy(4);
@@ -346,7 +350,9 @@ final class QueueRelay {
             return false;
         }
         acknowledgeConfirmed(1);
-        OptionalLong ready = ready();
+        // A quorum queue without a leader says so too; the caller then takes a message, and only a leader can say
+        // "none".
+        OptionalLong ready = saysReady();
         return ready.isPresent() && ready.getAsLong() == 0;
     }
 
@@ -414,15 +420,30 @@ final class QueueRelay {
         }
     }
 
-    /** The messages that are ready in the source, or empty when the broker does not say in time. */
+    /** The messages that are ready in the source, or empty when that is not proven in time. */
     private OptionalLong ready() throws IOException {
         Channel open = channel();
-        Optional<AMQP.Queue.DeclareOk> answer = QueueCounts.<IOException>read(
+        return count(QueueCounts.<IOException>proven(
+                plan.quorum(),
+                () -> open.queueDeclarePassive(queue),
+                () -> open.exchangeDeclarePassive("amq.direct"),
+                leader,
+                Deadline.after(ANSWER, clock),
+                clock));
+    }
+
+    /** What the source says is ready, which can be 0 when nobody leads it. */
+    private OptionalLong saysReady() throws IOException {
+        Channel open = channel();
+        return count(QueueCounts.<IOException>unproven(
                 plan.quorum(),
                 () -> open.queueDeclarePassive(queue),
                 () -> open.exchangeDeclarePassive("amq.direct"),
                 Deadline.after(ANSWER, clock),
-                clock);
+                clock));
+    }
+
+    private static OptionalLong count(Optional<AMQP.Queue.DeclareOk> answer) {
         return answer.isPresent() ? OptionalLong.of(answer.get().getMessageCount()) : OptionalLong.empty();
     }
 
@@ -685,7 +706,7 @@ final class QueueRelay {
                 acknowledge(entry.getKey(), false);
                 acknowledged = ++moved;
                 if (++row % ACKS_IN_A_ROW == 0) {
-                    ready();
+                    saysReady();
                 }
             }
         }

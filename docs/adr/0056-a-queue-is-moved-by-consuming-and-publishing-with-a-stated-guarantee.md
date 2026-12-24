@@ -36,9 +36,7 @@ action, and people wrote a script that consumes and publishes. Such a script los
   names the policy in effect. Before that it reads the queue's policy by its name, and picks the operator policy as the
   broker does. When it cannot tell, the move is refused: the account may not read policies, two operator policies have the
   same priority, or a pattern uses syntax that Java and the broker may read differently.
-- **"Empty" is not believed at once.** RabbitMQ waits 250 ms for the leader of a quorum queue, and then answers a passive
-  declare with no messages and no consumers. A full target that is busy would look empty. The driver asks again when such
-  an answer took 200 ms longer than one that needs no queue, and a target with a limit counts as empty only when its last sample says so too.
+- **A zero is believed only from a queue that is proven to be running.** See below.
 - **What is not known is not safe.** A setting that is not in the table is refused by its name, and any overflow mode but
   `reject-publish` counts as dropping the oldest message.
 - **No message is taken only to be given back.** The move is capped at the room in the target, also when the target would
@@ -64,6 +62,26 @@ that none is held back, and after the last one asks the queue something that it 
 
 The proof covers a channel and a connection that fail. A broker that crashes later can still undo acknowledgements that it
 had not written.
+
+### A zero is not good news until it is proven
+
+For a move, "no messages" is what allows it: room in the target, or a source that is done. RabbitMQ also says it when it does not
+know. Seen on 3.13.7 and 4.4.0:
+
+- A passive declare of a quorum queue without a leader answers "no messages, no consumers" within a few milliseconds.
+- When the leader takes more than 250 ms, the answer is the same.
+- A sample from before the messages came says 0, and a queue that was never sampled has no number, or 0.
+- Up to 3.13 the queue's own page gives `state` and `online` twice, and the later pair, which a JSON parser keeps, is the
+  sampled one: it says `running` for a queue that is down.
+
+So the driver asks the members of a quorum queue who leads it (`/api/queues/quorum/{vhost}/{name}/status`), before and after
+the count. It believes the count, 0 or not, when the same member led in the same term both times, had applied all that was in its log,
+and did not answer late. Each new leader has a higher term, so a stop and a return between the two looks are seen.
+Without such an answer for 10 seconds the move and its preview are refused.
+
+The same holds for every other zero: a target that drops its oldest messages counts as the larger of the answer and the sample, and is
+refused until there is a sample; a missing number is unknown; and only a `basic.get`, which the leader answers, or a
+proven count ends a move with `SOURCE_EMPTY`.
 
 ### What a queue's settings do to a move
 
@@ -107,7 +125,9 @@ apply to that queue at all, so its keys never count.
   sampled. A call with less time is refused, and the refusal names 20 seconds as enough. With a longer statistics
   interval than the default of 5 seconds, that is not enough, and what they hold may be counted too low.
 - A policy that changes during a move is not seen.
-- A quorum target with a limit that was emptied a moment ago takes up to 5 seconds to check.
+- A quorum target with a limit that was created or emptied a moment ago takes up to 5 seconds to check, and until then a preview says
+  that it has no room or that the room is not known.
+- An account that may not see who leads a quorum queue cannot move its messages.
 - A move is as fast as consuming and publishing, a few thousand messages per second, and it ends with the call. It is not
   resumed: the caller starts another one for the rest.
 - An interrupted move of a quorum queue uses up one delivery of the messages it held.

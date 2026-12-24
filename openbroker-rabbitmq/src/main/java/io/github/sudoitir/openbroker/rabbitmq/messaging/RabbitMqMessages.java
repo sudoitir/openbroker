@@ -323,6 +323,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
             return new QueueRelay(
                             connections,
                             plan.requireAllowed(),
+                            QueueLeader.of(cluster, relay.source(), deadline, RelayPlan.OPERATION),
                             deadline,
                             cluster.options().clock())
                     .run();

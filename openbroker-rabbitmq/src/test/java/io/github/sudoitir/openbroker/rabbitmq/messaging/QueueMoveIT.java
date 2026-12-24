@@ -9,6 +9,7 @@ import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.Delivery;
+import com.rabbitmq.client.GetResponse;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.CallScope;
 import io.github.sudoitir.openbroker.ConnectOptions;
@@ -32,6 +33,7 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.PooledAmqpConnections;
 import io.github.sudoitir.openbroker.spi.DriverContext;
+import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -331,7 +333,8 @@ class QueueMoveIT {
         String source = queue(type, Map.of());
         String target = queue(type, Map.of("x-max-length-bytes", 1_000));
         publishBytes(source, 20, 100);
-        // The size of the source is sampled, and a preview made before the first sample cannot compare it.
+        // The size of the source is sampled, and nothing can be compared before the first sample.
+        awaitSampled(source, 20);
         RabbitMq.eventually(WAIT, () -> preview(source, target, type, 20).refused(), refused -> refused);
 
         assertThatThrownBy(() -> move(source, target, type, type, 20))
@@ -688,6 +691,70 @@ class QueueMoveIT {
         assertThat(receive(target)).hasSize(50);
     }
 
+    /** A quorum queue without a leader says "no messages" at once, and nothing has sampled the target's messages yet. */
+    @ParameterizedTest
+    @ValueSource(ints = {100, 200, 500, 1_500, 4_000})
+    void aTargetWithoutALeaderIsNotTakenForEmpty(int stopped) throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(QUORUM, Map.of("x-max-length", 50));
+        publish(source, 40, null);
+        publish(target, 45, null);
+
+        stopped(target, stopped);
+        BulkPreview preview = null;
+        try {
+            preview = preview(source, target, QUORUM, 40);
+        } catch (BrokerException e) {
+            assertThat(e.status()).isIn(Status.FAILED_PRECONDITION, Status.DEADLINE_EXCEEDED);
+        }
+        awaitReady(target, 45);
+        stopped(target, stopped);
+        try {
+            move(source, target, QUORUM, QUORUM, 40);
+        } catch (BrokerException e) {
+            assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION);
+        }
+        awaitReady(target, 45);
+
+        assertThat(receive(target)).hasSize(45);
+        assertThat(receive(source)).hasSize(40);
+        if (preview != null) {
+            assertThat(preview.refused()).isTrue();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {100, 200, 500, 1_500, 4_000})
+    void aSourceWithoutALeaderIsNotCalledEmpty(int stopped) throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(QUORUM, Map.of());
+        publish(source, 50, null);
+
+        stopped(source, stopped);
+        BulkOutcome outcome = move(source, target, QUORUM, QUORUM, 50);
+
+        assertThat(outcome.end()).isNotEqualTo(BulkEnd.SOURCE_EMPTY);
+        List<String> moved = bodies(target);
+        assertAccounted(50, moved, bodies(source), outcome);
+        assertThat(outcome.done()).isEqualTo(50);
+    }
+
+    /** The end of a move rests on this: only a leader answers that there is nothing to take. */
+    @Test
+    void aQueueWithoutALeaderDoesNotSayThatThereIsNothingToTake() throws Exception {
+        String queue = queue(QUORUM, Map.of());
+        publish(queue, 1, null);
+        stopped(queue, 3_000);
+        GetResponse taken = null;
+        try (Channel channel = raw.createChannel()) {
+            taken = channel.basicGet(queue, true);
+            assertThat(taken).isNotNull();
+        } catch (IOException _) {
+            assertThat(taken).isNull();
+        }
+        awaitReady(queue, taken == null ? 1 : 0);
+    }
+
     /** The first sample after the messages arrived counts, not the one before. */
     @ParameterizedTest
     @ValueSource(strings = {CLASSIC, QUORUM})
@@ -781,6 +848,22 @@ class QueueMoveIT {
         return CompletableFuture.runAsync(
                 () -> RabbitMqTestCluster.shared().rabbitmqctl(0, "eval", leader + "resume(amqqueue:get_pid(Q))."),
                 CompletableFuture.delayedExecutor(time.toMillis(), TimeUnit.MILLISECONDS));
+    }
+
+    /** Stops the quorum queue for {@code millis}, and returns once it says that it has no messages. */
+    private static void stopped(String queue, int millis) {
+        RabbitMqTestCluster.shared()
+                .rabbitmqctl(
+                        0,
+                        "eval",
+                        "{ok, Q} = rabbit_amqqueue:lookup(rabbit_misc:r(<<\"/\">>, queue, <<\"" + queue
+                                + "\">>)), P = amqqueue:get_pid(Q), spawn(fun() -> timer:sleep(2000),"
+                                + " ra:stop_server(quorum_queues, P), timer:sleep(" + millis
+                                + "), ra:restart_server(quorum_queues, P) end).");
+        Deadline longest = Deadline.after(WAIT, Clock.systemUTC());
+        while (readyNow(queue) > 0) {
+            assertThat(longest.expired(Clock.systemUTC())).isFalse();
+        }
     }
 
     /** A queue that is deleted when its last consumer leaves. */
