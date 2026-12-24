@@ -380,7 +380,7 @@ store. The options are `activemq.watch_interval` (how often the polling watch re
   receiving and browsing still work over OpenWire.
 - **Mapping.** A queue is a subscription (`activemq.queue`) with browse, count, purge, send, receive, and move,
   copy, delete and retry of messages; a topic is a destination; durable subscriptions, connections, consumers and
-  producers are listed. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
+  producers are listed. The broker also moves a message that it has already dispatched to a consumer, which may still process it. Etags do not name an incarnation (ADR-0034); a delete's etag holds the queue's size.
 - **Failover is the driver's.** The driver dials the node of a store group that served last, then the others of the
   group, and names the serving node on every link event; the client's `failover:` transport is not used, and two
   nodes of one group serving at once are refused (ADR-0046, ADR-0052).
