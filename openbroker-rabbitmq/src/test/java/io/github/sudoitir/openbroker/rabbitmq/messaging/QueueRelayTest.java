@@ -39,6 +39,8 @@ import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -125,7 +127,16 @@ class QueueRelayTest {
     }
 
     private BulkOutcome move(long maximum, int window, OptionalLong returnLimit, Duration time) {
-        RelayPlan plan = new RelayPlan(
+        return new QueueRelay(
+                        connections,
+                        plan(maximum, window, returnLimit),
+                        Deadline.after(time, Clock.systemUTC()),
+                        Clock.systemUTC())
+                .run();
+    }
+
+    private static RelayPlan plan(long maximum, int window, OptionalLong returnLimit) {
+        return new RelayPlan(
                 ResourceId.of("rabbitmq.quorum-queue", "/", "source"),
                 ResourceId.of("rabbitmq.quorum-queue", "/", "target"),
                 maximum,
@@ -141,7 +152,6 @@ class QueueRelayTest {
                 Optional.of("admin"),
                 false,
                 List.of());
-        return new QueueRelay(connections, plan, Deadline.after(time, Clock.systemUTC()), Clock.systemUTC()).run();
     }
 
     /** A message whose confirm is missing is never acknowledged along with the later ones. */
@@ -369,10 +379,40 @@ class QueueRelayTest {
         assertThat(outcome.unknown()).isEqualTo(2);
         assertThat(outcome.mayRepeat()).isTrue();
         assertThat(outcome.left()).isInstanceOf(Count.Unavailable.class);
+        // The confirms come too late: the caller was told that nothing was done.
+        confirmed.handle(2, true);
         never.countDown();
-        // The thread that was held publishes and acknowledges nothing more.
         verify(channel, after(1_000).never()).basicAck(anyLong(), anyBoolean());
         verify(channel, times(2)).basicPublish(anyString(), anyString(), anyBoolean(), any(), any());
+    }
+
+    /** The clock can be set back during a move, and then the deadline alone does not stop the abandoned thread. */
+    @Test
+    void anAbandonedMovePublishesNothingMoreWhenTheClockWasSetBack() throws Exception {
+        deliver(5);
+        CountDownLatch never = new CountDownLatch(1);
+        onPublish(n -> {
+            if (n == 2) {
+                try {
+                    never.await();
+                } catch (InterruptedException e) {
+                    throw new IOException(e);
+                }
+            }
+        });
+        Clock stopped = Clock.fixed(Instant.now(), ZoneOffset.UTC);
+
+        BulkOutcome outcome = new QueueRelay(
+                        connections,
+                        plan(5, 20, OptionalLong.empty()),
+                        Deadline.after(Duration.ofMillis(500), stopped),
+                        stopped)
+                .run();
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.DEADLINE);
+        never.countDown();
+        verify(channel, after(1_000).times(2)).basicPublish(anyString(), anyString(), anyBoolean(), any(), any());
+        verify(channel, never()).basicAck(anyLong(), anyBoolean());
     }
 
     @Test
