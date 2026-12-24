@@ -23,6 +23,7 @@ import io.github.sudoitir.openbroker.operation.Precondition;
 import io.github.sudoitir.openbroker.operation.PreconditionEnforcement;
 import io.github.sudoitir.openbroker.operation.Preview;
 import io.github.sudoitir.openbroker.operation.Resolution;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -47,16 +48,25 @@ class RabbitMqOperationsTest {
     private RabbitMqOperations operations;
     /** What the queue itself answers, or null when it cannot be asked. */
     private QueueDepth depth;
+    /** How often it answers. */
+    private int looks = Integer.MAX_VALUE;
 
     @BeforeEach
     void start() {
         server = new FakeManagement();
-        operations = new RabbitMqOperations(FakeManagement.cluster(server.endpoint()), (queue, deadline) -> {
-            if (depth == null) {
-                throw RabbitMqErrors.invalid("This test has no AMQP endpoint.");
-            }
-            return depth;
-        });
+        operations = operations(Duration.ofSeconds(11));
+    }
+
+    private RabbitMqOperations operations(Duration sampled) {
+        return new RabbitMqOperations(
+                FakeManagement.cluster(server.endpoint()),
+                (queue, deadline) -> {
+                    if (depth == null || looks-- <= 0) {
+                        throw RabbitMqErrors.invalid("This test has no AMQP endpoint.");
+                    }
+                    return depth;
+                },
+                sampled);
     }
 
     @AfterEach
@@ -218,16 +228,16 @@ class RabbitMqOperationsTest {
         assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
 
         Count none = Count.exact(0);
-        depth = new QueueDepth(Count.unavailable("No leader."), Count.unavailable("No leader."), false);
+        depth = new QueueDepth(Count.unavailable("No leader."), Count.unavailable("No leader."), false, true);
         assertThat(failure(run(QUORUM, ifEmpty))).hasMessageContaining("No leader.");
-        depth = new QueueDepth(none, none, true);
+        depth = new QueueDepth(none, none, true, true);
         assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.HAS_CONSUMERS);
-        depth = new QueueDepth(none, Count.estimate(2), true);
+        depth = new QueueDepth(none, Count.estimate(2), true, true);
         assertThat(failure(run(QUORUM, ifEmpty)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
         assertThat(writes()).isEmpty();
 
         ok("DELETE", QUEUE);
-        depth = new QueueDepth(none, none, false);
+        depth = new QueueDepth(none, none, false, true);
         assertThat(run(QUORUM, ifEmpty).failures()).isEmpty();
     }
 
@@ -238,11 +248,11 @@ class RabbitMqOperationsTest {
         Operation ifEmpty = new Operation.Delete(true, true);
         Count none = Count.exact(0);
 
-        depth = new QueueDepth(none, Count.estimate(3), false);
+        depth = new QueueDepth(none, Count.estimate(3), false, true);
         assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.NOT_EMPTY);
-        depth = new QueueDepth(none, Count.estimate(0), true);
+        depth = new QueueDepth(none, Count.estimate(0), true, true);
         assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.HAS_CONSUMERS);
-        depth = new QueueDepth(none, Count.estimate(0), false);
+        depth = new QueueDepth(none, Count.estimate(0), false, true);
         assertThat(failure(run(CLASSIC, ifEmpty)).reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED);
         assertThat(writes()).isEmpty();
     }
@@ -264,12 +274,47 @@ class RabbitMqOperationsTest {
     /** It delivers nothing, and to be sure takes longer than this call may. */
     @Test
     void aStreamIsNotTakenForEmptyInAHurry() {
-        depth = new QueueDepth(Count.estimate(0), Count.estimate(0), false);
+        depth = new QueueDepth(Count.estimate(0), Count.estimate(0), false, true);
         get(QUEUE, queue("stream", 0, 0, "[\"rabbit@a\"]"));
         assertThat(failure(run(STREAM, new Operation.Delete(true, true))))
                 .hasMessageContaining("deadline")
                 .extracting(BrokerException::reason)
                 .isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        assertThat(writes()).isEmpty();
+    }
+
+    /** Two samples of 0 say nothing of what came between them. */
+    @Test
+    void aStreamThatCannotBeReadIsNotTakenForEmpty() {
+        operations = operations(Duration.ofMillis(1));
+        get(QUEUE, queue("stream", 0, 0, "[\"rabbit@a\"]"));
+        ok("DELETE", QUEUE);
+        Operation ifEmpty = new Operation.Delete(true, true);
+
+        assertThat(failure(run(STREAM, ifEmpty)))
+                .hasMessageContaining("AMQP")
+                .extracting(BrokerException::reason)
+                .isEqualTo(ErrorReasons.PRECONDITION_FAILED);
+        assertThat(writes()).isEmpty();
+
+        depth = new QueueDepth(Count.estimate(0), Count.estimate(0), false, true);
+        looks = 1;
+        assertThat(failure(run(STREAM, ifEmpty))).hasMessageContaining("AMQP");
+        assertThat(writes()).isEmpty();
+
+        looks = Integer.MAX_VALUE;
+        assertThat(run(STREAM, ifEmpty).failures()).isEmpty();
+    }
+
+    /** What the stream held at the first look is in the second sample. */
+    @Test
+    void aStreamWithMessagesInALaterSampleIsNotDeletedAsEmpty() {
+        operations = operations(Duration.ofMillis(1));
+        depth = new QueueDepth(Count.estimate(0), Count.estimate(0), false, true);
+        get(QUEUE, queue("stream", 0, 0, "[\"rabbit@a\"]"));
+        get(QUEUE, queue("stream", 3, 0, "[\"rabbit@a\"]"));
+        assertThat(failure(run(STREAM, new Operation.Delete(true, true))).reason())
+                .isEqualTo(ErrorReasons.NOT_EMPTY);
         assertThat(writes()).isEmpty();
     }
 

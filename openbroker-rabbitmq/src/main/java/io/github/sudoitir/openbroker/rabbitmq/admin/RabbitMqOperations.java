@@ -67,14 +67,21 @@ final class RabbitMqOperations implements Operations {
 
     /**
      * How long until management shows what a stream held before: the broker counts every 5 seconds, and management asks it
-     * every 5 seconds.
+     * every 5 seconds, by the default of {@code collect_statistics_interval}.
      */
     private static final Duration SAMPLED = Duration.ofSeconds(11);
 
     private final Writes writes;
     private final QueueDepth.Reader depths;
+    private final Duration sampled;
 
     RabbitMqOperations(RabbitMqCluster cluster, QueueDepth.Reader depths) {
+        this(cluster, depths, SAMPLED);
+    }
+
+    /** With another time than {@link #SAMPLED}, for a management that is not behind. */
+    RabbitMqOperations(RabbitMqCluster cluster, QueueDepth.Reader depths, Duration sampled) {
+        this.sampled = sampled;
         this.cluster = cluster;
         this.depths = depths;
         this.writes = new Writes(cluster);
@@ -185,12 +192,11 @@ final class RabbitMqOperations implements Operations {
         QueueDepth depth = plan.depth().orElseThrow();
         boolean classic = id.kind().equals(RabbitMqKinds.CLASSIC_QUEUE);
         if (delete.ifEmpty()) {
-            if (id.kind().equals(RabbitMqKinds.STREAM) && isNone(depth.all())) {
+            if (id.kind().equals(RabbitMqKinds.STREAM) && depth.asked() && isNone(depth.all())) {
                 depth = lookAgain(id, delete, deadline);
             }
             // Without an answer from a classic queue itself, the broker still checks the ready messages.
-            boolean onlySampled = classic && !(depth.ready() instanceof Count.Exact);
-            if (!onlySampled || depth.consumers() || isSome(depth.all())) {
+            if (!classic || depth.asked() || depth.consumers() || isSome(depth.all())) {
                 requireEmpty(id, depth);
             }
         }
@@ -221,19 +227,21 @@ final class RabbitMqOperations implements Operations {
 
     /**
      * A stream that delivers nothing can be empty or silent, and its sample can be from before the messages. What it held
-     * at the first look is in a sample that is taken {@link #SAMPLED} later, whoever answers.
+     * at the first look is in a sample that is taken {@link #SAMPLED} later, whoever answers. What came since may not be in
+     * it, so the stream has to be read again as well.
      */
     private QueueDepth lookAgain(ResourceId id, Operation.Delete delete, Deadline deadline) {
         Clock clock = cluster.options().clock();
-        if (deadline.remaining(clock).compareTo(SAMPLED.plusSeconds(2)) < 0) {
+        if (deadline.remaining(clock).compareTo(sampled.plusSeconds(2)) < 0) {
             throw Writes.refused(
                     Status.FAILED_PRECONDITION,
                     ErrorReasons.PRECONDITION_FAILED,
-                    "It takes " + SAMPLED.toSeconds() + " seconds to tell whether " + id
-                            + " is empty. Give the call a deadline of at least 20 seconds.");
+                    "It takes " + sampled.toSeconds() + " seconds to tell whether " + id
+                            + " is empty. Give the call a deadline of at least 20 seconds, or delete it"
+                            + " without the condition.");
         }
         try {
-            Thread.sleep(SAMPLED);
+            Thread.sleep(sampled);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             throw Deadlines.cancelled(RabbitMqCluster.CLUSTER, e);
@@ -242,12 +250,12 @@ final class RabbitMqOperations implements Operations {
                 .orElseThrow(
                         () -> RabbitMqErrors.fromStatus(404, "operation on " + id, Writes.objectPath(id), "", false));
         QueueKinds.require(id, sample);
-        QueueDepth sampled = QueueDepth.sampled(sample);
-        if (!isNone(sampled.all())) {
-            return sampled;
+        QueueDepth later = QueueDepth.sampled(sample);
+        if (!isNone(later.all())) {
+            return later;
         }
         QueueDepth now = depth(id, delete, sample, deadline);
-        return isNone(now.all()) ? new QueueDepth(Count.exact(0), Count.exact(0), false) : now;
+        return now.asked() && isNone(now.all()) ? new QueueDepth(Count.exact(0), Count.exact(0), false, true) : now;
     }
 
     /** Refuses unless the queue is proven to be empty: what is not known may be messages. */
@@ -266,8 +274,10 @@ final class RabbitMqOperations implements Operations {
         }
         String why = depth.all() instanceof Count.Unavailable(String reason)
                 ? reason
-                : "What its consumers hold was last counted a few seconds ago, or there is no AMQP connection to ask"
-                        + " the queue itself.";
+                : depth.asked()
+                        ? "Its messages were taken a moment ago, and somebody may hold them. Try again in some seconds."
+                        : "Without an answer over AMQP there is only management's sample, which can be from before the"
+                                + " last messages. Delete it without the condition if it may be lost.";
         throw Writes.refused(
                 Status.FAILED_PRECONDITION,
                 ErrorReasons.PRECONDITION_FAILED,

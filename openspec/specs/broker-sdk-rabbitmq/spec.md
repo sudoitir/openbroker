@@ -97,6 +97,10 @@ another type than its id says.
 - **WHEN** a stream with messages is named as a classic queue and deleted if empty
 - **THEN** the delete is refused with `PRECONDITION_FAILED`, and the messages are still there
 
+#### Scenario: The stream cannot be read
+- **WHEN** management says twice that a stream holds nothing, and the stream cannot be read over AMQP
+- **THEN** the delete under the condition that it is empty is refused with `PRECONDITION_FAILED`
+
 #### Scenario: Somebody holds the messages
 - **WHEN** all messages of a classic queue were taken and not acknowledged, and the queue is deleted if empty
 - **THEN** the delete is refused, and the messages come back when their holder leaves
