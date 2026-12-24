@@ -29,7 +29,7 @@ action, and people wrote a script that consumes and publishes. Such a script los
 - **The maximum is kept by the prefetch.** The driver holds an acknowledgement back when it would bring one message too
   many, so nothing beyond the maximum is touched.
 - **What would lose messages is refused**, in the preview and again when the move starts: a target that drops its oldest
-  message and has no room, and a source whose delivery limit is 0. A source with an active single consumer is refused
+  message and has no room, and a source whose delivery limit is 0, or negative before 4.0, where that means the same. A source with an active single consumer is refused
   too, because it would give the move nothing. There is no option to go on regardless.
 - **Headers that would act again are removed**: `CC`, `BCC` and the delivery counts always, and the `x-death` family
   except on the release series where a test showed that it has no effect (4.2 from 4.2.9, and 4.4).

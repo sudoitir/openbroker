@@ -28,10 +28,24 @@ when refusing it.
 - **WHEN** a caller asks to browse a classic queue
 - **THEN** the driver refuses with `NOT_SUPPORTED` and a reason, and no message is fetched
 
+### Requirement: A peek states what it does to the messages
+The driver SHALL show at most 20 messages from the front of a classic or quorum queue and give them back, and the result
+SHALL name what that did to them. Before it takes a message, it SHALL refuse with `EFFECT_NOT_ACCEPTED` a peek that counts
+towards a delivery limit or delays the messages, unless the request accepts that effect, and SHALL refuse in any case a
+peek at a queue that drops a message the first time it is given back.
+
+#### Scenario: A peek that counts as a delivery
+- **WHEN** a quorum queue with a delivery limit is peeked at on 4.2 and the request accepts nothing
+- **THEN** the peek is refused with `EFFECT_NOT_ACCEPTED` naming `DELIVERY_COUNTED`, and no message is taken
+
+#### Scenario: A negative delivery limit on 3.13
+- **WHEN** a quorum queue with a delivery limit of -1 is peeked at on 3.13, whatever the request accepts
+- **THEN** the peek is refused, and no message is taken
+
 ### Requirement: A queue is moved without losing a message
 The driver SHALL move the first messages of a classic or quorum queue, up to a maximum, to another queue of the same
 virtual host, and SHALL acknowledge a message only after the target confirmed it. It SHALL refuse, in the preview and when
-the move starts, a target that drops its oldest messages and has no room, a source whose delivery limit is 0 and a source
+the move starts, a target that drops its oldest messages and has no room, a source whose delivery limit is 0, or negative before 4.0, and a source
 with an active single consumer. The outcome SHALL separate moved, left and unknown messages, and SHALL say that messages
 may be repeated unless the driver knows that they are not. A selection by reference or filter, a copy and a delete SHALL be
 refused with `NOT_SUPPORTED` before any broker call.

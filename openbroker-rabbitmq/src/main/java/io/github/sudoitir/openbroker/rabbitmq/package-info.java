@@ -10,7 +10,7 @@
  * bearer, AMQP PLAIN with an empty user) or none (AMQP {@code EXTERNAL} with a client certificate).
  *
  * <p>Unavailable, and why: browse exists only on streams (a classic or quorum queue cannot be read without
- * consuming it), messages of a queue are moved from its front and not chosen, a count by a filter is not offered, and
+ * consuming it, so it is peeked at instead), messages of a queue are moved from its front and not chosen, a count by a filter is not offered, and
  * the stream protocol is not used.
  */
 @NullMarked

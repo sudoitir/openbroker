@@ -11,6 +11,7 @@ import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.messaging.PeekEffect;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import java.io.IOException;
 import java.net.ConnectException;
@@ -22,9 +23,11 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import javax.net.ssl.SSLException;
 import org.jspecify.annotations.Nullable;
 
@@ -401,6 +404,19 @@ public final class RabbitMqErrors {
     /** The failure for a request that the state of the broker's resources does not allow, found before it was sent. */
     public static BrokerException precondition(String reason, String message) {
         return build(Status.FAILED_PRECONDITION, reason, Dispatch.NOT_SENT, Map.of(), message, null);
+    }
+
+    /** The failure for a peek with effects that its caller did not accept. */
+    public static BrokerException notAccepted(Set<PeekEffect> effects, String message) {
+        return build(
+                Status.FAILED_PRECONDITION,
+                ErrorReasons.EFFECT_NOT_ACCEPTED,
+                Dispatch.NOT_SENT,
+                Map.of(
+                        ErrorReasons.EFFECTS,
+                        effects.stream().map(PeekEffect::name).sorted().collect(Collectors.joining(","))),
+                message,
+                null);
     }
 
     /** The failure for a request that cannot be sent as given. */

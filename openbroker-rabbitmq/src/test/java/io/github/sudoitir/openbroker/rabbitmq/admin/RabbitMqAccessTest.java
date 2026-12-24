@@ -116,6 +116,20 @@ class RabbitMqAccessTest {
     }
 
     @Test
+    void aPeekIsForQueuesAndNeedsADataEndpoint() {
+        assertThat(access(true)
+                        .check(Capability.PEEK, Optional.of(queue(RabbitMqKinds.CLASSIC_QUEUE)))
+                        .status())
+                .isEqualTo(Status.UNKNOWN);
+        assertThat(access(true)
+                        .check(Capability.PEEK, Optional.of(queue(RabbitMqKinds.STREAM)))
+                        .status())
+                .isEqualTo(Status.UNAVAILABLE);
+        assertThat(access(false).check(Capability.PEEK, Optional.empty()).status())
+                .isEqualTo(Status.UNAVAILABLE);
+    }
+
+    @Test
     void movingTheFirstMessagesIsSettledByTheFirstCallAndNotOfferedOnAStream() {
         RabbitMqAccess access = access(true);
         assertThat(access.check(Capability.MOVE_ALL_MESSAGES, Optional.of(queue(RabbitMqKinds.QUORUM_QUEUE)))
@@ -340,6 +354,7 @@ class RabbitMqAccessTest {
                         Capability.MANAGEMENT_WRITE,
                         Capability.NOTIFICATIONS,
                         Capability.BROWSE,
+                        Capability.PEEK,
                         Capability.SEND,
                         Capability.RECEIVE,
                         Capability.MOVE_MESSAGES,

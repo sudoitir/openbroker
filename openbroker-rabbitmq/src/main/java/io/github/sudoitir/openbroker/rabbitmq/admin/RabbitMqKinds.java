@@ -7,6 +7,7 @@ import static io.github.sudoitir.openbroker.model.Verb.DELETE;
 import static io.github.sudoitir.openbroker.model.Verb.GET;
 import static io.github.sudoitir.openbroker.model.Verb.LIST;
 import static io.github.sudoitir.openbroker.model.Verb.MOVE_ALL_MESSAGES;
+import static io.github.sudoitir.openbroker.model.Verb.PEEK;
 import static io.github.sudoitir.openbroker.model.Verb.PURGE;
 import static io.github.sudoitir.openbroker.model.Verb.RECEIVE;
 import static io.github.sudoitir.openbroker.model.Verb.SEND;
@@ -111,7 +112,7 @@ public final class RabbitMqKinds {
 
     /** The declarations of all kinds, in the order above. */
     public static List<Kind> all() {
-        Set<Verb> queue = Set.of(LIST, GET, CREATE, DELETE, PURGE, SEND, RECEIVE, MOVE_ALL_MESSAGES);
+        Set<Verb> queue = Set.of(LIST, GET, CREATE, DELETE, PURGE, SEND, RECEIVE, PEEK, MOVE_ALL_MESSAGES);
         Set<Verb> policy = Set.of(LIST, GET, CREATE, UPDATE, DELETE);
         Set<Verb> wiring = Set.of(LIST, GET, CREATE, DELETE);
         return List.of(

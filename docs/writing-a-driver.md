@@ -30,6 +30,10 @@ What an account may do is a `Capability` (package `access`): the standard ones a
 does with `kafka.quorum`. `ClusterConnection.access()` assesses them live with `check` and `probe`. What a system can do at all
 is each kind's set of `Verb`s. Declare a capability only for what you will prove with the TCK, and never emulate what the system lacks.
 
+Declare `BROWSE` only when reading leaves a message as it was. A system that has to take a message to show it declares `PEEK`
+and implements `peek`: refuse an effect that the request does not accept before you take a message, and name every effect in
+the result.
+
 A bulk action on messages has two verbs. `MOVE_MESSAGES` moves the messages a caller chooses. `MOVE_ALL_MESSAGES` moves the first
 ones, up to `Selection.maximum()`; refuse a maximum you cannot keep to. The `BulkOutcome` says `mayRepeat` whenever you do not know
 that everything it counts as done has left the source.

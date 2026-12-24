@@ -165,6 +165,15 @@ final class ClusterFeatures {
         return v.major() == 4 && (v.minor() == 2 && v.patch() >= 9 || v.minor() == 4);
     }
 
+    /**
+     * Whether a quorum queue takes a message back from a nack without counting a delivery, which only the release
+     * series where it was tested answers yes to.
+     */
+    boolean nackIsNotADelivery() {
+        Version v = version();
+        return v.major() == 4 && v.minor() == 4;
+    }
+
     /** Forgets what was read, so the next question reads again. */
     void reset() {
         synchronized (this) {

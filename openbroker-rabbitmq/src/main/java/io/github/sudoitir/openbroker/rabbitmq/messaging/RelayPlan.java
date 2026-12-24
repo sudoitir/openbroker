@@ -68,7 +68,6 @@ record RelayPlan(
     private static final String OVERFLOW = "overflow";
     private static final String DROP_HEAD = "drop-head";
     private static final String MESSAGE_TTL = "message-ttl";
-    private static final String DELIVERY_LIMIT = "delivery-limit";
     private static final String SINGLE_ACTIVE_CONSUMER = "x-single-active-consumer";
     private static final String QUORUM = "quorum";
 
@@ -117,7 +116,7 @@ record RelayPlan(
 
         List<BulkNotice> notices = new ArrayList<>();
         long wanted = Math.min(maximum, ready);
-        sourceNotices(from, quorum, consumers, notices);
+        sourceNotices(from, cluster, quorum, consumers, notices);
         targetNotices(to, wanted, wanted == ready, from.path(BYTES_READY).asLong(0), room, bytesRoom, notices);
         notices.add(new BulkNotice(
                 BulkNotice.EXPIRY_RESTARTS,
@@ -175,7 +174,8 @@ record RelayPlan(
         return readyNow == 0 ? 0 : queue.path(BYTES_READY).asLong(Long.MAX_VALUE);
     }
 
-    private static void sourceNotices(JsonNode from, boolean quorum, int consumers, List<BulkNotice> notices) {
+    private static void sourceNotices(
+            JsonNode from, RabbitMqCluster cluster, boolean quorum, int consumers, List<BulkNotice> notices) {
         if (consumers > 0 && from.path("arguments").path(SINGLE_ACTIVE_CONSUMER).asBoolean(false)) {
             notices.add(new BulkNotice(
                     ErrorReasons.HAS_CONSUMERS,
@@ -192,14 +192,14 @@ record RelayPlan(
         if (!quorum) {
             return;
         }
-        OptionalLong limit = deliveryLimit(from);
+        OptionalLong limit = DeliveryLimit.of(from, cluster);
         if (limit.isPresent()) {
             boolean none = limit.getAsLong() == 0;
             notices.add(new BulkNotice(
                     none ? ErrorReasons.PRECONDITION_FAILED : BulkNotice.DELIVERY_LIMIT,
                     none,
                     none
-                            ? "The source has a delivery limit of 0: it would drop or dead-letter every message that an"
+                            ? "The source has a delivery limit that allows no second delivery: it would drop or dead-letter every message that an"
                                     + " interrupted move gives back. Raise the limit first."
                             : "The source has a delivery limit of " + limit.getAsLong()
                                     + ". Each interrupted move counts as one delivery of the messages it held."));
@@ -277,15 +277,6 @@ record RelayPlan(
                 .mapToLong(JsonNode::asLong)
                 .filter(value -> value >= 0)
                 .min();
-    }
-
-    /** The delivery limit in force: what the queue reports, or what is set where an older release reports none. */
-    private static OptionalLong deliveryLimit(JsonNode queue) {
-        JsonNode reported = queue.path("delivery_limit");
-        if (reported.isNumber()) {
-            return reported.asLong() < 0 ? OptionalLong.empty() : OptionalLong.of(reported.asLong());
-        }
-        return reported.isString() ? OptionalLong.empty() : limit(queue, DELIVERY_LIMIT);
     }
 
     private static List<JsonNode> settings(JsonNode queue, String key) {
