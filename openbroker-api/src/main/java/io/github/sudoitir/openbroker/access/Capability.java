@@ -1,5 +1,6 @@
 package io.github.sudoitir.openbroker.access;
 
+import io.github.sudoitir.openbroker.Incubating;
 import java.util.Objects;
 
 /**
@@ -22,6 +23,9 @@ public record Capability(String id) {
     public static final Capability RECEIVE = new Capability("messages.receive");
     /** Moving a single message to another destination. */
     public static final Capability MOVE_MESSAGES = new Capability("messages.move");
+    /** Moving the first messages of a subscription, up to a maximum. */
+    @Incubating
+    public static final Capability MOVE_FIRST_MESSAGES = new Capability("messages.move-first");
     /** Copying a single message to another destination. */
     public static final Capability COPY_MESSAGES = new Capability("messages.copy");
     /** Deleting a single message. */

@@ -9,6 +9,7 @@
     { "driver": "kafka", "image": "apache/kafka:4.0.2", "full": true },
     { "driver": "kafka", "image": "apache/kafka:4.4.0", "coverage": "coverage-kafka", "report": "openbroker-coverage" },
     { "driver": "rabbitmq", "image": "rabbitmq:3.13.7-management" },
+    { "driver": "rabbitmq", "image": "rabbitmq:4.2.9-management", "full": true },
     { "driver": "rabbitmq", "image": "rabbitmq:4.4.0-management", "coverage": "coverage-rabbitmq", "report": "openbroker-rabbitmq" },
     { "driver": "activemq", "image": "apache/activemq:5.18.7" },
     { "driver": "activemq", "image": "apache/activemq:6.4.0", "coverage": "coverage-activemq", "report": "openbroker-activemq" }

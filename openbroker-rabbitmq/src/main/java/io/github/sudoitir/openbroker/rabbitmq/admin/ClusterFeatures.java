@@ -155,6 +155,16 @@ final class ClusterFeatures {
         return v.major() > major || (v.major() == major && v.minor() >= minor);
     }
 
+    /**
+     * Whether a copied {@code x-death} header has no effect. On 3.13 the broker takes it for the message's own history
+     * and drops the message as a dead-letter cycle. Later releases keep the history apart; this answers yes only for
+     * the release series it was tested on, from the tested patch.
+     */
+    boolean copiedDeathHistoryIsInert() {
+        Version v = version();
+        return v.major() == 4 && (v.minor() == 2 && v.patch() >= 9 || v.minor() == 4);
+    }
+
     /** Forgets what was read, so the next question reads again. */
     void reset() {
         synchronized (this) {

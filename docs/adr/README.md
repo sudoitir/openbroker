@@ -57,3 +57,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0053](0053-libraries-shared-with-spring-boot-are-built-on-the-versions-it-manages.md) Libraries shared with Spring Boot are built on the versions it manages
 - [0054](0054-p99-latency-is-reported-not-gated.md) The p99 latency is reported, not gated (amends 0016)
 - [0055](0055-a-release-runs-the-whole-matrix-and-a-pull-request-most-of-it.md) A release runs the whole matrix, a pull request most of it (amends 0017 and 0048)
+- [0056](0056-a-queue-is-moved-by-consuming-and-publishing-with-a-stated-guarantee.md) A queue is moved by consuming and publishing, with a stated guarantee (adds to 0033)

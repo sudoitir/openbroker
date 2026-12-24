@@ -161,6 +161,7 @@ public final class KafkaAccess implements Access {
         Assessment appendOnly = Assessment.unavailable(KafkaMessages.LOG_IS_APPEND_ONLY, Optional.empty());
         Map<Capability, Assessment> out = new LinkedHashMap<>();
         out.put(Capability.MOVE_MESSAGES, appendOnly);
+        out.put(Capability.MOVE_FIRST_MESSAGES, appendOnly);
         out.put(Capability.COPY_MESSAGES, Assessment.unknown(settled));
         out.put(Capability.DELETE_MESSAGES, appendOnly);
         return out;

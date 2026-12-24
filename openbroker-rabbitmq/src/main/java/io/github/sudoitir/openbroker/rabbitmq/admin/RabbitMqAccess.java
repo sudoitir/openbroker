@@ -48,7 +48,8 @@ final class RabbitMqAccess implements Access {
     private static final String EVENT_EXCHANGE_NAME = "amq.rabbitmq.event";
     private static final String NOT_TRIED = "Not tried: the first real call settles it.";
     private static final String NOT_ASSESSED = "Not assessed: management reads are not available.";
-    private static final String CANNOT_TAKE = "RabbitMQ cannot take one message out of a queue.";
+    private static final String CANNOT_TAKE =
+            "RabbitMQ cannot take one message out of a queue: it can move the first messages, up to a maximum.";
     private static final String STREAMS_ONLY =
             "Streams only: classic and quorum queues cannot be read without taking their messages.";
     private static final String NO_DATA = "The connection has no amqp endpoint.";
@@ -85,6 +86,9 @@ final class RabbitMqAccess implements Access {
         }
         if (Capability.RECEIVE.equals(capability)) {
             return receive(resource);
+        }
+        if (Capability.MOVE_FIRST_MESSAGES.equals(capability)) {
+            return moveFirst(resource);
         }
         if (Capability.MOVE_MESSAGES.equals(capability)
                 || Capability.COPY_MESSAGES.equals(capability)
@@ -136,6 +140,7 @@ final class RabbitMqAccess implements Access {
         out.put(Capability.RECEIVE, receive(Optional.empty()));
         Assessment cannotTake = Assessment.unavailable(CANNOT_TAKE, Optional.empty());
         out.put(Capability.MOVE_MESSAGES, cannotTake);
+        out.put(Capability.MOVE_FIRST_MESSAGES, moveFirst(Optional.empty()));
         out.put(Capability.COPY_MESSAGES, cannotTake);
         out.put(Capability.DELETE_MESSAGES, cannotTake);
         if (read.available()) {
@@ -326,6 +331,13 @@ final class RabbitMqAccess implements Access {
     private Assessment receive(Optional<ResourceId> resource) {
         if (resource.isPresent() && RabbitMqKinds.STREAM.equals(resource.get().kind())) {
             return Assessment.unavailable("A stream keeps its messages; browse it.", Optional.empty());
+        }
+        return hasData() ? Assessment.unknown(NOT_TRIED) : noData();
+    }
+
+    private Assessment moveFirst(Optional<ResourceId> resource) {
+        if (resource.isPresent() && RabbitMqKinds.STREAM.equals(resource.get().kind())) {
+            return Assessment.unavailable("A stream keeps its messages.", Optional.empty());
         }
         return hasData() ? Assessment.unknown(NOT_TRIED) : noData();
     }

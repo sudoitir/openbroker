@@ -15,6 +15,7 @@ import io.github.sudoitir.openbroker.Endpoint;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
@@ -81,18 +82,30 @@ class ArtemisMessagesTest {
                 .hasMessageContaining("status 500");
     }
 
+    /** A maximum the driver ignored would move the whole queue. */
+    @Test
+    void aMaximumIsRefusedBeforeAnyMessageIsTouched() {
+        assertThatThrownBy(() -> run(new MessageAction.Delete(), "[]", Selection.first(1)))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED));
+    }
+
     private static String answer(String value) {
         return "{\"status\":200,\"value\":" + value + "}";
     }
 
     private BulkOutcome run(MessageAction action, String batch, String... ids) {
-        server.json("search-broker.json")
-                .respond(200, JSON_TYPE, "{\"status\":200,\"value\":[\"" + MBEAN + "\"]}")
-                .respond(200, JSON_TYPE, batch);
         Set<MessageRef> refs = new LinkedHashSet<>();
         for (String id : ids) {
             refs.add(new MessageRef(QUEUE, Shard.node(NodeId.of("n1")), id));
         }
+        return run(action, batch, new Selection.ById(refs));
+    }
+
+    private BulkOutcome run(MessageAction action, String batch, Selection selection) {
+        server.json("search-broker.json")
+                .respond(200, JSON_TYPE, "{\"status\":200,\"value\":[\"" + MBEAN + "\"]}")
+                .respond(200, JSON_TYPE, batch);
         try (ClusterConnection cluster = drivers.connect(new ConnectRequest(
                 "artemis",
                 ClusterSpec.ofNodes(List.of(new NodeSpec(
@@ -102,7 +115,7 @@ class ArtemisMessagesTest {
                 CredentialSource.of(Credentials.usernamePassword("artemis", "artemis")),
                 ConnectOptions.defaults()))) {
             return cluster.messages()
-                    .bulk(QUEUE, Scope.whole(), new Selection.ById(refs), action)
+                    .bulk(QUEUE, Scope.whole(), selection, action)
                     .orThrow();
         }
     }

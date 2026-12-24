@@ -597,6 +597,9 @@ public final class ArtemisMessages implements Messages {
     @Override
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         requireQueue(subscription);
+        if (selection.maximum().isPresent()) {
+            throw Unimplemented.of("keep an action on messages to a maximum number");
+        }
         if (action instanceof MessageAction.Move(ResourceId to)) {
             requireQueue(to);
         }
@@ -681,27 +684,27 @@ public final class ArtemisMessages implements Messages {
             Deadline deadline) {
         return switch (action) {
             case MessageAction.Move(ResourceId to) ->
-                BulkOutcome.of(counted(
+                moved(counted(
                         node,
                         subscription,
                         JolokiaRequest.exec(
                                 mbean, "moveMessages(java.lang.String,java.lang.String)", selector, to.name()),
                         deadline));
             case MessageAction.Delete d ->
-                BulkOutcome.of(counted(
+                moved(counted(
                         node,
                         subscription,
                         JolokiaRequest.exec(mbean, "removeMessages(java.lang.String)", selector),
                         deadline));
             case MessageAction.DeadLetter d ->
-                BulkOutcome.of(counted(
+                moved(counted(
                         node,
                         subscription,
                         JolokiaRequest.exec(mbean, "sendMessagesToDeadLetterAddress(java.lang.String)", selector),
                         deadline));
             case MessageAction.Retry r
             when everything ->
-                BulkOutcome.of(counted(node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline));
+                moved(counted(node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline));
             // Artemis has no by-filter retry and no bulk copy: the matching ids are listed and acted on.
             case MessageAction.Retry r ->
                 byIds(
@@ -720,6 +723,16 @@ public final class ArtemisMessages implements Messages {
                         action,
                         deadline);
         };
+    }
+
+    /** The broker takes a message off the queue and routes it in one transaction, so it is never in both places. */
+    private static BulkOutcome moved(long done) {
+        return BulkOutcome.accounted(done, List.of(), "", false);
+    }
+
+    /** Whether the message is in both places afterwards: only a copy is, see {@link #moved}. */
+    private static boolean staysInSource(MessageAction action) {
+        return action instanceof MessageAction.Copy;
     }
 
     private long counted(NodeHandle node, ResourceId subscription, JolokiaRequest request, Deadline deadline) {
@@ -772,7 +785,8 @@ public final class ArtemisMessages implements Messages {
                 }
                 List<Long> notDone = new ArrayList<>(declined);
                 notDone.addAll(ids.subList(from, ids.size()));
-                return new BulkOutcome(done, refs(subscription, node, notDone), reason(action, declined, e));
+                return BulkOutcome.accounted(
+                        done, refs(subscription, node, notDone), reason(action, declined, e), staysInSource(action));
             }
             List<Long> refused = new ArrayList<>();
             BrokerException first = null;
@@ -800,13 +814,21 @@ public final class ArtemisMessages implements Messages {
                 List<Long> notDone = new ArrayList<>(declined);
                 notDone.addAll(refused);
                 notDone.addAll(ids.subList(from + chunk.size(), ids.size()));
-                return new BulkOutcome(done, refs(subscription, node, notDone), reason(action, declined, first));
+                return BulkOutcome.accounted(
+                        done,
+                        refs(subscription, node, notDone),
+                        reason(action, declined, first),
+                        staysInSource(action));
             }
         }
         if (declined.isEmpty()) {
-            return BulkOutcome.of(done);
+            return BulkOutcome.accounted(done, List.of(), "", staysInSource(action));
         }
-        return new BulkOutcome(done, refs(subscription, node, declined), declinedReason(action, declined.size()));
+        return BulkOutcome.accounted(
+                done,
+                refs(subscription, node, declined),
+                declinedReason(action, declined.size()),
+                staysInSource(action));
     }
 
     /** The reasons a run stopped with some ids not done, joined: the declined ids' first, then the failure's. */
@@ -841,14 +863,16 @@ public final class ArtemisMessages implements Messages {
         long done = 0;
         List<MessageRef> notDone = new ArrayList<>();
         String reason = "";
+        boolean mayRepeat = false;
         for (BulkOutcome o : outcomes) {
+            mayRepeat |= o.mayRepeat();
             done += o.done();
             notDone.addAll(o.notDone());
             if (reason.isEmpty()) {
                 reason = o.notDoneReason();
             }
         }
-        return new BulkOutcome(done, notDone, reason);
+        return BulkOutcome.accounted(done, notDone, reason, mayRepeat);
     }
 
     // ---- helpers ------------------------------------------------------------

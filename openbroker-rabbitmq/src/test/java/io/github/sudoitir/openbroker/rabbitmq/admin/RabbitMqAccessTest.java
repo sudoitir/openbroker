@@ -116,6 +116,22 @@ class RabbitMqAccessTest {
     }
 
     @Test
+    void movingTheFirstMessagesIsSettledByTheFirstCallAndNotOfferedOnAStream() {
+        RabbitMqAccess access = access(true);
+        assertThat(access.check(Capability.MOVE_FIRST_MESSAGES, Optional.of(queue(RabbitMqKinds.QUORUM_QUEUE)))
+                        .status())
+                .isEqualTo(Status.UNKNOWN);
+        assertThat(access.check(Capability.MOVE_FIRST_MESSAGES, Optional.of(queue(RabbitMqKinds.STREAM)))
+                        .status())
+                .isEqualTo(Status.UNAVAILABLE);
+        assertThat(access(false)
+                        .check(Capability.MOVE_FIRST_MESSAGES, Optional.empty())
+                        .status())
+                .isEqualTo(Status.UNAVAILABLE);
+        assertThat(server.received()).isEmpty();
+    }
+
+    @Test
     void managementReadIsAvailableWhenWhoamiAnswers() {
         whoami("{\"name\":\"ops\",\"tags\":[\"administrator\"]}");
         assertThat(check(Capability.MANAGEMENT_READ).status()).isEqualTo(Status.AVAILABLE);
@@ -327,6 +343,7 @@ class RabbitMqAccessTest {
                         Capability.SEND,
                         Capability.RECEIVE,
                         Capability.MOVE_MESSAGES,
+                        Capability.MOVE_FIRST_MESSAGES,
                         Capability.COPY_MESSAGES,
                         Capability.DELETE_MESSAGES,
                         RabbitMqAccess.EVENT_EXCHANGE,
