@@ -12,8 +12,10 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
@@ -23,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.TreeMap;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -57,9 +60,18 @@ import org.jspecify.annotations.Nullable;
 final class QueueRelay {
 
     private static final int NO_ROUTE = 312;
+    private static final String INTERNAL_ERROR = "541";
     private static final Duration IDLE = Duration.ofMillis(100);
     /** How long a move that is stopping waits for a confirm when none arrives. */
     private static final Duration LAST_CONFIRMS = Duration.ofSeconds(10);
+
+    private static final String SILENT = "The source did not answer in time.";
+
+    /** How long the source may take to answer. */
+    private static final Duration ANSWER = Duration.ofSeconds(1);
+
+    /** How long a queue that is being deleted can still be seen. */
+    private static final Duration DELETED = Duration.ofSeconds(3);
 
     /** How long a cancelled call waits for the move to settle. */
     private static final Duration CANCEL = Duration.ofSeconds(15);
@@ -73,6 +85,10 @@ final class QueueRelay {
 
     private static final Count SOURCE_GONE = Count.unavailable(GONE);
     private static final String TARGET_GONE = "The target was deleted, or its node is down.";
+
+    private static final String NO_ROOM = "The target has no room for more than this.";
+    private static final int FIRST_WINDOW = 20;
+    private static final long WINDOW_BYTES = 16L * 1024 * 1024;
 
     private static final long HEADER_GUESS = 100;
     /** Headers a broker can be configured to add to every message it takes: its own name and the time. */
@@ -111,9 +127,13 @@ final class QueueRelay {
         private final int hash;
         private State state = State.KEPT;
 
-        Held(byte[] body) {
+        /** How often it was delivered before. */
+        private final long earlier;
+
+        Held(byte[] body, long earlier) {
             this.length = body.length;
             this.hash = Arrays.hashCode(body);
+            this.earlier = earlier;
         }
 
         boolean is(byte[] body) {
@@ -143,6 +163,9 @@ final class QueueRelay {
     private @Nullable String consumer;
     private boolean consumerEnded = true;
     private int prefetch;
+    /** The longest body received so far, which bounds the next window. */
+    private long largest;
+
     private long outstanding;
     private long bytesLeft;
     /** The number of the first message the broker returned, and how many it returned. */
@@ -262,7 +285,9 @@ final class QueueRelay {
     private BulkOutcome move() throws IOException, InterruptedException {
         while (true) {
             consume();
-            while (end == null && delivered < limit && !drained()) {
+            boolean drained = false;
+            while (end == null && delivered < limit && !drained && !resizes()) {
+                drained = drained();
                 checkTime();
             }
             if (end == null) {
@@ -275,6 +300,9 @@ final class QueueRelay {
             acknowledgeAll();
             if (delivered == limit) {
                 return finished();
+            }
+            if (!drained) {
+                continue;
             }
             // Every acknowledgement is ahead of this call in the queue, so its answer is also theirs.
             GetResponse next = channel().basicGet(queue, false);
@@ -293,6 +321,19 @@ final class QueueRelay {
         }
     }
 
+    /** How many messages to hold: a few until their size is known, then as many as the largest so far allows. */
+    private int window() {
+        return largest == 0 && delivered == 0
+                ? Math.min(FIRST_WINDOW, plan.window())
+                : (int) Math.clamp(WINDOW_BYTES / Math.max(1, largest), 1, plan.window());
+    }
+
+    /** Whether the consumer has to be replaced by one that holds clearly more, or fewer, messages. */
+    private boolean resizes() {
+        long wanted = Math.min(window(), limit - delivered);
+        return delivered > 0 && (window() < prefetch || delivered >= prefetch && wanted >= 2L * prefetch);
+    }
+
     /** Handles the next event; true when none came, all is confirmed and the source has nothing ready. */
     private boolean drained() throws IOException, InterruptedException {
         Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
@@ -305,7 +346,8 @@ final class QueueRelay {
             return false;
         }
         acknowledgeConfirmed(1);
-        return ready() == 0;
+        OptionalLong ready = ready();
+        return ready.isPresent() && ready.getAsLong() == 0;
     }
 
     private void checkTime() {
@@ -318,7 +360,8 @@ final class QueueRelay {
 
     /** Everything up to the limit is moved: says what is left, and whether the last acknowledgements are known. */
     private BulkOutcome finished() throws IOException {
-        long ready = ready();
+        OptionalLong answer = ready();
+        long ready = answer.orElse(-1);
         boolean known = !plan.quorum();
         if (!known && ready == 0 && plan.consumers() == 0) {
             GetResponse next = channel().basicGet(queue, false);
@@ -335,14 +378,14 @@ final class QueueRelay {
         if (ready == 0) {
             return outcome(BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, !known);
         }
-        reason = "The target has no more room, and it would drop its oldest messages.";
-        return outcome(BulkEnd.TARGET_REFUSED, left(ready, 0), 0, !known);
+        reason = NO_ROOM;
+        return outcome(BulkEnd.TARGET_REFUSED, answer.isPresent() ? left(ready) : Count.unavailable(SILENT), 0, !known);
     }
 
     // ---- the source ----------------------------------------------------------------------------
 
     private void consume() throws IOException {
-        prefetch = (int) Math.min(plan.window(), limit - delivered);
+        prefetch = (int) Math.min(window(), limit - delivered);
         consumerEnded = false;
         channel().basicQos(prefetch);
         consumer = channel().basicConsume(queue, false, new DefaultConsumer(channel()) {
@@ -371,8 +414,31 @@ final class QueueRelay {
         }
     }
 
-    private long ready() throws IOException {
-        return channel().queueDeclarePassive(queue).getMessageCount();
+    /** The messages that are ready in the source, or empty when the broker does not say in time. */
+    private OptionalLong ready() throws IOException {
+        Channel open = channel();
+        Optional<AMQP.Queue.DeclareOk> answer = QueueCounts.<IOException>read(
+                plan.quorum(),
+                () -> open.queueDeclarePassive(queue),
+                () -> open.exchangeDeclarePassive("amq.direct"),
+                Deadline.after(ANSWER, clock),
+                clock);
+        return answer.isPresent() ? OptionalLong.of(answer.get().getMessageCount()) : OptionalLong.empty();
+    }
+
+    /**
+     * The messages in the source and in hand. What a quorum queue had on the way to a consumer that is cancelled comes
+     * back a moment later and is in neither until then. Without other consumers nothing else is missing, and it is one
+     * window at the most.
+     */
+    private OptionalLong there() throws IOException {
+        OptionalLong ready = ready();
+        if (ready.isEmpty()) {
+            return ready;
+        }
+        long seen = ready.getAsLong() + held.size();
+        long expected = plan.quorum() && plan.consumers() == 0 ? plan.ready() - acknowledged : 0;
+        return OptionalLong.of(Math.max(seen, Math.min(expected, seen + prefetch)));
     }
 
     /**
@@ -436,7 +502,8 @@ final class QueueRelay {
     }
 
     private void delivered(Event.Delivered message) throws IOException {
-        Held mine = new Held(message.body());
+        Held mine = new Held(message.body(), MessageCodec.earlierDeliveries(message.properties()));
+        largest = Math.max(largest, message.body().length);
         held.put(message.tag(), mine);
         delivered = message.tag();
         checkTime();
@@ -453,7 +520,7 @@ final class QueueRelay {
         }
         long size = size(message);
         if (size > bytesLeft) {
-            end(BulkEnd.TARGET_REFUSED, "The target has no more room, and it would drop its oldest messages.");
+            end(BulkEnd.TARGET_REFUSED, NO_ROOM);
             return;
         }
         if (abandoned) {
@@ -575,22 +642,23 @@ final class QueueRelay {
     private BulkOutcome stop() throws IOException, InterruptedException {
         cancel();
         awaitConfirms(LAST_CONFIRMS);
-        long before = acknowledged;
         acknowledgeMoved();
         long unknown = unknown();
         if (end == BulkEnd.SOURCE_GONE) {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         // For a classic queue the answer also says that the acknowledgements are done.
-        long ready = ready() + held.size();
+        OptionalLong there = there();
         if (!held.isEmpty() && plan.nackReturns()) {
             channel().basicNack(held.lastKey(), true, true);
         }
         if (end == BulkEnd.TARGET_REFUSED && targetGone()) {
             targetGone(TARGET_GONE);
         }
-        boolean known = acknowledged == before || !plan.quorum();
-        return outcome(end == null ? BulkEnd.PARTIAL : end, left(ready, unknown), unknown, unknown > 0 || !known);
+        // Nothing proves to a quorum queue's channel that an acknowledgement arrived, whenever it was sent.
+        boolean known = acknowledged == 0 || !plan.quorum();
+        Count left = there.isPresent() ? left(there.getAsLong() - unknown) : Count.unavailable(SILENT);
+        return outcome(end == null ? BulkEnd.PARTIAL : end, left, unknown, unknown > 0 || !known);
     }
 
     /**
@@ -621,6 +689,26 @@ final class QueueRelay {
                 }
             }
         }
+    }
+
+    /**
+     * Whether the target goes away after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
+     * quorum queue while it is deleted. The error closes the connection, and the queue can still be there for a moment.
+     */
+    private boolean targetGoes() {
+        Deadline settled = Deadline.after(DELETED, clock);
+        while (!settled.expired(clock) && !deadline.expired(clock)) {
+            if (targetGone()) {
+                return true;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
     }
 
     /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
@@ -662,8 +750,18 @@ final class QueueRelay {
         return before + Math.max(0, after - returned);
     }
 
-    private Count left(long ready, long unknown) {
-        return Count.estimate(Math.max(0, Math.min(plan.maximum() - acknowledged - unknown, ready)));
+    /**
+     * What is left of the messages asked for, when the source holds {@code there} that are certainly not in the target.
+     * Not known when the source drops or dead-letters one that is given back.
+     */
+    private Count left(long there) {
+        OptionalLong limit = plan.returnLimit();
+        if (limit.isPresent() && held.values().stream().anyMatch(message -> message.earlier >= limit.getAsLong())) {
+            return Count.unavailable(
+                    "The source drops or dead-letters a message that was given back too often, and some"
+                            + " in hand had reached its delivery limit.");
+        }
+        return Count.estimate(Math.clamp(there, 0, plan.maximum() - acknowledged - unknown()));
     }
 
     private BulkOutcome outcome(BulkEnd why, Count left, long unknown, boolean mayRepeat) {
@@ -681,7 +779,8 @@ final class QueueRelay {
                 unknown++;
             }
         }
-        if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0) {
+        boolean confirmed = held.values().stream().anyMatch(message -> message.state == State.CONFIRMED);
+        if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0 && !confirmed) {
             // The account may not read the source or publish to the target, so the broker took none of them.
             unknown = 0;
         }
@@ -690,11 +789,12 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         String text = because.getMessage() == null ? "The connection was lost." : because.getMessage();
+        boolean gone = INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) && targetGoes();
         return new BulkOutcome(
                 acknowledged,
                 List.of(),
-                text,
-                BulkEnd.LINK_LOST,
+                gone ? TARGET_GONE : text,
+                gone ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
                 Count.unavailable("The connection was lost before the source could be counted."),
                 unknown,
                 acknowledged + unknown > 0);

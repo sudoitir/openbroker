@@ -180,6 +180,26 @@ class QueuePeekIT {
         assertThat(receive(queue)).as("over the limit of 2").isEmpty();
     }
 
+    /** Management's statistics show a new policy only seconds later. */
+    @Test
+    void aLimitFromAPolicySetAMomentAgoIsSeen() throws Exception {
+        String queue = queue(QUORUM, cluster.atLeast(4, 0) ? Map.of(LIMIT, -1) : Map.of());
+        publish(queue, 3);
+        assertThat(peek(queue, QUORUM, 1).effects()).containsExactly(PeekEffect.REDELIVERED);
+        awaitReady(queue, 3);
+        String policy = "/api/policies/%2F/" + queue;
+        Map<String, Object> limit = Map.of("delivery-limit", counts() ? 5 : 0);
+        admin.send("PUT", policy, Map.of("pattern", "^" + queue + "$", "definition", limit, "apply-to", "queues"));
+        try {
+            assertThatThrownBy(() -> peek(queue, QUORUM, 1))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class,
+                            e -> assertThat(e.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED));
+        } finally {
+            admin.send("DELETE", policy, null);
+        }
+    }
+
     /** Before 4.0 a limit of -1 is not "none": the queue drops a message the first time it comes back. */
     @Test
     void aNegativeLimitIsRefusedAlwaysWhereItDropsAtOnce() throws Exception {

@@ -30,7 +30,6 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import org.jspecify.annotations.Nullable;
-import tools.jackson.databind.JsonNode;
 
 /**
  * One peek at a classic or quorum queue: a {@code basic.get} for each message, and all of them given back together, so
@@ -43,7 +42,6 @@ import tools.jackson.databind.JsonNode;
 final class QueuePeek {
 
     private static final String OPERATION = "messages.peek";
-    private static final String QUORUM = "quorum";
     /** Enough to show; a queue of large messages is not read into memory. */
     private static final long MAX_BYTES = 16L * 1024 * 1024;
 
@@ -71,11 +69,10 @@ final class QueuePeek {
 
     /** Refuses what the request does not accept, then shows the messages. */
     PeekResult run() {
-        JsonNode info = RabbitMqMessages.queueInfo(
-                cluster, queue.path().segments().getFirst(), queue.name(), deadline, OPERATION);
-        boolean quorum = QUORUM.equals(info.path("type").asString(""));
+        QueueSettings settings = QueueSettings.read(cluster, queue, deadline, OPERATION);
+        boolean quorum = settings.quorum();
         boolean nackIsFree = !quorum || cluster.nackIsNotADelivery();
-        Set<PeekEffect> effects = effects(info, quorum, nackIsFree);
+        Set<PeekEffect> effects = effects(settings, nackIsFree);
         CompletableFuture<PeekResult> result = new CompletableFuture<>();
         // On a thread of its own, so that a broker that does not answer cannot hold the caller past the deadline.
         Thread.ofPlatform().daemon().name("openbroker-rabbitmq-peek").start(() -> {
@@ -98,10 +95,16 @@ final class QueuePeek {
         }
     }
 
-    private Set<PeekEffect> effects(JsonNode info, boolean quorum, boolean nackIsFree) {
+    private Set<PeekEffect> effects(QueueSettings settings, boolean nackIsFree) {
         Set<PeekEffect> effects = EnumSet.of(PeekEffect.REDELIVERED);
-        if (quorum) {
-            OptionalLong limit = DeliveryLimit.of(info, cluster);
+        if (settings.quorum()) {
+            settings.unknown().ifPresent(why -> {
+                throw RabbitMqErrors.precondition(
+                        ErrorReasons.PRECONDITION_FAILED,
+                        "The delivery limit of the queue is not known, so it may drop the messages a peek gives back. "
+                                + why);
+            });
+            OptionalLong limit = settings.deliveryLimit(cluster);
             if (limit.isPresent() && !nackIsFree && limit.getAsLong() == 0) {
                 throw RabbitMqErrors.precondition(
                         ErrorReasons.PRECONDITION_FAILED,
@@ -112,7 +115,7 @@ final class QueuePeek {
             if (limit.isPresent() && (!nackIsFree || limit.getAsLong() == 0)) {
                 effects.add(PeekEffect.DELIVERY_COUNTED);
             }
-            if (delaysReturns(info)) {
+            if (delaysReturns(settings)) {
                 effects.add(PeekEffect.DELAYED);
             }
         }
@@ -139,15 +142,9 @@ final class QueuePeek {
     }
 
     /** Whether the queue has a delayed retry (from 4.4), which holds back returned messages. */
-    private static boolean delaysReturns(JsonNode info) {
-        for (JsonNode type : List.of(
-                info.path("arguments").path("x-delayed-retry-type"),
-                info.path("effective_policy_definition").path("delayed-retry-type"))) {
-            if (type.isString() && !"disabled".equals(type.asString())) {
-                return true;
-            }
-        }
-        return false;
+    private static boolean delaysReturns(QueueSettings settings) {
+        return settings.values("delayed-retry-type").stream()
+                .anyMatch(type -> type.isString() && !"disabled".equals(type.asString()));
     }
 
     private PeekResult show(Set<PeekEffect> effects, boolean quorum, boolean nackIsFree) {

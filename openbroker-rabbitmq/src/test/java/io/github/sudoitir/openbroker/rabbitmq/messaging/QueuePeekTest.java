@@ -127,10 +127,26 @@ class QueuePeekTest {
         }
     }
 
+    /** Without the policies nobody knows the delivery limit, and a classic queue has none. */
+    @Test
+    void aQuorumQueueWhoseLimitIsNotKnownIsRefusedAlways() throws IOException {
+        release("4.2");
+        messages(1, 1);
+        mocks.info("{\"type\":\"quorum\"}");
+
+        assertThatThrownBy(() -> peek(PeekEffect.values()))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.PRECONDITION_FAILED));
+        verify(mocks.channel, never()).basicGet(anyString(), anyBoolean());
+
+        mocks.info("{\"type\":\"classic\"}");
+        assertThat(peek().messages()).hasSize(1);
+    }
+
     @Test
     void messagesAreGivenBackTogetherAfterTheLastOne() throws IOException {
         release("4.4");
-        mocks.info("{\"type\":\"quorum\"}");
+        mocks.info("{\"type\":\"quorum\",\"effective_policy_definition\":{}}");
         messages(9, 1);
 
         PeekResult peek = peek();
@@ -143,7 +159,7 @@ class QueuePeekTest {
     @Test
     void largeMessagesEndThePeekEarly() throws IOException {
         release("4.4");
-        mocks.info("{\"type\":\"classic\"}");
+        mocks.info("{\"type\":\"classic\",\"effective_policy_definition\":{}}");
         messages(9, 9 * MIB);
 
         assertThat(peek().messages()).hasSize(2);
@@ -153,7 +169,7 @@ class QueuePeekTest {
     @Test
     void aLinkLostWhileMessagesAreShownIsADelivery() throws IOException {
         release("4.4");
-        mocks.info("{\"type\":\"quorum\"}");
+        mocks.info("{\"type\":\"quorum\",\"effective_policy_definition\":{}}");
         when(mocks.channel.basicGet(anyString(), anyBoolean()))
                 .thenReturn(
                         new GetResponse(new Envelope(1, false, "", "q"), new AMQP.BasicProperties(), new byte[1], 3))
@@ -169,7 +185,7 @@ class QueuePeekTest {
     @Test
     void aSilentBrokerEndsAtTheDeadlineAndWhatComesLaterIsGivenBack() throws IOException {
         release("4.4");
-        mocks.info("{\"type\":\"quorum\"}");
+        mocks.info("{\"type\":\"quorum\",\"effective_policy_definition\":{}}");
         CountDownLatch answer = new CountDownLatch(1);
         when(mocks.channel.basicGet(anyString(), anyBoolean())).thenAnswer(call -> {
             answer.await();

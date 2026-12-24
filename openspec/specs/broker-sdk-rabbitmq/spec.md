@@ -44,15 +44,36 @@ peek at a queue that drops a message the first time it is given back.
 
 ### Requirement: A queue is moved without losing a message
 The driver SHALL move the first messages of a classic or quorum queue, up to a maximum, to another queue of the same
-virtual host, and SHALL acknowledge a message only after the target confirmed it. It SHALL refuse, in the preview and when
-the move starts, a target that drops its oldest messages and has no room, a source whose delivery limit is 0, or negative before 4.0, and a source
-with an active single consumer. The outcome SHALL separate moved, left and unknown messages, and SHALL say that messages
-may be repeated unless the driver knows that they are not. A selection by reference or filter, a copy and a delete SHALL be
-refused with `NOT_SUPPORTED` before any broker call.
+virtual host, and SHALL acknowledge a message only after the target confirmed it. It SHALL read what is set
+on both queues as it is at that moment, not from a sample. It SHALL refuse, in the preview and when the move starts:
+- a source that is deleted with its last consumer, that allows no second delivery, or that has an active single consumer;
+- a target that is full, that drops its oldest messages and has no room, that dead-letters what it refuses, that removes
+  every message at once, or that is deleted sooner than the call ends;
+- a queue of another type than the caller named, and a queue whose settings are not all known to the driver.
+
+It SHALL NOT take more messages than the target has room for. The outcome SHALL separate moved, left and unknown
+messages, and SHALL say that messages may be repeated unless the driver knows that they are not. A selection by reference
+or filter, a copy and a delete SHALL be refused with `NOT_SUPPORTED` before any broker call.
+
+#### Scenario: The leader of a full target is slow
+- **WHEN** the leader of a full quorum target does not answer for two seconds while a move starts
+- **THEN** the target is not taken for empty, the move is refused with `DESTINATION_FULL`, and no message is lost
 
 #### Scenario: The target is deleted halfway
 - **WHEN** the target of a running move is deleted
 - **THEN** the move ends with `TARGET_GONE`, and every message it does not count as moved or unknown is in the source
+
+#### Scenario: A policy was set a moment ago
+- **WHEN** a policy limits the target to fewer messages than there are to move, and no statistics show it yet
+- **THEN** the move is refused with `DESTINATION_FULL` and no message is taken
+
+#### Scenario: A setting that the driver does not know
+- **WHEN** either queue has an `x-` argument or a policy key that is not in the driver's list
+- **THEN** the move is refused, names the setting, and takes no message
+
+#### Scenario: A full target is tried again
+- **WHEN** a target that refuses messages is full and a move to it is tried several times
+- **THEN** each is refused with `DESTINATION_FULL` and no message of the source counts a delivery
 
 #### Scenario: The target would drop its oldest messages
 - **WHEN** the target drops its oldest message when full and has less room than there are messages to move

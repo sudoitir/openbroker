@@ -40,7 +40,9 @@ message redelivered. From 4.4 a queue with a retry delay for all returns hides t
 - A quorum queue with a single active consumer refuses `basic.get`, so it cannot be peeked at. A classic one can.
 - Consumers can get the messages behind the ones shown first, so a peek at a queue in use can change the order in which
   its messages are handled, also with a single active consumer.
-- The driver reads the queue's settings just before the peek. A policy that changes in between is not seen.
+- The driver reads what is set on the queue just before the peek, not a sample, as a move does
+  ([ADR-0056](0056-a-queue-is-moved-by-consuming-and-publishing-with-a-stated-guarantee.md)). A policy that changes in
+  between is not seen. When the policies of a quorum queue cannot be read, the peek is refused whatever is accepted.
 
 ## Alternatives considered
 

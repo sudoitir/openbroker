@@ -48,6 +48,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -81,6 +82,8 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
 
     private static final Duration SAMPLE_WAIT = Duration.ofMillis(500);
     private static final Duration LONGEST_SAMPLE = Duration.ofSeconds(15);
+    /** The time of a call that leaves the move some seconds after the longest wait for a sample. */
+    private static final Duration ENOUGH_TO_SAMPLE = Duration.ofSeconds(20);
 
     private final RabbitMqCluster cluster;
     private final AmqpConnections connections;
@@ -186,11 +189,15 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
     /** The management API's JSON for the queue or stream {@code name} of {@code vhost}. */
     static JsonNode queueInfo(RabbitMqCluster cluster, String vhost, String name, Deadline deadline, String operation) {
         return cluster.management()
-                .get("/api/queues/" + segment(vhost) + "/" + segment(name), Map.of(), deadline, operation)
+                .get(queuePath(vhost, name), Map.of(), deadline, operation)
                 .body();
     }
 
-    private static String segment(String value) {
+    static String queuePath(String vhost, String name) {
+        return "/api/queues/" + segment(vhost) + "/" + segment(name);
+    }
+
+    static String segment(String value) {
         return URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
@@ -322,12 +329,12 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
         Relay relay = relay(subscription, selection, action);
         Deadline deadline = Deadlines.current(cluster.options());
         BulkOutcome outcome = cluster.call(deadline, () -> {
-            RelayPlan plan = plan(relay, deadline);
-            if (plan.bytesRoom().isPresent()) {
-                // The room in bytes is only sampled, so a sample from before the last messages would say too much.
-                awaitSample(relay.target(), deadline);
-                plan = plan(relay, deadline);
-            }
+            QueueSettings target = QueueSettings.read(cluster, relay.target(), deadline, RelayPlan.OPERATION);
+            // What is only sampled is the size in bytes, and what the consumers of a quorum queue hold. A sample from
+            // before the last messages would say that there is too much room.
+            boolean limited = target.has("max-length-bytes") || target.quorum() && target.has("max-length");
+            boolean sampled = limited && awaitSample(relay.target(), target.dropsOldest(), deadline);
+            RelayPlan plan = plan(relay, sampled, deadline);
             return new QueueRelay(
                             connections,
                             plan.requireAllowed(),
@@ -342,7 +349,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
     public BulkPreview preview(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         Relay relay = relay(subscription, selection, action);
         Deadline deadline = Deadlines.current(cluster.options());
-        return cluster.call(deadline, () -> plan(relay, deadline).preview());
+        return cluster.call(deadline, () -> plan(relay, false, deadline).preview());
     }
 
     private record Relay(ResourceId source, ResourceId target, long maximum) {}
@@ -377,19 +384,30 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
                 || RabbitMqKinds.QUORUM_QUEUE.equals(resource.kind());
     }
 
-    private RelayPlan plan(Relay relay, Deadline deadline) {
-        return RelayPlan.read(cluster, connections, relay.source(), relay.target(), relay.maximum(), deadline);
+    private RelayPlan plan(Relay relay, boolean sampled, Deadline deadline) {
+        return RelayPlan.read(cluster, connections, relay.source(), relay.target(), relay.maximum(), sampled, deadline);
     }
 
-    private void awaitSample(ResourceId target, Deadline deadline) {
+    /**
+     * Waits for figures from now. A target that refuses can do without them: it is asked once, and false says that the
+     * figures are not from now.
+     */
+    private boolean awaitSample(ResourceId target, boolean required, Deadline deadline) {
         Clock clock = cluster.options().clock();
+        Instant since = clock.instant();
         Deadline longest = Deadline.after(LONGEST_SAMPLE, clock);
-        while (!RelayPlan.sampledNow(cluster, connections, target, deadline)) {
-            if (longest.expired(clock) || deadline.remaining(clock).compareTo(SAMPLE_WAIT) <= 0) {
+        if (!required) {
+            return RelayPlan.sampledNow(cluster, connections, target, since, deadline);
+        }
+        while (!RelayPlan.sampledNow(cluster, connections, target, since, deadline)) {
+            if (longest.expired(clock) || deadline.remaining(clock).compareTo(SAMPLE_WAIT.multipliedBy(4)) <= 0) {
                 throw RabbitMqErrors.precondition(
                         ErrorReasons.DESTINATION_FULL,
-                        "The room in the target cannot be told while its messages change, and it drops its oldest"
-                                + " messages when it is full.");
+                        "The room in the target cannot be told, because its messages change or its consumers hold some,"
+                                + " and it drops its oldest messages when it is full. A deadline of "
+                                + ENOUGH_TO_SAMPLE.toSeconds()
+                                + " seconds is enough when only its consumers are the reason; otherwise stop who"
+                                + " publishes to it.");
             }
             try {
                 Thread.sleep(SAMPLE_WAIT);
@@ -397,6 +415,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
                 throw Deadlines.cancelled(RabbitMqCluster.CLUSTER, e);
             }
         }
+        return true;
     }
 
     @Override
