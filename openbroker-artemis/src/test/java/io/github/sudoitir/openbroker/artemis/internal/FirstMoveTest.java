@@ -131,7 +131,7 @@ class FirstMoveTest {
         for (int i = 0; i < 3; i++) {
             answer(rows(2)).answer(moved(2, "false"));
         }
-        answer("7");
+        answer("7").answer("[]");
         BulkOutcome outcome = move(new Selection.ByFilter(
                 new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(2)));
         assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);

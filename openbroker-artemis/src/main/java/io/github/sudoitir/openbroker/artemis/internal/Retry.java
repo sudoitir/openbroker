@@ -12,9 +12,10 @@ import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
@@ -34,6 +35,8 @@ final class Retry {
 
     private static final String ORIGINAL_QUEUE = "_AMQ_ORIG_QUEUE";
 
+    private static final String UNKNOWN = ORIGINAL_QUEUE + " IS NULL OR " + ORIGINAL_ADDRESS + " IS NULL";
+
     /** The group of the messages that carry no original queue. */
     private static final String NONE = "null";
 
@@ -47,14 +50,16 @@ final class Retry {
     private final ResourceId source;
     private final String mbean;
     private final TargetCheck targets;
-    private final Origins origins;
+    private final Cluster cluster;
 
-    /** The messages of the queue by where they came from, each as a filter, or empty when there are none of the kind. */
-    private record Origins(
-            String safe,
-            String staying,
-            List<String> gone,
-            @Nullable BulkNotice unsafe) {}
+    /** The queues that keep what is sent to them, each with the filter of the messages that would reach it. */
+    private final Map<String, String> safe = new LinkedHashMap<>();
+    /** The queues that messages came from and that are gone. */
+    private final List<String> gone = new ArrayList<>();
+    /** Whether some messages do not say where they came from. */
+    private boolean unknownOrigin;
+    /** What stands against the first queue that can lose messages. */
+    private @Nullable BulkNotice unsafe;
 
     /**
      * Fails {@code FAILED_PRECONDITION} when it cannot be told where the messages came from.
@@ -66,169 +71,192 @@ final class Retry {
         this.source = source;
         this.mbean = mbean;
         this.targets = new TargetCheck(cluster, node, deadline);
-        this.origins = origins(cluster, selector);
+        this.cluster = cluster;
+        findOrigins(selector);
     }
 
     /** Retries chosen messages: refused when one came from an unsafe queue, or when that cannot be told of one. */
     BulkOutcome chosen(List<Long> ids, Function<List<Long>, BulkOutcome> byIds) {
-        if (origins.unsafe() == null && origins.staying().isEmpty()) {
+        BulkNotice against = unsafe;
+        if (against == null && staying().isEmpty()) {
             return byIds.apply(ids);
         }
-        Set<Long> staying =
-                origins.staying().isEmpty() ? Set.of() : targets.among(mbean, source, origins.staying(), ids);
-        List<Long> rest = ids.stream().filter(id -> !staying.contains(id)).toList();
-        if (origins.unsafe() != null && !rest.isEmpty()) {
-            Set<Long> safe = origins.safe().isEmpty() ? Set.of() : targets.among(mbean, source, origins.safe(), rest);
-            if (safe.size() < new HashSet<>(rest).size()) {
+        Set<Long> stay = staying().isEmpty() ? Set.of() : targets.among(mbean, source, staying(), ids);
+        List<Long> rest = ids.stream().filter(id -> !stay.contains(id)).toList();
+        if (against != null && !rest.isEmpty()) {
+            Set<Long> known = safe.isEmpty() ? Set.of() : targets.among(mbean, source, going(), rest);
+            if (!known.containsAll(rest)) {
                 targets.require(List.of(TargetCheck.refuses(
-                        origins.unsafe().code(),
+                        against.code(),
                         "At least one of the chosen messages is not known to have come from a queue that keeps it. "
-                                + origins.unsafe().text())));
+                                + against.text())));
             }
         }
         BulkOutcome done = rest.isEmpty() ? BulkOutcome.accounted(0, List.of(), "", false) : byIds.apply(rest);
-        return with(done, staying.size(), staying.stream().sorted().toList());
+        return with(done, Count.exact(stay.size()), stay.stream().sorted().toList());
     }
 
-    /** Retries what matches, message by message: the broker has no such operation up to 2.33 at least. */
-    BulkOutcome matching(String selector, Function<String, List<Long>> list, Function<List<Long>, BulkOutcome> byIds) {
-        requireSafe();
-        long staying = staying(selector);
-        List<Long> named = named(selector, staying);
-        List<Long> ids = origins.safe().isEmpty()
-                ? List.of()
-                : list.apply(origins.staying().isEmpty() ? selector : and(selector, origins.safe()));
-        return with(byIds.apply(ids), staying, named);
-    }
-
-    /** Retries every message with the broker's own operation, whose count has those in it that it left in place. */
-    BulkOutcome all(LongSupplier retryMessages) {
-        requireSafe();
-        long before = staying("");
-        List<Long> named = named("", before);
-        if (before > 0
-                && targets.attributes(mbean, source, "ScheduledCount")
-                                .path("ScheduledCount")
-                                .asLong()
-                        > 0) {
-            // It takes a scheduled message out before it looks for its queue, and does not put it back.
-            targets.require(List.of(TargetCheck.refuses(
-                    ErrorReasons.PRECONDITION_FAILED,
-                    "The queue holds scheduled messages, and " + why()
-                            + " The broker would lose sight of a message that is both." + CHOOSE)));
-        }
-        long counted = retryMessages.getAsLong();
-        long stayed = before == 0 ? 0 : Math.max(before, staying(""));
-        return with(BulkOutcome.accounted(Math.max(0, counted - stayed), List.of(), "", false), stayed, named);
-    }
-
-    private void requireSafe() {
-        BulkNotice unsafe = origins.unsafe();
+    /**
+     * Retries everything that the selector matches. The broker's own operation for all messages counts those that it left in
+     * place, and loses sight of a scheduled one among them, so it is used only when none stays. Otherwise the messages
+     * are retried by id; up to 2.44 at least there is no operation with a filter.
+     *
+     * @param retryMessages the broker's operation for all messages
+     * @param list the ids of the messages that match a filter
+     */
+    BulkOutcome matching(
+            String selector,
+            LongSupplier retryMessages,
+            Function<String, List<Long>> list,
+            Function<List<Long>, BulkOutcome> byIds) {
         if (unsafe != null) {
             targets.require(List.of(TargetCheck.refuses(unsafe.code(), unsafe.text() + CHOOSE)));
         }
-    }
-
-    private long staying(String selector) {
-        return origins.staying().isEmpty() ? 0 : targets.count(mbean, source, and(selector, origins.staying()));
-    }
-
-    private List<Long> named(String selector, long staying) {
-        return staying == 0 ? List.of() : targets.ids(mbean, source, and(selector, origins.staying()), NAMED);
+        if (staying().isEmpty()) {
+            return selector.isEmpty()
+                    ? BulkOutcome.accounted(retryMessages.getAsLong(), List.of(), "", false)
+                    : byIds.apply(list.apply(selector));
+        }
+        String stay = and(selector, staying());
+        List<Long> named = targets.ids(mbean, source, stay, NAMED);
+        Count staying = named.size() < NAMED ? Count.exact(named.size()) : targets.count(mbean, source, stay);
+        List<Long> ids = safe.isEmpty() ? List.of() : list.apply(and(selector, going()));
+        return with(byIds.apply(ids), staying, named);
     }
 
     /** The outcome of the others, with the messages that stay. */
-    private BulkOutcome with(BulkOutcome others, long staying, List<Long> named) {
-        if (staying == 0) {
+    private BulkOutcome with(BulkOutcome others, Count staying, List<Long> named) {
+        if (named.isEmpty()) {
             return others;
         }
         List<MessageRef> notDone = named.stream()
                 .map(id -> new MessageRef(source, Shard.node(node.id()), String.valueOf(id)))
                 .collect(Collectors.toCollection(ArrayList::new));
         notDone.addAll(others.notDone());
-        String reason = staying + " of the messages stay in the queue: " + why()
-                + (named.size() < staying ? " The first " + named.size() + " of them are named." : "")
+        String reason = (named.size() < NAMED ? named.size() : "At least " + NAMED)
+                + " of the messages stay in the queue: " + why()
+                + (named.size() < NAMED ? "" : " The first " + NAMED + " of them are named.")
                 + (others.notDoneReason().isEmpty() ? "" : " " + others.notDoneReason());
-        Count left =
-                switch (others.left()) {
-                    case Count.Exact(long value) -> Count.exact(value + staying);
-                    case Count.Estimate(long value) -> Count.estimate(value + staying);
-                    case Count.Unavailable unavailable -> unavailable;
-                };
         return new BulkOutcome(
                 others.done(),
                 notDone,
                 reason,
                 others.end() == BulkEnd.COMPLETE ? BulkEnd.PARTIAL : others.end(),
-                left,
+                ArtemisMessages.sum(others.left(), staying),
                 others.unknown(),
                 others.mayRepeat());
     }
 
     private String why() {
-        return origins.gone().isEmpty()
+        return gone.isEmpty()
                 ? "some messages do not say which queue they came from."
-                : "some messages came from a queue that is gone (" + String.join(", ", origins.gone())
+                : "some messages came from a queue that is gone (" + String.join(", ", gone)
                         + "), or do not say which one.";
     }
 
     // ---- where the messages came from -----------------------------------------
 
-    private Origins origins(Cluster cluster, String selector) {
+    /**
+     * The broker groups the messages by their queue in one request, but up to 2.44 at least it looks at the first 200
+     * only, and up to 2.33 at least it does not name the queue of one that came over AMQP. A browse with a filter sees
+     * every message, so the first one of an origin that is not known yet is asked for until there is none.
+     */
+    private void findOrigins(String selector) {
         JsonNode groups = targets.single(
                         JolokiaRequest.exec(
                                 mbean, "countMessages(java.lang.String,java.lang.String)", selector, ORIGINAL_QUEUE),
                         source)
                 .valueParsed(cluster.mapper());
-        Set<String> names =
-                new LinkedHashSet<>(groups == null || !groups.isObject() ? Set.of() : groups.propertyNames());
-        boolean unnamed = names.remove(NONE);
-        if (unnamed) {
-            addHidden(selector, names, cluster);
+        Set<String> names = new LinkedHashSet<>();
+        if (groups != null && groups.isObject()) {
+            groups.propertyNames().stream().filter(name -> !name.equals(NONE)).forEach(names::add);
         }
-        List<String> safe = new ArrayList<>();
-        List<String> gone = new ArrayList<>();
-        List<String> displaced = new ArrayList<>();
-        BulkNotice unsafe = null;
-        for (String name : names) {
-            TargetCheck.Target target;
-            try {
-                target = targets.target(name);
-            } catch (BrokerException e) {
-                if (ErrorReasons.RESOURCE_GONE.equals(e.reason())) {
-                    gone.add(name);
-                    continue;
-                }
-                throw e;
+        names.forEach(this::add);
+        while (true) {
+            JsonNode message = first(and(selector, unexplained(names)));
+            if (message == null) {
+                return;
             }
-            Optional<BulkNotice> against = against(target);
-            if (against.isPresent()) {
-                unsafe = unsafe == null ? against.get() : unsafe;
-                continue;
+            Optional<String> queue = property(message, ORIGINAL_QUEUE);
+            Optional<String> address = property(message, ORIGINAL_ADDRESS);
+            if ((queue.isEmpty() || address.isEmpty()) && !unknownOrigin) {
+                unknownOrigin = true;
+            } else if (queue.isPresent() && names.add(queue.get())) {
+                add(queue.get());
+            } else if (queue.isPresent() && address.isPresent() && unsafe == null) {
+                unsafe = TargetCheck.refuses(
+                        ErrorReasons.PRECONDITION_FAILED,
+                        "The queue " + queue.get()
+                                + " that messages came from is on another address by now. The broker sends"
+                                + " them to their original address, " + address.get() + ", and would lose them.");
+            } else {
+                targets.require(List.of(TargetCheck.refuses(
+                        ErrorReasons.PRECONDITION_FAILED,
+                        "The broker does not say which queue some of the messages came from, so it cannot be told"
+                                + " whether that one can lose them.")));
             }
-            String from = ORIGINAL_QUEUE + " = " + quoted(name);
-            if (TargetCheck.wildcard(target.address())) {
-                // Its messages have the addresses they were sent to, and each of those reaches it.
-                safe.add("(" + from + " AND " + ORIGINAL_ADDRESS + " IS NOT NULL)");
-                continue;
+        }
+    }
+
+    /** The messages that nothing is known about yet, by the origins that are known. */
+    private String unexplained(Set<String> names) {
+        List<String> parts = new ArrayList<>();
+        if (!unknownOrigin) {
+            parts.add(UNKNOWN);
+        }
+        parts.add(
+                names.isEmpty()
+                        ? ORIGINAL_QUEUE + " IS NOT NULL"
+                        : names.stream()
+                                .map(name -> ORIGINAL_QUEUE + " <> " + quoted(name))
+                                .collect(Collectors.joining(" AND ", "(", ")")));
+        if (unsafe == null) {
+            safe.forEach((name, reaches) ->
+                    parts.add("(" + ORIGINAL_QUEUE + " = " + quoted(name) + " AND NOT " + reaches + ")"));
+        }
+        return String.join(" OR ", parts);
+    }
+
+    private void add(String name) {
+        TargetCheck.Target target;
+        try {
+            target = targets.target(name);
+        } catch (BrokerException e) {
+            if (ErrorReasons.RESOURCE_GONE.equals(e.reason())) {
+                gone.add(name);
+                return;
             }
-            String here = quoted(target.address());
-            String direct = quoted(target.address() + "::" + name);
-            safe.add("(" + from + " AND (" + ORIGINAL_ADDRESS + " = " + here + " OR " + ORIGINAL_ADDRESS + " = "
-                    + direct + "))");
-            displaced.add("(" + from + " AND " + ORIGINAL_ADDRESS + " <> " + here + " AND " + ORIGINAL_ADDRESS + " <> "
-                    + direct + ")");
+            throw e;
         }
-        if (unsafe == null && !displaced.isEmpty()) {
-            unsafe = displaced(and(selector, String.join(" OR ", displaced)), cluster);
+        Optional<BulkNotice> against = against(target);
+        if (against.isPresent()) {
+            unsafe = unsafe == null ? against.get() : unsafe;
+            return;
         }
-        String staying = "";
-        if (unnamed || !gone.isEmpty()) {
-            List<String> none = new ArrayList<>(List.of(ORIGINAL_QUEUE + " IS NULL", ORIGINAL_ADDRESS + " IS NULL"));
-            gone.forEach(name -> none.add(ORIGINAL_QUEUE + " = " + quoted(name)));
-            staying = String.join(" OR ", none);
+        // The messages of a wildcard address have the addresses they were sent to, and each of those reaches it.
+        safe.put(
+                name,
+                TargetCheck.wildcard(target.address())
+                        ? "(" + ORIGINAL_ADDRESS + " IS NOT NULL)"
+                        : "(" + ORIGINAL_ADDRESS + " = " + quoted(target.address()) + " OR " + ORIGINAL_ADDRESS + " = "
+                                + quoted(target.address() + "::" + name) + ")");
+    }
+
+    /** The messages that a retry brings back, as a filter. */
+    private String going() {
+        return safe.entrySet().stream()
+                .map(e -> "(" + ORIGINAL_QUEUE + " = " + quoted(e.getKey()) + " AND " + e.getValue() + ")")
+                .collect(Collectors.joining(" OR "));
+    }
+
+    /** The messages that the broker leaves where they are, as a filter, or empty when there are none. */
+    private String staying() {
+        List<String> parts = new ArrayList<>();
+        if (unknownOrigin) {
+            parts.add(UNKNOWN);
         }
-        return new Origins(String.join(" OR ", safe), staying, gone, unsafe);
+        gone.forEach(name -> parts.add(ORIGINAL_QUEUE + " = " + quoted(name)));
+        return String.join(" OR ", parts);
     }
 
     private Optional<BulkNotice> against(TargetCheck.Target target) {
@@ -245,43 +273,8 @@ final class Retry {
                         TargetCheck.diverted(queue + " is on the address " + target.address() + ", which", divert));
     }
 
-    /** The broker sends a message to its original address, and drops it when its queue is on another one by now. */
-    private @Nullable BulkNotice displaced(String selector, Cluster cluster) {
-        JsonNode first = first(selector, cluster);
-        if (first == null) {
-            return null;
-        }
-        return TargetCheck.refuses(
-                ErrorReasons.PRECONDITION_FAILED,
-                "The queue " + property(first, ORIGINAL_QUEUE).orElse("")
-                        + " that messages came from is on another address by now. The broker sends them to their original"
-                        + " address, " + property(first, ORIGINAL_ADDRESS).orElse("") + ", and would lose them.");
-    }
-
-    /**
-     * Adds the origins that the broker's groups do not name. Up to 2.33 at least, the messages that came over AMQP are all in
-     * the group {@code null}, although a filter finds them by their origin and a browse shows it.
-     */
-    private void addHidden(String selector, Set<String> names, Cluster cluster) {
-        while (true) {
-            StringBuilder others = new StringBuilder(ORIGINAL_QUEUE).append(" IS NOT NULL");
-            names.forEach(name ->
-                    others.append(" AND ").append(ORIGINAL_QUEUE).append(" <> ").append(quoted(name)));
-            JsonNode row = first(and(selector, others.toString()), cluster);
-            if (row == null) {
-                return;
-            }
-            Optional<String> origin = property(row, ORIGINAL_QUEUE);
-            if (origin.isEmpty() || !names.add(origin.get())) {
-                targets.require(List.of(TargetCheck.refuses(
-                        ErrorReasons.PRECONDITION_FAILED,
-                        "The broker does not say which queue some of the messages came from, so it cannot be told"
-                                + " whether that one can lose them.")));
-            }
-        }
-    }
-
-    private @Nullable JsonNode first(String selector, Cluster cluster) {
+    /** The properties of the first message that matches, or null. */
+    private @Nullable JsonNode first(String selector) {
         JsonNode rows = targets.single(
                         JolokiaRequest.exec(mbean, "browse(int,int,java.lang.String)", 1, 1, selector), source)
                 .valueParsed(cluster.mapper());

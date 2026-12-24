@@ -293,6 +293,24 @@ class ArtemisTargetCheckIT {
         assertThat(take(deadLetters, Integer.MAX_VALUE)).hasSize(7);
     }
 
+    /** Up to 2.44 at least, the broker groups and counts the first 200 messages only. */
+    @Test
+    void aRetryOfALongQueueNamesTheMessagesWhoseQueueIsGone() {
+        ResourceId here = queue(Map.of());
+        ResourceId gone = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(here, deadLetters, 230);
+        deadLettered(gone, deadLetters, 5);
+        delete(gone);
+
+        BulkOutcome outcome = bulk(deadLetters, ALL, new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(230);
+        assertThat(outcome.notDone()).hasSize(5);
+        assertThat(count(here)).isEqualTo(230);
+        assertThat(count(deadLetters)).isEqualTo(5);
+    }
+
     /** The broker sends a retried message to its original address, where the queue no longer is. */
     @ParameterizedTest
     @EnumSource(Chosen.class)

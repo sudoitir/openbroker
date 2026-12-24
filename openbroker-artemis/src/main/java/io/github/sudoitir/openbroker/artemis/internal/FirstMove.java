@@ -78,9 +78,14 @@ final class FirstMove {
 
     BulkPreview preview() {
         Plan plan = plan();
-        long messages = Math.min(maximum, selector.isEmpty() ? plan.ready() : matching());
+        Count messages =
+                switch (selector.isEmpty() ? Count.exact(plan.ready()) : targets.count(sourceMBean, source, selector)) {
+                    case Count.Exact(long value) when plan.consumers() == 0 -> Count.exact(Math.min(maximum, value));
+                    case Count.Exact(long value) -> Count.estimate(Math.min(maximum, value));
+                    case Count other -> other;
+                };
         return new BulkPreview(
-                plan.consumers() == 0 ? Count.exact(messages) : Count.estimate(messages),
+                messages,
                 Optional.empty(),
                 // The guarantee of a single message; the move as a whole can end part-way.
                 Guarantee.TRANSACTED,
@@ -153,14 +158,12 @@ final class FirstMove {
             return Count.estimate(Math.max(0, Math.min(maximum, plan.ready()) - done - unknown));
         }
         try {
-            return Count.estimate(Math.max(0, Math.min(maximum - done - unknown, matching())));
+            return targets.count(sourceMBean, source, selector) instanceof Count.Exact(long matching)
+                    ? Count.estimate(Math.max(0, Math.min(maximum - done - unknown, matching)))
+                    : Count.unavailable("The broker does not say how many messages still match.");
         } catch (BrokerException e) {
             return Count.unavailable("The broker did not say how many messages still match: " + e.getMessage());
         }
-    }
-
-    private long matching() {
-        return targets.count(sourceMBean, source, selector);
     }
 
     /** The ids at the front of the queue, in its order. Scheduled and delivered messages are not among them. */

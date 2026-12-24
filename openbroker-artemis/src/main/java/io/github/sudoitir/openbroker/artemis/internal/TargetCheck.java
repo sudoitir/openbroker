@@ -9,6 +9,7 @@ import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
 import io.github.sudoitir.openbroker.artemis.JolokiaRequest;
 import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.messaging.BulkNotice;
+import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
@@ -116,7 +117,7 @@ final class TargetCheck {
             }
             if (keeps) {
                 String others = Retry.and(selector, "AMQAddress <> " + Retry.quoted(from));
-                if (count(sourceMBean, source, others) == 0) {
+                if (page(sourceMBean, source, others, 1, 1).isEmpty()) {
                     kept = true;
                 } else {
                     notices.add(refuses(
@@ -333,11 +334,20 @@ final class TargetCheck {
         return value;
     }
 
-    /** How many messages of the queue match. */
-    long count(String mbean, ResourceId queue, String selector) {
-        JsonNode matching = single(JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector), queue)
+    /**
+     * How many messages of the queue match. Up to 2.44 at least the broker looks at the first 200 messages only, or at as many as
+     * its address settings say, so it is asked whether there is one more match than it counted.
+     */
+    Count count(String mbean, ResourceId queue, String selector) {
+        JsonNode value = single(JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector), queue)
                 .value();
-        return matching == null ? 0 : matching.asLong();
+        long matching = value == null ? 0 : value.asLong();
+        if (!selector.isEmpty()
+                && matching <= ArtemisMessages.PAGE_CAP
+                && !page(mbean, queue, selector, (int) matching + 1, 1).isEmpty()) {
+            return Count.unavailable("This Artemis counts what matches among the first messages of a queue only.");
+        }
+        return Count.exact(matching);
     }
 
     /**
@@ -348,7 +358,7 @@ final class TargetCheck {
     List<Long> ids(String mbean, ResourceId queue, String selector, int most) {
         List<Long> ids = new ArrayList<>();
         for (int page = 1; ids.size() < most; page++) {
-            List<Long> found = page(mbean, queue, selector, page);
+            List<Long> found = page(mbean, queue, selector, page, ArtemisMessages.PAGE_CAP);
             ids.addAll(found);
             if (found.size() < ArtemisMessages.PAGE_CAP) {
                 break;
@@ -362,7 +372,7 @@ final class TargetCheck {
         Set<Long> missing = new HashSet<>(wanted);
         Set<Long> matching = new HashSet<>();
         for (int page = 1; !missing.isEmpty(); page++) {
-            List<Long> found = page(mbean, queue, selector, page);
+            List<Long> found = page(mbean, queue, selector, page, ArtemisMessages.PAGE_CAP);
             for (Long id : found) {
                 if (missing.remove(id)) {
                     matching.add(id);
@@ -375,11 +385,9 @@ final class TargetCheck {
         return matching;
     }
 
-    private List<Long> page(String mbean, ResourceId queue, String selector, int page) {
+    private List<Long> page(String mbean, ResourceId queue, String selector, int page, int size) {
         JsonNode rows = single(
-                        JolokiaRequest.exec(
-                                mbean, "browse(int,int,java.lang.String)", page, ArtemisMessages.PAGE_CAP, selector),
-                        queue)
+                        JolokiaRequest.exec(mbean, "browse(int,int,java.lang.String)", page, size, selector), queue)
                 .value();
         List<Long> ids = new ArrayList<>();
         if (rows != null) {

@@ -117,7 +117,7 @@ class ArtemisMessagesTest {
     private static List<String> asked(MessageAction action) {
         String deadLetters = "[\"" + MBEAN.replace("\\\"q\\\"", "\\\"DLQ\\\"") + "\"]";
         return switch (action) {
-            case MessageAction.Retry r -> List.of("\"{}\"");
+            case MessageAction.Retry r -> List.of("\"{}\"", "[]");
             case MessageAction.DeadLetter d ->
                 List.of(
                         "\"{\\\"deadLetterAddress\\\":\\\"DLQ\\\"}\"",

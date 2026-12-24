@@ -45,8 +45,8 @@ queue of the dead-letter address and to one of its anycast queues, but not to th
 | a dead-lettering when every queue of the address has a filter that does not match | deletes the message and answers that it dead-lettered it |
 | an exclusive divert on the original or the dead-letter address | sends the messages to the divert, not to the queues |
 
-`listMessages` with a filter looks at the first 200 messages of a queue only (`management-browse-page-size`), so it cannot show that a
-message is not there. `browse` with a page and a filter reads the whole queue.
+`listMessages` looks at the first 200 messages of a queue only (`management-browse-page-size`), and up to 2.44 at least `countMessages` with
+a filter or a group does too, so neither can show that a message is not there. `browse` with a page and a filter reads the whole queue.
 
 ## Decision
 
@@ -65,9 +65,11 @@ message is not there. `browse` with a page and a filter reads the whole queue.
   itself counts too, but it takes only messages that were sent to the address, not those sent to `address::queue`.
 - **A retry is refused when one of the queues that its messages came from is unsafe**, is on another address by now, or has an
   exclusive divert before it. Messages chosen by id are retried all the same when a browse finds each of them among those from a safe
-  queue. 2.33.0 does not name the queue of an AMQP message where it groups messages by it, so these are looked up one queue at a time.
-- **A retry names the messages that stay**, because their queue is gone or unknown, as not done, the first 1,000 of them by id. What the
-  broker counted without having moved it is taken off its number.
+  queue. The broker's groups are only a start, also because 2.33.0 does not name the queue of an AMQP message in them: a browse is asked
+  for the first message whose origin is not known yet, until there is none.
+- **A retry names the messages that stay**, because their queue is gone or unknown, as not done, the first 1,000 of them by id. The
+  others are then retried by id, because the broker's operation for all of them counts those that it leaves in place, and by its source
+  loses sight of a scheduled one among them.
 - **An exclusive divert is refused by its name**, and not followed to where it sends.
 - **An action by id whose answer is lost counts those messages as unknown**, as a move with a maximum does.
 - **Only a move takes a maximum.** The others are refused with `UNIMPLEMENTED`.
@@ -86,10 +88,11 @@ message is not there. `browse` with a page and a filter reads the whole queue.
   back, every 50 messages cost a pass over what is before them. The number that match is counted, which reads the whole queue, only for a
   preview or when the move ends early. On a paged queue these reads load pages from disk while consumers wait for them. This was not
   measured on a large queue.
-- **A retry reads the queue once to group its messages, and once more to look for a changed address.** Where some must stay or are unsafe,
-  chosen messages are looked for page by page, 200 at a time, and each page starts at the front again: a message a million deep can
-  take longer than the deadline, and then nothing was retried.
-- A copy, or a retry with a filter, acts on ids and takes up to 20,000 of them; more are refused before the first.
+- **A retry reads the queue at least twice before it starts**: to group its messages, and to see that no other origin is among them. Where
+  some must stay or are unsafe, chosen messages are looked for page by page, 200 at a time, and each page starts at the front again: a
+  message a million deep can take longer than the deadline, and then nothing was retried.
+- A copy, or a retry with a filter, acts on ids and takes up to 20,000 of them; more are refused before the first. The same
+  goes for a retry of all messages when some must stay.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is
   disabled, a policy that is changed or a divert that is added in between can still lose messages.
 - Not checked: whether the filter of an original queue was changed since, and the other anycast queues on an original address, which can
