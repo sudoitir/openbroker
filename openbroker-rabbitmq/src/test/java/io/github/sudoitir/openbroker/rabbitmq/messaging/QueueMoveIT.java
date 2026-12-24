@@ -2,7 +2,6 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assumptions.assumeThat;
 
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
@@ -36,6 +35,9 @@ import io.github.sudoitir.openbroker.spi.DriverContext;
 import java.io.IOException;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashSet;
@@ -460,9 +462,20 @@ class QueueMoveIT {
         String target = queue(type, Map.of());
         publish(source, 60_000, null);
 
-        BulkOutcome outcome = move(messages, source, target, type, type, 60_000, Duration.ofSeconds(2));
+        BulkOutcome outcome;
+        Ahead clock = new Ahead();
+        try (RabbitMqCluster timed = cluster(
+                        RabbitMqTestCluster.shared().credentials(),
+                        ConnectOptions.defaults().withClock(clock));
+                RabbitMqMessages own = new RabbitMqMessages(timed, new PooledAmqpConnections(timed))) {
+            CompletableFuture<BulkOutcome> moving =
+                    CompletableFuture.supplyAsync(() -> move(own, source, target, type, type, 60_000, WAIT));
+            RabbitMq.eventually(WAIT, () -> readyNow(target), n -> n > 200);
+            // Into the time that the move keeps for settling, however fast this machine is.
+            clock.ahead = WAIT.minusSeconds(4);
+            outcome = moving.join();
+        }
 
-        assumeThat(outcome.end()).as("moved within the deadline").isNotEqualTo(BulkEnd.SOURCE_EMPTY);
         assertThat(outcome.end()).isEqualTo(BulkEnd.DEADLINE);
         assertThat(outcome.done()).isPositive();
         assertThat(outcome.unknown()).isZero();
@@ -892,10 +905,32 @@ class QueueMoveIT {
     }
 
     private static RabbitMqCluster cluster(Credentials credentials) {
+        return cluster(credentials, ConnectOptions.defaults());
+    }
+
+    private static RabbitMqCluster cluster(Credentials credentials, ConnectOptions options) {
         return new RabbitMqCluster(
-                RabbitMqTestCluster.shared().spec(),
-                CredentialSource.of(credentials),
-                new Context(ConnectOptions.defaults()));
+                RabbitMqTestCluster.shared().spec(), CredentialSource.of(credentials), new Context(options));
+    }
+
+    /** The system's time, or as far ahead of it as a case says. */
+    private static final class Ahead extends Clock {
+        private volatile Duration ahead = Duration.ZERO;
+
+        @Override
+        public Instant instant() {
+            return Instant.now().plus(ahead);
+        }
+
+        @Override
+        public ZoneId getZone() {
+            return ZoneOffset.UTC;
+        }
+
+        @Override
+        public Clock withZone(ZoneId zone) {
+            return this;
+        }
     }
 
     private static Connection pooled() {
