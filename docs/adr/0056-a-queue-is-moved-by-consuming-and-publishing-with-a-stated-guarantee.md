@@ -21,7 +21,7 @@ action, and people wrote a script that consumes and publishes. Such a script los
 
 ## Decision
 
-- **Its own verb.** `MOVE_ALL_MESSAGES` moves the first messages of a subscription, up to a maximum
+- **Its own verb.** `MOVE_FIRST_MESSAGES` moves the first messages of a subscription, up to a maximum
   (`Selection.first`). `MOVE_MESSAGES` keeps its meaning: moving messages that the caller chooses. A kind declares what
   it can do, so a client asks before it calls. A driver that cannot keep to a maximum refuses it.
 - **RabbitMQ consumes, publishes and then acknowledges.** Publishes are confirmed and `mandatory`. A message leaves the

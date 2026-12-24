@@ -655,7 +655,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aBoundedMoveTakesTheFirstMessagesUnchanged() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
@@ -702,7 +702,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMoveOfMoreThanThereIsEndsWithTheSource() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
@@ -724,7 +724,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMoveToAMissingTargetTakesNothing() {
-        assumeVerb(Verb.MOVE_ALL_MESSAGES);
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
         ResourceId source = createSubscription();
         try {
@@ -744,7 +744,7 @@ public abstract class OpenBrokerTck {
 
     @Test
     void aMaximumThatTheDriverCannotKeepIsRefused() {
-        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.MOVE_ALL_MESSAGES));
+        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.MOVE_FIRST_MESSAGES));
         ResourceId source = createSubscription();
         ResourceId target = createSubscription();
         try {

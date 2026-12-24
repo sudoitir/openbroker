@@ -76,7 +76,7 @@ class RabbitMqKindsTest {
                             Verb.PURGE,
                             Verb.SEND,
                             Verb.RECEIVE,
-                            Verb.MOVE_ALL_MESSAGES);
+                            Verb.MOVE_FIRST_MESSAGES);
             assertThat(queue.supports(Verb.BROWSE)).isFalse();
             assertThat(queue.supports(Verb.COUNT)).isFalse();
         }

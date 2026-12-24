@@ -166,7 +166,8 @@ public final class KafkaMessages implements Messages, AutoCloseable {
                 RecordCopier.group(byId.refs(), subscription, source.topic(), source.partition());
         Deadline deadline = Deadlines.current(cluster.options());
         return Outcomes.of(
-                new BulkOutcome(0, List.of(), ""),
+                // Stands beside a failure, so what was written is not known.
+                BulkOutcome.accounted(0, List.of(), "", true),
                 () -> handlers.callAs(
                         "messages.copy",
                         Plane.DATA,
@@ -229,7 +230,8 @@ public final class KafkaMessages implements Messages, AutoCloseable {
             reasons.add("The broker did not answer in time for some writes: they may have been written, so check"
                     + " the target before copying them again.");
         }
-        return new BulkOutcome(acknowledged.size(), notDone, String.join(" ", reasons));
+        // A log keeps what is copied from it, so every record that was written is in both places.
+        return BulkOutcome.accounted(acknowledged.size(), notDone, String.join(" ", reasons), true);
     }
 
     private Future<RecordMetadata> write(Place target, Message message) {
