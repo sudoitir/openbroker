@@ -3,6 +3,7 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 import com.rabbitmq.client.AMQP;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
@@ -12,6 +13,8 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
+import io.github.sudoitir.openbroker.support.Deadlines;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.HashSet;
@@ -71,6 +74,8 @@ record RelayPlan(
     private static final String MAX_LENGTH_BYTES = "max-length-bytes";
     /** Two sampling periods: what a quorum queue's consumers held when the call began is in a sample from then on. */
     private static final Duration SAMPLED = Duration.ofSeconds(11);
+    /** How long one look at the target waits for a leader that is slow. */
+    private static final Duration ANSWER = Duration.ofSeconds(1);
     /** What a quorum queue may count for a message beside its body, at the least. */
     private static final int OVERHEAD = 200;
 
@@ -100,9 +105,10 @@ record RelayPlan(
         JsonNode fromSample = RabbitMqMessages.queueInfo(cluster, vhost, source.name(), deadline, OPERATION);
         JsonNode toSample = RabbitMqMessages.queueInfo(cluster, vhost, target.name(), deadline, OPERATION);
         // The counts of the management API are sampled every few seconds; a passive declare answers with today's.
-        AmqpCalls calls = new AmqpCalls(connections, cluster.options().clock());
-        var fromNow = calls.queueDeclarePassive(vhost, source.name(), deadline);
-        var toNow = calls.queueDeclarePassive(vhost, target.name(), deadline);
+        var fromNow = counts(cluster, connections, source, from.quorum(), deadline, deadline)
+                .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
+        var toNow = counts(cluster, connections, target, to.quorum(), deadline, deadline)
+                .orElseThrow(() -> Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT));
         JsonNode account = account(cluster, deadline);
 
         long ready = fromNow.getMessageCount();
@@ -165,13 +171,38 @@ record RelayPlan(
                 checks.notices());
     }
 
+    private static Optional<AMQP.Queue.DeclareOk> counts(
+            RabbitMqCluster cluster,
+            AmqpConnections connections,
+            ResourceId queue,
+            boolean quorum,
+            Deadline until,
+            Deadline deadline) {
+        Clock clock = cluster.options().clock();
+        AmqpCalls calls = new AmqpCalls(connections, clock);
+        String vhost = queue.path().segments().getFirst();
+        return QueueCounts.<BrokerException>read(
+                quorum,
+                () -> calls.queueDeclarePassive(vhost, queue.name(), deadline),
+                () -> {
+                    calls.exchangeDeclarePassive(vhost, "amq.direct", deadline);
+                    return true;
+                },
+                until,
+                clock);
+    }
+
     private static OptionalLong left(OptionalLong limit, long taken) {
         return limit.isEmpty() ? limit : OptionalLong.of(Math.max(0, limit.getAsLong() - taken));
     }
 
-    /** Whether nothing is in {@code queue}: nothing is ready, and no consumer can hold a message. */
+    /**
+     * Whether nothing is in {@code queue}: nothing is ready, and no consumer can hold a message. A quorum queue without a
+     * leader says so too, so its last sample has to agree.
+     */
     private static boolean empty(QueueSettings queue, AMQP.Queue.DeclareOk now) {
         return now.getMessageCount() == 0
+                && (!queue.quorum() || queue.sampledEmpty())
                 && (queue.unacknowledged().isPresent()
                         ? queue.unacknowledged().getAsLong() == 0
                         : now.getConsumerCount() == 0);
@@ -238,8 +269,12 @@ record RelayPlan(
             RabbitMqCluster cluster, AmqpConnections connections, ResourceId target, Instant since, Deadline deadline) {
         String vhost = target.path().segments().getFirst();
         QueueSettings queue = QueueSettings.read(cluster, target, deadline, OPERATION);
-        var now = new AmqpCalls(connections, cluster.options().clock())
-                .queueDeclarePassive(vhost, target.name(), deadline);
+        Clock clock = cluster.options().clock();
+        var answer = counts(cluster, connections, target, queue.quorum(), Deadline.after(ANSWER, clock), deadline);
+        if (answer.isEmpty()) {
+            return false;
+        }
+        var now = answer.get();
         if (empty(queue, now)) {
             return true;
         }
@@ -248,9 +283,7 @@ record RelayPlan(
                 ? sample.path(UNACKNOWLEDGED).asLong(-1)
                         == queue.unacknowledged().getAsLong()
                 : now.getConsumerCount() == 0
-                        || Duration.between(since, cluster.options().clock().instant())
-                                        .compareTo(SAMPLED)
-                                >= 0;
+                        || Duration.between(since, clock.instant()).compareTo(SAMPLED) >= 0;
         return held && sample.path(READY).asLong(-1) == now.getMessageCount();
     }
 

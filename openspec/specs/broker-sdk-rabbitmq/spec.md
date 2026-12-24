@@ -37,9 +37,13 @@ on both queues as it is at that moment, not from a sample. It SHALL refuse, in t
   every message at once, or that is deleted sooner than the call ends;
 - a queue of another type than the caller named, and a queue whose settings are not all known to the driver.
 
-It SHALL NOT take more messages than the target has room for. The outcome SHALL separate moved, left and unknown messages, and SHALL say that messages
-may be repeated unless the driver knows that they are not. A selection by reference or filter, a copy and a delete SHALL be
-refused with `NOT_SUPPORTED` before any broker call.
+It SHALL NOT take more messages than the target has room for. The outcome SHALL separate moved, left and unknown
+messages, and SHALL say that messages may be repeated unless the driver knows that they are not. A selection by reference
+or filter, a copy and a delete SHALL be refused with `NOT_SUPPORTED` before any broker call.
+
+#### Scenario: The leader of a full target is slow
+- **WHEN** the leader of a full quorum target does not answer for two seconds while a move starts
+- **THEN** the target is not taken for empty, the move is refused with `DESTINATION_FULL`, and no message is lost
 
 #### Scenario: The target is deleted halfway
 - **WHEN** the target of a running move is deleted

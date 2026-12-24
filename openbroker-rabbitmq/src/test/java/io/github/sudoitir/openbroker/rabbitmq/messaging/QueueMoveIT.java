@@ -656,6 +656,38 @@ class QueueMoveIT {
         }
     }
 
+    /** A quorum queue whose leader is slow says "no messages, no consumers", and a full target would look empty. */
+    @Test
+    void aTargetThatDoesNotAnswerIsNotTakenForEmpty() throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(QUORUM, Map.of("x-max-length", 100));
+        publish(source, 50, null);
+        publish(target, 100, null);
+
+        CompletableFuture<Void> back = silent(target, Duration.ofSeconds(2));
+        assertThatThrownBy(() -> move(source, target, QUORUM, QUORUM, 50))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.DESTINATION_FULL));
+        back.join();
+
+        assertThat(receive(target)).hasSize(100);
+        assertThat(receive(source)).hasSize(50);
+    }
+
+    @Test
+    void aSourceThatDoesNotAnswerIsNotCalledEmpty() throws Exception {
+        String source = queue(QUORUM, Map.of());
+        String target = queue(QUORUM, Map.of());
+        publish(source, 50, null);
+
+        CompletableFuture<Void> back = silent(source, Duration.ofSeconds(2));
+        BulkOutcome outcome = move(source, target, QUORUM, QUORUM, 50);
+        back.join();
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(receive(target)).hasSize(50);
+    }
+
     /** The first sample after the messages arrived counts, not the one before. */
     @ParameterizedTest
     @ValueSource(strings = {CLASSIC, QUORUM})
@@ -739,6 +771,16 @@ class QueueMoveIT {
                         .statusCode())
                 .isEqualTo(201);
         return () -> admin.send("DELETE", path, null);
+    }
+
+    /** Holds the leader of a quorum queue, so that it answers nothing until the result is there. */
+    private static CompletableFuture<Void> silent(String queue, Duration time) {
+        String leader =
+                "{ok, Q} = rabbit_amqqueue:lookup(rabbit_misc:r(<<\"/\">>, queue, <<\"" + queue + "\">>)), sys:";
+        RabbitMqTestCluster.shared().rabbitmqctl(0, "eval", leader + "suspend(amqqueue:get_pid(Q)).");
+        return CompletableFuture.runAsync(
+                () -> RabbitMqTestCluster.shared().rabbitmqctl(0, "eval", leader + "resume(amqqueue:get_pid(Q))."),
+                CompletableFuture.delayedExecutor(time.toMillis(), TimeUnit.MILLISECONDS));
     }
 
     /** A queue that is deleted when its last consumer leaves. */

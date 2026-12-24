@@ -36,6 +36,9 @@ action, and people wrote a script that consumes and publishes. Such a script los
   names the policy in effect. Before that it reads the queue's policy by its name, and picks the operator policy as the
   broker does. When it cannot tell, the move is refused: the account may not read policies, two operator policies have the
   same priority, or a pattern uses syntax that Java and the broker may read differently.
+- **"Empty" is not believed at once.** RabbitMQ waits 250 ms for the leader of a quorum queue, and then answers a passive
+  declare with no messages and no consumers. A full target that is busy would look empty. The driver asks again when such
+  an answer took 200 ms longer than one that needs no queue, and a target with a limit counts as empty only when its last sample says so too.
 - **What is not known is not safe.** A setting that is not in the table is refused by its name, and any overflow mode but
   `reject-publish` counts as dropping the oldest message.
 - **No message is taken only to be given back.** The move is capped at the room in the target, also when the target would
@@ -101,10 +104,10 @@ apply to that queue at all, so its keys never count.
 - A queue with an argument of a plugin that is not part of RabbitMQ is refused. A deduplication plugin, for one, confirms a
   message that it drops. A new release's key is refused until the table has it.
 - A quorum target that drops its oldest message and has consumers takes 11 seconds to check, because what they hold is only
-  sampled. A call with less time is refused, and the refusal names 20 seconds as enough. With a longer statistics interval than the default of 5 seconds, that is
-  not enough, and what they hold may be counted too low.
+  sampled. A call with less time is refused, and the refusal names 20 seconds as enough. With a longer statistics
+  interval than the default of 5 seconds, that is not enough, and what they hold may be counted too low.
 - A policy that changes during a move is not seen.
-
+- A quorum target with a limit that was emptied a moment ago takes up to 5 seconds to check.
 - A move is as fast as consuming and publishing, a few thousand messages per second, and it ends with the call. It is not
   resumed: the caller starts another one for the rest.
 - An interrupted move of a quorum queue uses up one delivery of the messages it held.

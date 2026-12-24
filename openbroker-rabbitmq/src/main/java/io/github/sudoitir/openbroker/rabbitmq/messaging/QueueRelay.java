@@ -65,6 +65,11 @@ final class QueueRelay {
     /** How long a move that is stopping waits for a confirm when none arrives. */
     private static final Duration LAST_CONFIRMS = Duration.ofSeconds(10);
 
+    private static final String SILENT = "The source did not answer in time.";
+
+    /** How long the source may take to answer, and to take back what was on the way. */
+    private static final Duration ANSWER = Duration.ofSeconds(1);
+
     /** How long a queue that is being deleted can still be seen. */
     private static final Duration DELETED = Duration.ofSeconds(3);
 
@@ -341,7 +346,8 @@ final class QueueRelay {
             return false;
         }
         acknowledgeConfirmed(1);
-        return ready() == 0;
+        OptionalLong ready = ready();
+        return ready.isPresent() && ready.getAsLong() == 0;
     }
 
     private void checkTime() {
@@ -354,7 +360,8 @@ final class QueueRelay {
 
     /** Everything up to the limit is moved: says what is left, and whether the last acknowledgements are known. */
     private BulkOutcome finished() throws IOException {
-        long ready = ready();
+        OptionalLong answer = ready();
+        long ready = answer.orElse(-1);
         boolean known = !plan.quorum();
         if (!known && ready == 0 && plan.consumers() == 0) {
             GetResponse next = channel().basicGet(queue, false);
@@ -372,7 +379,7 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_EMPTY, Count.exact(0), 0, !known);
         }
         reason = NO_ROOM;
-        return outcome(BulkEnd.TARGET_REFUSED, left(ready), 0, !known);
+        return outcome(BulkEnd.TARGET_REFUSED, answer.isPresent() ? left(ready) : Count.unavailable(SILENT), 0, !known);
     }
 
     // ---- the source ----------------------------------------------------------------------------
@@ -407,8 +414,34 @@ final class QueueRelay {
         }
     }
 
-    private long ready() throws IOException {
-        return channel().queueDeclarePassive(queue).getMessageCount();
+    /** The messages that are ready in the source, or empty when the broker does not say in time. */
+    private OptionalLong ready() throws IOException {
+        Channel open = channel();
+        Optional<AMQP.Queue.DeclareOk> answer = QueueCounts.<IOException>read(
+                plan.quorum(),
+                () -> open.queueDeclarePassive(queue),
+                () -> open.exchangeDeclarePassive("amq.direct"),
+                Deadline.after(ANSWER, clock),
+                clock);
+        return answer.isPresent() ? OptionalLong.of(answer.get().getMessageCount()) : OptionalLong.empty();
+    }
+
+    /**
+     * The messages in the source and in hand. What a quorum queue had on the way to a consumer that is cancelled comes
+     * back a moment later and is in neither until then.
+     */
+    private OptionalLong there() throws IOException, InterruptedException {
+        long expected = plan.quorum() && plan.consumers() == 0 ? plan.ready() - acknowledged : 0;
+        Deadline settled = Deadline.after(ANSWER, clock);
+        OptionalLong ready = ready();
+        while (ready.isPresent()
+                && ready.getAsLong() + held.size() < expected
+                && !settled.expired(clock)
+                && deadline.remaining(clock).compareTo(ANSWER) > 0) {
+            Thread.sleep(IDLE);
+            ready = ready();
+        }
+        return ready.isPresent() ? OptionalLong.of(ready.getAsLong() + held.size()) : ready;
     }
 
     /**
@@ -618,7 +651,7 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         // For a classic queue the answer also says that the acknowledgements are done.
-        long ready = ready() + held.size();
+        OptionalLong there = there();
         if (!held.isEmpty() && plan.nackReturns()) {
             channel().basicNack(held.lastKey(), true, true);
         }
@@ -627,7 +660,8 @@ final class QueueRelay {
         }
         // Nothing proves to a quorum queue's channel that an acknowledgement arrived, whenever it was sent.
         boolean known = acknowledged == 0 || !plan.quorum();
-        return outcome(end == null ? BulkEnd.PARTIAL : end, left(ready - unknown), unknown, unknown > 0 || !known);
+        Count left = there.isPresent() ? left(there.getAsLong() - unknown) : Count.unavailable(SILENT);
+        return outcome(end == null ? BulkEnd.PARTIAL : end, left, unknown, unknown > 0 || !known);
     }
 
     /**
@@ -660,7 +694,6 @@ final class QueueRelay {
         }
     }
 
-    /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
     /**
      * Whether the target goes away after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
      * quorum queue while it is deleted. The error closes the connection, and the queue can still be there for a moment.
@@ -681,6 +714,7 @@ final class QueueRelay {
         return false;
     }
 
+    /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
     private boolean targetGone() {
         try {
             new AmqpCalls(connections, clock)
