@@ -259,7 +259,7 @@ class QueueMoveIT {
         BulkOutcome outcome = move(source, target, type, type, 5_000);
         deleted.join();
 
-        assertThat(outcome.end()).isEqualTo(BulkEnd.TARGET_GONE);
+        assertThat(outcome.end()).as(outcome.notDoneReason()).isEqualTo(BulkEnd.TARGET_GONE);
         assertThat(outcome.done()).isBetween(500L, 4_999L);
         List<String> left = bodies(source);
         // The broker deleted what the target still held, as it does for any message in a deleted queue; what the

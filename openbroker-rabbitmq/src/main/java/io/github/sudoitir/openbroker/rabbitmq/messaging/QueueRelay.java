@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
 import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
@@ -59,9 +60,13 @@ import org.jspecify.annotations.Nullable;
 final class QueueRelay {
 
     private static final int NO_ROUTE = 312;
+    private static final String INTERNAL_ERROR = "541";
     private static final Duration IDLE = Duration.ofMillis(100);
     /** How long a move that is stopping waits for a confirm when none arrives. */
     private static final Duration LAST_CONFIRMS = Duration.ofSeconds(10);
+
+    /** How long a queue that is being deleted can still be seen. */
+    private static final Duration DELETED = Duration.ofSeconds(3);
 
     /** How long a cancelled call waits for the move to settle. */
     private static final Duration CANCEL = Duration.ofSeconds(15);
@@ -656,6 +661,26 @@ final class QueueRelay {
     }
 
     /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
+    /**
+     * Whether the target goes away after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
+     * quorum queue while it is deleted. The error closes the connection, and the queue can still be there for a moment.
+     */
+    private boolean targetGoes() {
+        Deadline settled = Deadline.after(DELETED, clock);
+        while (!settled.expired(clock) && !deadline.expired(clock)) {
+            if (targetGone()) {
+                return true;
+            }
+            try {
+                Thread.sleep(100);
+            } catch (InterruptedException _) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return false;
+    }
+
     private boolean targetGone() {
         try {
             new AmqpCalls(connections, clock)
@@ -733,11 +758,12 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         String text = because.getMessage() == null ? "The connection was lost." : because.getMessage();
+        boolean gone = INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) && targetGoes();
         return new BulkOutcome(
                 acknowledged,
                 List.of(),
-                text,
-                BulkEnd.LINK_LOST,
+                gone ? TARGET_GONE : text,
+                gone ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
                 Count.unavailable("The connection was lost before the source could be counted."),
                 unknown,
                 acknowledged + unknown > 0);
