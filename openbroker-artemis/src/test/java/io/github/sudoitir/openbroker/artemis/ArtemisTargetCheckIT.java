@@ -8,12 +8,17 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.BulkPreview;
+import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Disposition;
 import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageBody;
+import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.MessageHeaders;
 import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
@@ -28,7 +33,9 @@ import io.github.sudoitir.openbroker.messaging.SenderOptions;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
+import io.github.sudoitir.openbroker.model.RouteEndpoint;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.StandardAttributes;
 import io.github.sudoitir.openbroker.operation.Operation;
 import java.time.Duration;
 import java.time.Instant;
@@ -171,21 +178,7 @@ class ArtemisTargetCheckIT {
         ResourceId origin = queue(Map.of());
         ResourceId deadLetters = queue(Map.of());
         settings(origin, deadLetterTo(deadLetters.name()));
-        assertThat(BROKER.execInContainer(
-                                "/var/lib/artemis-instance/bin/artemis",
-                                "producer",
-                                "--protocol",
-                                "amqp",
-                                "--user",
-                                TestBroker.USER,
-                                "--password",
-                                TestBroker.PASSWORD,
-                                "--destination",
-                                "queue://" + origin.name(),
-                                "--message-count",
-                                "20")
-                        .getExitCode())
-                .isZero();
+        produce(origin, "amqp");
         assertThat(bulk(origin, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(20);
         disable(origin);
 
@@ -216,6 +209,317 @@ class ArtemisTargetCheckIT {
         assertRefusedStatus(deadLetters, ALL, new MessageAction.Retry());
         assertThat(take(safe, Integer.MAX_VALUE)).hasSize(3);
         assertThat(take(deadLetters, Integer.MAX_VALUE)).hasSize(3);
+    }
+
+    /** Where the broker lists messages by a filter, it looks at the first 200 of the queue only. */
+    @Test
+    void aChosenMessageFarBackInTheQueueIsNotRetriedToAnUnsafeQueue() {
+        ResourceId safe = queue(Map.of());
+        ResourceId unsafe = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(safe, deadLetters, 249);
+        deadLettered(unsafe, deadLetters, 1);
+        deadLettered(safe, deadLetters, 50);
+        disable(unsafe);
+        List<Message> messages = everyPage(deadLetters);
+        assertThat(messages).hasSize(300);
+        Message fromUnsafe = messages.stream()
+                .filter(m -> m.headers().origin().orElseThrow().startsWith(unsafe.name()))
+                .findFirst()
+                .orElseThrow();
+
+        assertRefusedStatus(deadLetters, new Selection.ById(Set.of(fromUnsafe.ref())), new MessageAction.Retry());
+        assertThat(count(deadLetters)).isEqualTo(300);
+
+        BulkOutcome last =
+                bulk(deadLetters, new Selection.ById(Set.of(messages.getLast().ref())), new MessageAction.Retry());
+        assertThat(last.done()).isEqualTo(1);
+        assertThat(count(deadLetters)).isEqualTo(299);
+        assertThat(count(safe)).isEqualTo(1);
+    }
+
+    @Test
+    void theRefusalOfAWholeRetrySaysThatMessagesCanBeChosen() {
+        ResourceId origin = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(origin, deadLetters, 1);
+        disable(origin);
+
+        assertThatThrownBy(() -> bulk(deadLetters, ALL, new MessageAction.Retry()))
+                .isInstanceOf(BrokerException.class)
+                .hasMessageContaining(origin.name())
+                .hasMessageContaining("chosen by id");
+    }
+
+    enum Chosen {
+        ALL,
+        MATCHING,
+        BY_ID;
+
+        Selection of(ResourceId queue) {
+            return switch (this) {
+                case ALL -> ArtemisTargetCheckIT.ALL;
+                case MATCHING ->
+                    new Selection.ByFilter(new MessageFilter("artemis.selector", "n IS NOT NULL"), Optional.empty());
+                case BY_ID -> chosen(queue);
+            };
+        }
+    }
+
+    /** The broker leaves such a message where it is, and counts it as retried. */
+    @ParameterizedTest
+    @EnumSource(Chosen.class)
+    void aRetryNamesTheMessagesWhoseQueueIsGone(Chosen which) {
+        ResourceId here = queue(Map.of());
+        ResourceId gone = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(gone, deadLetters, 5);
+        deadLettered(here, deadLetters, 4);
+        send(deadLetters, 2, 10, Optional.empty());
+        Set<MessageRef> stay = page(deadLetters).stream()
+                .filter(m -> !m.headers().origin().orElse("").startsWith(here.name()))
+                .map(Message::ref)
+                .collect(Collectors.toSet());
+        assertThat(stay).hasSize(7);
+        delete(gone);
+
+        BulkOutcome outcome = bulk(deadLetters, which.of(deadLetters), new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(4);
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
+        assertThat(outcome.notDone()).containsExactlyInAnyOrderElementsOf(stay);
+        assertThat(outcome.notDoneReason()).contains(gone.name());
+        assertThat(take(here, Integer.MAX_VALUE)).hasSize(4);
+        assertThat(take(deadLetters, Integer.MAX_VALUE)).hasSize(7);
+    }
+
+    /** The broker sends a retried message to its original address, where the queue no longer is. */
+    @ParameterizedTest
+    @EnumSource(Chosen.class)
+    void aRetryToAQueueThatIsNowOnAnotherAddressIsRefused(Chosen which) {
+        ResourceId origin = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(origin, deadLetters, 20);
+        delete(origin);
+        createQueue(origin.name(), origin.name() + ".elsewhere", "ANYCAST", "");
+
+        assertRefused(deadLetters, which.of(deadLetters), new MessageAction.Retry());
+    }
+
+    @ParameterizedTest
+    @EnumSource(Chosen.class)
+    void aRetryThroughAnExclusiveDivertIsRefused(Chosen which) {
+        ResourceId origin = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        deadLettered(origin, deadLetters, 20);
+        String divert = divertToNowhere(origin.name());
+
+        assertThatThrownBy(() -> bulk(deadLetters, which.of(deadLetters), new MessageAction.Retry()))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION))
+                .hasMessageContaining(divert);
+        assertThat(take(deadLetters, Integer.MAX_VALUE)).hasSize(20);
+    }
+
+    @Test
+    void aDeadLetteringThroughAnExclusiveDivertIsRefused() {
+        ResourceId source = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        settings(source, deadLetterTo(deadLetters.name()));
+        send(source, 20, 10, Optional.empty());
+        String divert = divertToNowhere(deadLetters.name());
+
+        assertThatThrownBy(() -> bulk(source, ALL, new MessageAction.DeadLetter()))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION))
+                .hasMessageContaining(divert);
+        assertThat(take(source, Integer.MAX_VALUE)).hasSize(20);
+    }
+
+    /** The broker answers that it dead-lettered the messages, and no queue takes them. */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeadLetteringToQueuesThatAllFilterIsRefused(boolean chosen) {
+        ResourceId source = queue(Map.of());
+        String address = source.name() + ".dead";
+        createQueue(address + ".a", address, "MULTICAST", "kind = 'a'");
+        createQueue(address + ".b", address, "ANYCAST", "kind = 'b'");
+        settings(source, deadLetterTo(address));
+        send(source, 20, 10, Optional.empty());
+
+        assertRefused(source, chosen ? chosen(source) : ALL, new MessageAction.DeadLetter());
+    }
+
+    /** One queue that keeps every message is enough. */
+    @Test
+    void aDeadLetteringIsAllowedWhenOneQueueKeepsEveryMessage() {
+        ResourceId source = queue(Map.of());
+        String address = source.name() + ".dead";
+        createQueue(address + ".keeps", address, "MULTICAST", "");
+        createQueue(address + ".filters", address, "MULTICAST", "kind = 'a'");
+        createQueue(address + ".disabled", address, "MULTICAST", "");
+        disable(address, address + ".disabled", "multicast");
+        settings(source, deadLetterTo(address));
+        send(source, 20, 10, Optional.empty());
+
+        BulkPreview preview = connection.messages().preview(source, Scope.whole(), ALL, new MessageAction.DeadLetter());
+        assertThat(preview.refused()).isFalse();
+        assertThat(preview.messages()).isEqualTo(Count.exact(20));
+        assertThat(preview.notices())
+                .anySatisfy(notice -> assertThat(notice.text()).contains(address + ".disabled"));
+
+        assertThat(bulk(source, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(20);
+        assertThat(take(new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of(address + ".keeps")), Integer.MAX_VALUE))
+                .hasSize(20);
+    }
+
+    /** Of the anycast queues of an address one takes the message, and it can be the one that loses it. */
+    @Test
+    void aDeadLetteringThatCanGoToAnUnsafeQueueInsteadIsRefused() {
+        ResourceId source = queue(Map.of());
+        String address = source.name() + ".dead";
+        createQueue(address + ".keeps", address, "ANYCAST", "");
+        createQueue(address + ".disabled", address, "ANYCAST", "");
+        disable(address, address + ".disabled", "anycast");
+        settings(source, deadLetterTo(address));
+        send(source, 20, 10, Optional.empty());
+
+        assertRefused(source, ALL, new MessageAction.DeadLetter());
+    }
+
+    /**
+     * The queue that the broker creates takes what was sent to the address, and not what was sent to the queue on it: then
+     * the messages stay where they are.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeadLetteringToAQueueThatTheBrokerCreatesLosesNothing(boolean toTheQueue) throws Exception {
+        ResourceId source = queue(Map.of());
+        String address = source.name() + ".dead";
+        settings(
+                source,
+                "{\"deadLetterAddress\":\"" + address
+                        + "\",\"autoCreateDeadLetterResources\":true,\"deadLetterQueuePrefix\":\"DLQ.\"}");
+        if (toTheQueue) {
+            send(source, 20, 10, Optional.empty());
+        } else {
+            produce(source, "core");
+        }
+        ResourceId created = new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of("DLQ." + source.name()));
+
+        if (toTheQueue) {
+            assertRefused(source, ALL, new MessageAction.DeadLetter());
+        } else {
+            assertThat(bulk(source, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(20);
+            assertThat(take(created, Integer.MAX_VALUE)).hasSize(20);
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(Chosen.class)
+    void amqpMessagesAreRetried(Chosen which) throws Exception {
+        ResourceId origin = queue(Map.of());
+        ResourceId deadLetters = queue(Map.of());
+        settings(origin, deadLetterTo(deadLetters.name()));
+        produce(origin, "amqp");
+        assertThat(bulk(origin, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(20);
+
+        Selection selection = which == Chosen.MATCHING
+                ? new Selection.ByFilter(new MessageFilter("artemis.selector", "AMQPriority = 4"), Optional.empty())
+                : which.of(deadLetters);
+        assertThat(bulk(deadLetters, selection, new MessageAction.Retry()))
+                .isEqualTo(BulkOutcome.accounted(20, List.of(), "", false));
+        assertThat(take(origin, Integer.MAX_VALUE)).hasSize(20);
+    }
+
+    /** Has the broker's own tool send 20 messages to the address of the queue. */
+    private static void produce(ResourceId queue, String protocol) throws Exception {
+        assertThat(BROKER.execInContainer(
+                                "/var/lib/artemis-instance/bin/artemis",
+                                "producer",
+                                "--protocol",
+                                protocol,
+                                "--user",
+                                TestBroker.USER,
+                                "--password",
+                                TestBroker.PASSWORD,
+                                "--destination",
+                                "queue://" + queue.name(),
+                                "--message-count",
+                                "20")
+                        .getExitCode())
+                .isZero();
+    }
+
+    /** Sends the messages to the queue, and dead-letters all of them. */
+    private static void deadLettered(ResourceId origin, ResourceId deadLetters, int count) {
+        settings(origin, deadLetterTo(deadLetters.name()));
+        send(origin, count, 10, Optional.empty());
+        assertThat(bulk(origin, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(count);
+    }
+
+    private static List<Message> everyPage(ResourceId queue) {
+        List<Message> out = new ArrayList<>();
+        Position from = Position.earliest();
+        while (true) {
+            BrowsePage page = connection
+                    .messages()
+                    .browse(queue, Scope.whole(), new BrowseRequest(from, 100, Optional.empty(), 1024));
+            out.addAll(page.messages());
+            if (page.messages().isEmpty() || page.next().isEmpty()) {
+                return out;
+            }
+            from = Position.after(page.next().get());
+        }
+    }
+
+    private static long count(ResourceId queue) {
+        return connection
+                                .messages()
+                                .count(queue, Scope.whole(), Optional.empty())
+                                .orThrow()
+                                .count()
+                        instanceof Count.Exact(long value)
+                ? value
+                : -1;
+    }
+
+    private static void delete(ResourceId queue) {
+        connection
+                .operations()
+                .execute(queue, new Operation.Delete(false, true), Scope.whole())
+                .orThrow();
+    }
+
+    private static void createQueue(String name, String address, String routingType, String filter) {
+        JolokiaResponse res = jolokia()
+                .execOnBroker(
+                        "createQueue(java.lang.String)",
+                        "{\"name\":\"" + name + "\",\"address\":\"" + address + "\",\"routing-type\":\"" + routingType
+                                + "\",\"durable\":true,\"auto-delete\":false"
+                                + (filter.isEmpty() ? "" : ",\"filter-string\":\"" + filter + "\"")
+                                + "}");
+        assertThat(res.ok()).as(res.toString()).isTrue();
+    }
+
+    private static String divertToNowhere(String address) {
+        String name = "divert." + address;
+        connection
+                .operations()
+                .execute(
+                        new ResourceId(ArtemisKinds.DIVERT, ResourcePath.of(name)),
+                        new Operation.Create(Attributes.builder()
+                                .put(StandardAttributes.ROUTE_SOURCE, new RouteEndpoint.Local(address(address)))
+                                .put(StandardAttributes.ROUTE_TARGET, new RouteEndpoint.Local(address(address + ".x")))
+                                .putRaw("artemis.exclusive", true)
+                                .build()),
+                        Scope.whole())
+                .orThrow();
+        return name;
+    }
+
+    private static ResourceId address(String name) {
+        return new ResourceId(ArtemisKinds.ADDRESS, ResourcePath.of(name));
     }
 
     private static void assertRefused(ResourceId source, Selection selection, MessageAction action) {
@@ -252,10 +556,13 @@ class ArtemisTargetCheckIT {
     }
 
     private static void disable(ResourceId queue) {
+        disable(queue.name(), queue.name(), "anycast");
+    }
+
+    private static void disable(String address, String queue, String routingType) {
         ArtemisJolokia jolokia = jolokia();
         assertThat(jolokia.single(JolokiaRequest.exec(
-                                ArtemisMBeans.queue(jolokia.brokerName(), queue.name(), queue.name(), "anycast"),
-                                "disable()"))
+                                ArtemisMBeans.queue(jolokia.brokerName(), address, queue, routingType), "disable()"))
                         .ok())
                 .isTrue();
     }
