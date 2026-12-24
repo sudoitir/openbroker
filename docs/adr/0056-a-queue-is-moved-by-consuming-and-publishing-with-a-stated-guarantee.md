@@ -28,9 +28,19 @@ action, and people wrote a script that consumes and publishes. Such a script los
   source only after the target's confirm. It is at least once: after an interruption a message may be in both queues.
 - **The maximum is kept by the prefetch.** The driver holds an acknowledgement back when it would bring one message too
   many, so nothing beyond the maximum is touched.
-- **What would lose messages is refused**, in the preview and again when the move starts: a target that drops its oldest
-  message and has no room, and a source whose delivery limit is 0. A source with an active single consumer is refused
-  too, because it would give the move nothing. There is no option to go on regardless.
+- **What would lose messages is refused**, in the preview and again when the move starts. The table below says what that is.
+  A source with an active single consumer is refused too, because it would give the move nothing. There is no option to go on
+  regardless.
+- **Settings are read as they are set, not as they were sampled.** The policy that the management API shows with a queue's
+  statistics is up to ten seconds old. From 4.2 (seen on 4.2.9) the driver asks for the queue without statistics, which
+  names the policy in effect. Before that it reads the queue's policy by its name, and picks the operator policy as the
+  broker does. When it cannot tell, the move is refused: the account may not read policies, two operator policies have the
+  same priority, or a pattern uses syntax that Java and the broker may read differently.
+- **What is not known is not safe.** A setting that is not in the table is refused by its name, and any overflow mode but
+  `reject-publish` counts as dropping the oldest message.
+- **No message is taken only to be given back.** The move is capped at the room in the target, also when the target would
+  refuse the rest itself, and a full target is refused: on a quorum source each return uses up the delivery limit.
+- **The window follows the bytes that arrive.** The first window is 20 messages, and the largest body so far sets the next.
 - **Headers that would act again are removed**: `CC`, `BCC` and the delivery counts always, and the `x-death` family
   except on the release series where a test showed that it has no effect (4.2 from 4.2.9, and 4.4).
 - **A foreign `user-id` stops the move before that message.** Publishing it would close the channel with messages on
@@ -47,12 +57,53 @@ that none is held back, and after the last one asks the queue something that it 
 - A classic queue answers a passive declare after the acknowledgements that came before it.
 - A quorum queue answers a passive declare from what it has now, which proves nothing. It puts a `basic.get` in its log
   after the acknowledgements. But a `basic.get` takes a message when there is one, so the driver asks only when the
-  source is empty. When messages stay in a quorum queue, the outcome says `mayRepeat`, also after a success.
+  source is empty. When messages stay in a quorum queue, or the move is stopped, the outcome says `mayRepeat`, also after a success.
 
 The proof covers a channel and a connection that fail. A broker that crashes later can still undo acknowledgements that it
 had not written.
 
+### What a queue's settings do to a move
+
+Every argument (`x-` and the name) and policy key that the source code of RabbitMQ 3.13.7, 4.0.9, 4.1.8, 4.2.9, 4.3.0 and
+4.4.0, with its federation and sharding plugins, knows for a classic or quorum queue. An argument without `x-` is an application's own and is ignored.
+Where an argument, a policy and an operator policy disagree, the value that is worst for the messages counts.
+
+| Setting | On the source | On the target |
+| --- | --- | --- |
+| `auto_delete` | refused: the move is the last consumer, and its end deletes the queue | noticed |
+| `exclusive`, `internal` | refused | refused |
+| not `durable` | harmless: nothing changes for what stays | noticed |
+| type | refused when it is not the one the caller named | same; noticed from quorum to classic |
+| `max-length`, `max-length-bytes` | noticed when it drops its oldest: a returned message can push one out | caps the move; refused without room |
+| `overflow`: `reject-publish` | harmless: the move publishes nothing here | the rest stays in the source |
+| `overflow`: `reject-publish-dlx` | harmless | with a limit, refused on a classic queue; a quorum queue drops its oldest |
+| `overflow`: anything else, or none | see `max-length` | drops its oldest: refused without room |
+| `message-ttl` | harmless: what is held does not expire, and what is returned expires as before | noticed; refused at 0 without a dead-letter exchange |
+| `expires` | harmless: the move is a consumer | noticed; refused when shorter than the call |
+| `delivery-limit` | noticed; refused at 0, and below 0 before 4.0 | harmless: a new message starts at 0 |
+| `delayed-retry-type`, `-min`, `-max` | noticed: what is returned is ready later | harmless |
+| `single-active-consumer` | refused while there is a consumer | harmless |
+| `dead-letter-exchange`, `-routing-key`, `-strategy` | harmless: an acknowledged message is not dead-lettered | harmless, except as above |
+| `consumer-timeout`, `consumer-disconnected-timeout` | harmless: it ends the channel, which the outcome reports | harmless |
+| `federation-upstream`, `-set`, `-pattern` | noticed: a consumer makes the queue fetch from its upstream | harmless |
+| `max-priority` | harmless: the order is the one consumers see | harmless: the priority goes along |
+| `max-in-memory-length`, `-bytes`, `queue-mode`, `queue-version` | harmless: where a message is stored | same |
+| `queue-type`, `queue-leader-locator`, `queue-master-locator`, `quorum-initial-group-size`, `target-group-size`, `member-placement-tag` | harmless: where the queue is placed | same |
+| `ha-mode`, `ha-params`, `ha-sync-mode`, `ha-sync-batch-size`, `ha-promote-on-shutdown`, `ha-promote-on-failure` | harmless: a confirm waits for the mirrors in step | same |
+| `alternate-exchange`, `routing-key`, `shards-per-node`, `stream-filter-size-bytes` | harmless: for exchanges and streams, in a policy that also matches queues | same |
+| any other `x-` argument or policy key | refused by its name | refused by its name |
+
+A policy with a key that a queue type does not support, such as `max-age` or `delivery-limit` on a classic queue, does not
+apply to that queue at all, so its keys never count.
+
 ## Consequences
+
+- A queue with an argument of a plugin that is not part of RabbitMQ is refused. A deduplication plugin, for one, confirms a
+  message that it drops. A new release's key is refused until the table has it.
+- A quorum target that drops its oldest message and has consumers takes 11 seconds to check, because what they hold is only
+  sampled. A call with less time is refused, and the refusal names 20 seconds as enough. With a longer statistics interval than the default of 5 seconds, that is
+  not enough, and what they hold may be counted too low.
+- A policy that changes during a move is not seen.
 
 - A move is as fast as consuming and publishing, a few thousand messages per second, and it ends with the call. It is not
   resumed: the caller starts another one for the rest.
