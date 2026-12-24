@@ -8,7 +8,7 @@ import java.util.regex.Pattern;
 /** The hosts a connection may reach: exact names, and {@code *.} with a domain for every name below it. */
 public record BrokerHosts(List<String> patterns) {
 
-    private static final Pattern FORM = Pattern.compile("(?:\\*\\.)?[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*");
+    private static final Pattern FORM = Pattern.compile("(?:\\*\\.)?[a-z0-9_-]+(?:\\.[a-z0-9_-]+)*+");
 
     public BrokerHosts {
         patterns = List.copyOf(patterns);

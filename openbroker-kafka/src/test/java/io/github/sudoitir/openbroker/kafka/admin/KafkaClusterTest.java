@@ -19,6 +19,7 @@ import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.TlsMaterial;
 import io.github.sudoitir.openbroker.TlsProvider;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.security.BrokerHosts;
 import io.github.sudoitir.openbroker.kafka.security.CredentialCallbackHandler;
 import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.spi.DriverContext;
@@ -513,6 +514,7 @@ class KafkaClusterTest {
                 KafkaCluster outside = limited(KafkaOptions.SSL, "*.example.com", "one:9092");
                 KafkaCluster wrong = limited(KafkaOptions.SSL, "*example.com", "one:9092")) {
             assertThatThrownBy(() -> blank.clientConfig(Plane.DATA)).isInstanceOf(BrokerException.class);
+            assertThat(BrokerHosts.parse("a.".repeat(50_000) + "a").patterns()).hasSize(1);
             assertThatThrownBy(() -> outside.clientConfig(Plane.DATA))
                     .isInstanceOf(BrokerException.class)
                     .hasMessageContaining("one:9092 is not at one of broker.hosts");
