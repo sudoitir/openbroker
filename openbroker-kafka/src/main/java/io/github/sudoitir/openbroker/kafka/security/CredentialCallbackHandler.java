@@ -75,7 +75,7 @@ public final class CredentialCallbackHandler implements AuthenticateCallbackHand
         return new Token(token.token().reveal(), token.expiresAt());
     }
 
-    /** Kafka asks for them once per login, right after the token. */
+    /** Kafka asks at each login and again for each connection, and sends the broker what the connection was told. */
     private Map<String, String> bearerExtensions() throws IOException {
         return bearerNow().extensions();
     }

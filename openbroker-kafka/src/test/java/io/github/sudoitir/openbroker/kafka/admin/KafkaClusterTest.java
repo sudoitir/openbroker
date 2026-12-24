@@ -24,6 +24,7 @@ import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.spi.DriverContext;
 import java.io.IOException;
 import java.net.ServerSocket;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
@@ -48,6 +49,7 @@ import org.apache.kafka.common.security.authenticator.LoginManager;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerToken;
 import org.apache.kafka.common.security.oauthbearer.OAuthBearerTokenCallback;
 import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerRefreshingLogin;
+import org.apache.kafka.common.security.oauthbearer.internals.OAuthBearerSaslClient;
 import org.junit.jupiter.api.Test;
 
 class KafkaClusterTest {
@@ -236,7 +238,38 @@ class KafkaClusterTest {
         }
     }
 
-    /** Kafka reads them from the login, and a token without any still signs in. */
+    /** What the broker is sent is what the connection is told, not what the login holds. */
+    @Test
+    void whatGoesBesideATokenIsSentToTheBroker() throws Exception {
+        Credentials token = new Credentials.BearerToken(
+                Secret.of("tok3n"), Instant.now().plusSeconds(3600), Map.of("logicalCluster", "lkc-1"));
+        CredentialCallbackHandler handler = new CredentialCallbackHandler();
+        handler.configure(
+                Map.of(CredentialCallbackHandler.CREDENTIALS, (Supplier<Credentials>) () -> token),
+                KafkaOptions.OAUTHBEARER,
+                List.of());
+
+        byte[] sent = new OAuthBearerSaslClient(handler).evaluateChallenge(new byte[0]);
+
+        assertThat(new String(sent, StandardCharsets.UTF_8))
+                .contains("auth=Bearer tok3n")
+                .contains("logicalCluster=lkc-1");
+    }
+
+    @Test
+    void anExtensionKafkaWouldRefuseIsRefusedWhenTheClientIsConfigured() {
+        for (Map<String, String> beside :
+                List.of(Map.of("logical_cluster", "a"), Map.of("auth", "a"), Map.of("logicalCluster", ""))) {
+            try (KafkaCluster cluster = oauth(CredentialSource.of(
+                    new Credentials.BearerToken(Secret.of("t"), Instant.now().plusSeconds(3600), beside)))) {
+                assertThatThrownBy(() -> cluster.clientConfig(Plane.DATA))
+                        .isInstanceOf(BrokerException.class)
+                        .hasMessageContaining("SASL extension");
+            }
+        }
+    }
+
+    /** A token without any still signs in. */
     @Test
     void whatGoesBesideATokenReachesKafkasLogin() throws Exception {
         Instant expires = Instant.now().plusSeconds(3600);
