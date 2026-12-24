@@ -4,12 +4,16 @@ import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import java.util.regex.Pattern;
 
 /**
  * The SASL settings of a Kafka client. The login module carries no secret: the client asks the
  * credential source at each authentication, through the callback handler.
  */
 final class Sasl {
+
+    private static final Pattern EXTENSION_NAME = Pattern.compile("[A-Za-z]+");
+    private static final Pattern EXTENSION_VALUE = Pattern.compile("[\\x21-\\x7E \\t\\r\\n]+");
 
     private Sasl() {}
 
@@ -57,6 +61,23 @@ final class Sasl {
                     ErrorReasons.INVALID_ARGUMENT,
                     "SASL " + mechanism + " takes " + (token ? "a bearer token" : "a user name and password")
                             + " as credentials.");
+        }
+        if (credentials instanceof Credentials.BearerToken bearer) {
+            bearer.extensions().forEach(Sasl::requireExtension);
+        }
+    }
+
+    /** RFC 7628: Kafka's client refuses the others at each connection, which would read as a rejected token. */
+    private static void requireExtension(String name, String value) {
+        if (!EXTENSION_NAME.matcher(name).matches()
+                || name.equals("auth")
+                || !EXTENSION_VALUE.matcher(value).matches()) {
+            throw KafkaErrors.refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    "The SASL extension \"" + name
+                            + "\" is not valid: a name is letters only and not \"auth\", and a value"
+                            + " is printable ASCII and not empty.");
         }
     }
 }
