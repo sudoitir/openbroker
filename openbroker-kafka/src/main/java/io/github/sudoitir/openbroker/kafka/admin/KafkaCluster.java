@@ -19,6 +19,7 @@ import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.access.Assessment;
 import io.github.sudoitir.openbroker.access.Capability;
 import io.github.sudoitir.openbroker.kafka.KafkaOptions;
+import io.github.sudoitir.openbroker.kafka.security.BrokerHosts;
 import io.github.sudoitir.openbroker.kafka.security.CredentialCallbackHandler;
 import io.github.sudoitir.openbroker.kafka.security.TlsEngineFactory;
 import io.github.sudoitir.openbroker.model.ResourceId;
@@ -37,9 +38,11 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.stream.Stream;
 import org.apache.kafka.clients.CommonClientConfigs;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
@@ -74,6 +77,9 @@ public final class KafkaCluster implements AutoCloseable {
     private final DriverContext context;
     private final Function<Map<String, Object>, Admin> adminFactory;
     private final AtomicReference<ClusterSpec> spec;
+    /** Counts the reconfigures. */
+    private final AtomicLong moves = new AtomicLong();
+
     private @Nullable Admin admin;
     private final AtomicReference<@Nullable ClusterFeatures> features = new AtomicReference<>();
     /** The API table of every broker (ADR-0051), kept once at least one broker has answered. */
@@ -138,6 +144,7 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** Points the connection at a new cluster description; the next call uses a new Admin client. */
     public void reconfigure(ClusterSpec spec) {
+        moves.incrementAndGet();
         this.spec.set(spec);
         features.set(null);
         forgetBrokers();
@@ -281,10 +288,11 @@ public final class KafkaCluster implements AutoCloseable {
         List<String> missing = new ArrayList<>();
         for (String address : asked) {
             ApiVersions.Keys known = answers.get(address);
-            if (known == null) {
-                missing.add(address);
-            } else {
+            if (known != null) {
                 have.put(address, known);
+            } else if (mayReach(address)) {
+                // One the connection may not reach counts as silent.
+                missing.add(address);
             }
         }
         if (!missing.isEmpty()) {
@@ -431,13 +439,11 @@ public final class KafkaCluster implements AutoCloseable {
 
     /** The bootstrap servers: the {@code kafka} endpoints of the data plane, the cluster's first. */
     public String bootstrapServers() {
-        Set<String> servers = new LinkedHashSet<>();
-        for (Endpoint e : spec.get().clusterEndpoints()) {
-            addBootstrap(servers, e);
-        }
-        for (NodeSpec n : spec.get().nodes()) {
-            n.endpoints().forEach(e -> addBootstrap(servers, e));
-        }
+        return bootstrapServers(spec.get());
+    }
+
+    private static String bootstrapServers(ClusterSpec spec) {
+        Set<String> servers = bootstrapOf(spec);
         if (servers.isEmpty()) {
             throw KafkaErrors.refused(
                     Status.INVALID_ARGUMENT,
@@ -447,6 +453,29 @@ public final class KafkaCluster implements AutoCloseable {
                             + ", such as broker-1:9092.");
         }
         return String.join(",", servers);
+    }
+
+    private static Set<String> bootstrapOf(ClusterSpec spec) {
+        Set<String> servers = new LinkedHashSet<>();
+        for (Endpoint e : spec.clusterEndpoints()) {
+            addBootstrap(servers, e);
+        }
+        Optional<BrokerHosts> hosts = brokerHosts(spec);
+        for (String server : servers) {
+            if (hosts.isPresent() && !hosts.get().allow(Sockets.host(server))) {
+                throw KafkaErrors.refused(
+                        Status.INVALID_ARGUMENT,
+                        ErrorReasons.INVALID_ARGUMENT,
+                        "The bootstrap server " + server + " is not at one of " + KafkaOptions.BROKER_HOSTS + ".");
+            }
+        }
+        // A node's address may be one the cluster gave: it is left out, as it would be when the cluster gave it now.
+        for (NodeSpec n : spec.nodes()) {
+            n.endpoints().stream()
+                    .filter(e -> hosts.isEmpty() || hosts.get().allow(Sockets.host(e.address())))
+                    .forEach(e -> addBootstrap(servers, e));
+        }
+        return servers;
     }
 
     private static void addBootstrap(Set<String> servers, Endpoint e) {
@@ -463,7 +492,7 @@ public final class KafkaCluster implements AutoCloseable {
     public Map<String, Object> clientConfig(Plane plane) {
         ClusterSpec current = spec.get();
         Map<String, Object> config = new LinkedHashMap<>();
-        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers());
+        config.put(CommonClientConfigs.BOOTSTRAP_SERVERS_CONFIG, bootstrapServers(current));
         config.put(
                 CommonClientConfigs.CLIENT_ID_CONFIG,
                 current.option(KafkaOptions.CLIENT_ID, KafkaOptions.DEFAULT_CLIENT_ID));
@@ -482,7 +511,9 @@ public final class KafkaCluster implements AutoCloseable {
                 Math.min(setupTimeout(options().timeouts().connect()).toMillis(), Integer.MAX_VALUE));
         String protocol = current.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
         config.put(CommonClientConfigs.SECURITY_PROTOCOL_CONFIG, protocol);
-        if (protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL)) {
+        boolean tls = protocol.equals(KafkaOptions.SSL) || protocol.equals(KafkaOptions.SASL_SSL);
+        brokerHosts(current).ifPresent(hosts -> config.put(TlsEngineFactory.HOSTS, hosts));
+        if (tls) {
             // The engine factory asks the TLS provider for every new connection, and verifies the
             // broker's host name against its certificate.
             config.put(SslConfigs.SSL_ENGINE_FACTORY_CLASS_CONFIG, TlsEngineFactory.class);
@@ -495,7 +526,7 @@ public final class KafkaCluster implements AutoCloseable {
                     SaslConfigs.SASL_JAAS_CONFIG, new Password(Sasl.loginModule(mechanism, loginOwner + "-" + plane)));
             Sasl.requireForm(mechanism, credentials.forPlane(plane));
             // The handler asks the source for each authentication; the login holds no secret.
-            Supplier<Credentials> source = () -> credentials.forPlane(plane);
+            Supplier<Credentials> source = () -> credentialsOf(current, plane);
             config.put(CredentialCallbackHandler.CREDENTIALS, source);
             config.put(SaslConfigs.SASL_CLIENT_CALLBACK_HANDLER_CLASS, CredentialCallbackHandler.class);
             if (mechanism.equals(KafkaOptions.OAUTHBEARER)) {
@@ -512,6 +543,65 @@ public final class KafkaCluster implements AutoCloseable {
      */
     Duration connectionSetupTimeout() {
         return setupTimeout(options().timeouts().connect());
+    }
+
+    /**
+     * The credentials for a client that was made for {@code made}. After a reconfigure they may belong to another
+     * address, so a client whose own is no longer the connection's gets none. They are asked for first: what they are
+     * for is then never newer than what is compared. A connection that moved while they were asked for, even there and
+     * back, gives none either.
+     */
+    private Credentials credentialsOf(ClusterSpec made, Plane plane) {
+        long before = moves.get();
+        Credentials now = credentials.forPlane(plane);
+        ClusterSpec current = spec.get();
+        boolean same = moves.get() == before
+                && entryOf(current).containsAll(entryOf(made))
+                && Stream.of(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.SASL_MECHANISM, KafkaOptions.BROKER_HOSTS)
+                        .allMatch(key -> current.option(key, "").equals(made.option(key, "")));
+        if (!same) {
+            throw KafkaErrors.refused(
+                    Status.UNAVAILABLE,
+                    ErrorReasons.UNREACHABLE,
+                    "The connection was reconfigured, and this client is of the old one.");
+        }
+        return now;
+    }
+
+    /** Where the connection was pointed. Its nodes come and go with the brokers, so they count only on their own. */
+    private static Set<String> entryOf(ClusterSpec spec) {
+        Set<String> own = new LinkedHashSet<>();
+        spec.clusterEndpoints().forEach(e -> addBootstrap(own, e));
+        return own.isEmpty() ? bootstrapOf(spec) : own;
+    }
+
+    /** Whether the connection may reach the host of {@code address}, a {@code host:port}. */
+    boolean mayReach(String address) {
+        return brokerHosts(spec.get())
+                .map(hosts -> hosts.allow(Sockets.host(address)))
+                .orElse(true);
+    }
+
+    private static Optional<BrokerHosts> brokerHosts(ClusterSpec spec) {
+        @Nullable String hosts = spec.options().get(KafkaOptions.BROKER_HOSTS);
+        if (hosts == null) {
+            return Optional.empty();
+        }
+        String protocol = spec.option(KafkaOptions.SECURITY_PROTOCOL, KafkaOptions.PLAINTEXT);
+        if (!protocol.equals(KafkaOptions.SSL) && !protocol.equals(KafkaOptions.SASL_SSL)) {
+            throw KafkaErrors.refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    KafkaOptions.BROKER_HOSTS + " needs a security protocol with TLS, which proves a broker's name.");
+        }
+        try {
+            return Optional.of(BrokerHosts.parse(hosts));
+        } catch (IllegalArgumentException e) {
+            throw KafkaErrors.refused(
+                    Status.INVALID_ARGUMENT,
+                    ErrorReasons.INVALID_ARGUMENT,
+                    KafkaOptions.BROKER_HOSTS + ": " + e.getMessage() + ".");
+        }
     }
 
     private Duration setupTimeout(Duration connect) {
