@@ -36,6 +36,9 @@ import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.MessageHeaders;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.PeekEffect;
+import io.github.sudoitir.openbroker.messaging.PeekRequest;
+import io.github.sudoitir.openbroker.messaging.PeekResult;
 import io.github.sudoitir.openbroker.messaging.Position;
 import io.github.sudoitir.openbroker.messaging.PropertyValue;
 import io.github.sudoitir.openbroker.messaging.Receiver;
@@ -82,6 +85,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -97,6 +103,7 @@ import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -654,6 +661,77 @@ public abstract class OpenBrokerTck {
     }
 
     @Test
+    void aPeekShowsTheFirstMessagesAndLeavesThemAll() {
+        assumeVerb(Verb.PEEK);
+        Transport transport = transport();
+        ResourceId id = createSubscription();
+        try {
+            for (int i = 0; i < 5; i++) {
+                sendNumbered(id, i);
+            }
+
+            PeekResult peek = peek(id, 3);
+
+            assertTheseMessages(peek.messages(), 0, 1, 2);
+            assertThat(peek.effects()).contains(PeekEffect.REDELIVERED);
+            // Counted by receiving, in any order: a peek promises the messages, not their place.
+            List<Message> left = new ArrayList<>(take(transport, id));
+            left.sort(Comparator.comparing(m -> m.headers().correlationId().orElse("")));
+            assertTheseMessages(left, 0, 1, 2, 3, 4);
+            // What an application that gives up by the delivery count sees has to be what the peek said.
+            boolean counted = left.subList(0, 3).stream().anyMatch(m -> deliveries(m) > deliveries(left.getLast()));
+            assertThat(peek.effects().contains(PeekEffect.DELIVERY_COUNTED))
+                    .as("the next consumer sees one more delivery: " + counted)
+                    .isEqualTo(counted);
+        } finally {
+            delete(id);
+        }
+    }
+
+    private static int deliveries(Message message) {
+        return message.headers().deliveryCount().orElse(1);
+    }
+
+    /** Peeks without any consent, and when that is refused with the consent the refusal asks for, and no other. */
+    private PeekResult peek(ResourceId id, int limit) {
+        try {
+            return connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024));
+        } catch (BrokerException e) {
+            assertThat(e.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED);
+            Set<PeekEffect> needed = Arrays.stream(
+                            e.info().metadata().get(ErrorReasons.EFFECTS).split(","))
+                    .map(PeekEffect::valueOf)
+                    .collect(Collectors.toSet());
+            assertThat(needed).isNotEmpty();
+            for (PeekEffect missing : needed) {
+                Set<PeekEffect> others = new HashSet<>(needed);
+                others.remove(missing);
+                assertThatThrownBy(() ->
+                                connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024, others)))
+                        .isInstanceOfSatisfying(
+                                BrokerException.class,
+                                refused -> assertThat(refused.reason()).isEqualTo(ErrorReasons.EFFECT_NOT_ACCEPTED));
+            }
+            PeekResult peek = connection.messages().peek(id, Scope.whole(), new PeekRequest(limit, 1024, needed));
+            assertThat(peek.effects()).containsAll(needed);
+            return peek;
+        }
+    }
+
+    @Test
+    void aPeekThatTheDriverDoesNotDeclareIsRefused() {
+        assumeFalse(kind(env.subscriptionKind().value()).supports(Verb.PEEK));
+        ResourceId id = createSubscription();
+        try {
+            assertThatThrownBy(() -> connection.messages().peek(id, Scope.whole(), new PeekRequest(1, 1024)))
+                    .isInstanceOfSatisfying(
+                            BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNIMPLEMENTED));
+        } finally {
+            delete(id);
+        }
+    }
+
+    @Test
     void aBoundedMoveTakesTheFirstMessagesUnchanged() {
         assumeVerb(Verb.MOVE_FIRST_MESSAGES);
         Transport transport = transport();
@@ -661,18 +739,7 @@ public abstract class OpenBrokerTck {
         ResourceId target = createSubscription();
         try {
             for (int i = 0; i < 5; i++) {
-                connection
-                        .messages()
-                        .send(
-                                SendTarget.subscription(source),
-                                new OutboundMessage(
-                                        MessageHeaders.builder()
-                                                .correlationId("c-" + i)
-                                                .contentType("text/plain")
-                                                .build(),
-                                        Map.of("n", PropertyValue.of(String.valueOf(i))),
-                                        MessageBody.of(("body " + i).getBytes(StandardCharsets.UTF_8)),
-                                        Map.of()));
+                sendNumbered(source, i);
             }
             Selection first = Selection.first(3);
             MessageAction move = new MessageAction.Move(target);
@@ -758,6 +825,22 @@ public abstract class OpenBrokerTck {
             delete(source);
             delete(target);
         }
+    }
+
+    /** Sends the message that {@link #assertTheseMessages} knows as {@code number}. */
+    private void sendNumbered(ResourceId id, int number) {
+        connection
+                .messages()
+                .send(
+                        SendTarget.subscription(id),
+                        new OutboundMessage(
+                                MessageHeaders.builder()
+                                        .correlationId("c-" + number)
+                                        .contentType("text/plain")
+                                        .build(),
+                                Map.of("n", PropertyValue.of(String.valueOf(number))),
+                                MessageBody.of(("body " + number).getBytes(StandardCharsets.UTF_8)),
+                                Map.of()));
     }
 
     private static void assertTheseMessages(List<Message> messages, int... numbers) {

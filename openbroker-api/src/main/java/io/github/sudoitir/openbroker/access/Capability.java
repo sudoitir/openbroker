@@ -17,6 +17,9 @@ public record Capability(String id) {
     public static final Capability NOTIFICATIONS = new Capability("notifications");
     /** Browsing messages. */
     public static final Capability BROWSE = new Capability("messages.browse");
+    /** Peeking at messages: taking them and giving them back. */
+    @Incubating
+    public static final Capability PEEK = new Capability("messages.peek");
     /** Sending messages. */
     public static final Capability SEND = new Capability("messages.send");
     /** Receiving messages through the transport. */

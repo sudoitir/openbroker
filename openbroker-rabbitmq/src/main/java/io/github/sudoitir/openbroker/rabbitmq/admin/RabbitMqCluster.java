@@ -108,6 +108,11 @@ public final class RabbitMqCluster implements AutoCloseable {
         return features.atLeast(major, minor);
     }
 
+    /** Whether a quorum queue takes a message back from a nack without counting a delivery. */
+    public boolean nackIsNotADelivery() {
+        return features.nackIsNotADelivery();
+    }
+
     /** Whether a message may be published with the dead-letter history ({@code x-death}) of another delivery. */
     public boolean copiedDeathHistoryIsInert() {
         return features.copiedDeathHistoryIsInert();

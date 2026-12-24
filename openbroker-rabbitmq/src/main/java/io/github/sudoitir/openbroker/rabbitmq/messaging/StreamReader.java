@@ -162,7 +162,7 @@ final class StreamReader implements Receiver {
                 || RabbitMqKinds.QUORUM_QUEUE.value().equals(kind)) {
             throw refused(
                     "RabbitMQ gives a queue's messages only to a consumer, which takes them off the queue: a queue"
-                            + " cannot be browsed. Browse a stream, which keeps its messages.");
+                            + " cannot be browsed. Browse a stream, which keeps its messages, or peek at the queue.");
         }
         throw RabbitMqErrors.invalid("Messages are in a queue or a stream, not in " + kind + ".");
     }

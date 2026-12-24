@@ -303,6 +303,11 @@ event-exchange queue lives in).
 - **Browse never consumes.** Only a stream is browsed, from an offset (`x-stream-offset`), and the messages stay
   where they are. Browsing a classic or quorum queue is refused `NOT_SUPPORTED` before any call: a get and requeue
   would change delivery counts, redelivery flags and order.
+- **A queue is peeked at with its marks stated.** `messages().peek` shows up to 20 messages from the front of a classic or
+  quorum queue and gives them back. They are marked redelivered, and a quorum queue raises their delivery count. Where that uses up a
+  delivery limit, which by default it has from 4.0, or where a retry delay would hide the messages, the peek is
+  refused until the request accepts it; accepted again and again, it loses messages. A limit of 0, and a negative one
+  on 3.13, is refused in any case where returning a message drops it (ADR-0057).
 - **A queue is moved without losing a message.** `messages().bulk` with `Selection.first(n)` and `MessageAction.Move`
   moves the first messages of a classic or quorum queue to another queue of its virtual host: it consumes, publishes with
   confirms, and acknowledges only what the target has confirmed. After an interruption a message may be in both queues,

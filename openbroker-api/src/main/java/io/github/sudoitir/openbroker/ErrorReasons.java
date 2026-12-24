@@ -14,6 +14,9 @@ public final class ErrorReasons {
     /** Metadata key: the id of the resource a refusal or failure is about. */
     public static final String RESOURCE = "openbroker.resource";
 
+    /** Metadata key: the effects a refusal is about, comma-separated. */
+    public static final String EFFECTS = "openbroker.effects";
+
     // Reaching the system.
     public static final String TLS_HANDSHAKE_FAILED = "TLS_HANDSHAKE_FAILED";
     public static final String CREDENTIALS_REJECTED = "CREDENTIALS_REJECTED";
@@ -47,6 +50,9 @@ public final class ErrorReasons {
      * reports it whenever the system says so.
      */
     public static final String NOT_ROUTED = "NOT_ROUTED";
+
+    /** The call has an effect that its caller has to accept first; {@link #EFFECTS} names it. */
+    public static final String EFFECT_NOT_ACCEPTED = "EFFECT_NOT_ACCEPTED";
 
     /** A sender's buffer had no room within its {@code maxBlock}. */
     public static final String SEND_BUFFER_FULL = "SEND_BUFFER_FULL";

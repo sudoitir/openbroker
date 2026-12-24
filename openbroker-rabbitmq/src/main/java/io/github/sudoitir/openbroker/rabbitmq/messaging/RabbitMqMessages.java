@@ -26,6 +26,8 @@ import io.github.sudoitir.openbroker.messaging.MessageField;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
 import io.github.sudoitir.openbroker.messaging.Messages;
 import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.PeekRequest;
+import io.github.sudoitir.openbroker.messaging.PeekResult;
 import io.github.sudoitir.openbroker.messaging.ReceiverOptions;
 import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.messaging.SendReceipt;
@@ -57,7 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import tools.jackson.databind.JsonNode;
 
 /**
- * {@link Messages}: browse (streams only), count, send and the move of a queue's first messages. A count by a field and
+ * {@link Messages}: browse (streams only), peek (queues only), count, send and the move of a queue's first messages. A count by a field and
  * every other bulk action is {@code UNIMPLEMENTED}.
  *
  * <p>A browse reads a stream through {@link StreamReader}; a queue is refused before any channel or request, because
@@ -101,6 +103,19 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
     public BrowsePage browse(ResourceId subscription, Scope scope, BrowseRequest request) {
         StreamReader.requireStream(subscription);
         return reader(subscription).browse(request);
+    }
+
+    /** Shows the first messages of a classic or quorum queue; a stream is browsed instead. */
+    @Override
+    public PeekResult peek(ResourceId subscription, Scope scope, PeekRequest request) {
+        if (RabbitMqKinds.STREAM.equals(subscription.kind())) {
+            throw StreamReader.refused("A stream keeps its messages: browse it.");
+        }
+        if (!isQueue(subscription) || subscription.path().segments().size() != 2) {
+            throw RabbitMqErrors.invalid("A peek is at a queue, named by its virtual host and its name.");
+        }
+        Deadline deadline = Deadlines.current(cluster.options());
+        return cluster.call(deadline, () -> new QueuePeek(cluster, connections, subscription, request, deadline).run());
     }
 
     private StreamReader reader(ResourceId stream) {

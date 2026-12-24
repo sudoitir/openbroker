@@ -84,6 +84,9 @@ final class RabbitMqAccess implements Access {
         if (Capability.SEND.equals(capability)) {
             return hasData() ? Assessment.unknown(NOT_TRIED) : noData();
         }
+        if (Capability.PEEK.equals(capability)) {
+            return peek(resource);
+        }
         if (Capability.RECEIVE.equals(capability)) {
             return receive(resource);
         }
@@ -136,6 +139,7 @@ final class RabbitMqAccess implements Access {
         Map<Capability, Assessment> out = new LinkedHashMap<>();
         out.put(Capability.MANAGEMENT_READ, read.assessment());
         out.put(Capability.BROWSE, browse(Optional.empty()));
+        out.put(Capability.PEEK, peek(Optional.empty()));
         out.put(Capability.SEND, hasData() ? Assessment.unknown(NOT_TRIED) : noData());
         out.put(Capability.RECEIVE, receive(Optional.empty()));
         Assessment cannotTake = Assessment.unavailable(CANNOT_TAKE, Optional.empty());
@@ -329,6 +333,13 @@ final class RabbitMqAccess implements Access {
     }
 
     private Assessment receive(Optional<ResourceId> resource) {
+        if (resource.isPresent() && RabbitMqKinds.STREAM.equals(resource.get().kind())) {
+            return Assessment.unavailable("A stream keeps its messages; browse it.", Optional.empty());
+        }
+        return hasData() ? Assessment.unknown(NOT_TRIED) : noData();
+    }
+
+    private Assessment peek(Optional<ResourceId> resource) {
         if (resource.isPresent() && RabbitMqKinds.STREAM.equals(resource.get().kind())) {
             return Assessment.unavailable("A stream keeps its messages; browse it.", Optional.empty());
         }
