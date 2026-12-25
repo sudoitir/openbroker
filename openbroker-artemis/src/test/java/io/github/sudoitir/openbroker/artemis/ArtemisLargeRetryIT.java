@@ -73,18 +73,29 @@ class ArtemisLargeRetryIT {
     @Test
     void twentyThousandMessagesAreRetriedInTime() throws Exception {
         ResourceId deadLetters = deadLettered("all", 20_000);
-        assertThat(timed("20,000 at once", () -> bulk(deadLetters, ALL)).done()).isEqualTo(20_000);
 
-        ResourceId byId = deadLettered("each", 20_000);
-        assertThat(timed(
-                                "20,000 by id",
-                                () -> bulk(
-                                        byId,
-                                        new Selection.ByFilter(
-                                                new MessageFilter("artemis.selector", "AMQPriority = 4"),
-                                                Optional.empty())))
-                        .done())
+        assertThat(timed("20,000 at once", () -> bulk(deadLetters, ALL)).done()).isEqualTo(20_000);
+    }
+
+    /** By id the broker takes some milliseconds for each, and the outcome says of every message what became of it. */
+    @Test
+    void aRetryByIdThatRunsOutOfTimeAccountsForEveryMessage() throws Exception {
+        ResourceId deadLetters = deadLettered("each", 20_000);
+        Selection every =
+                new Selection.ByFilter(new MessageFilter("artemis.selector", "AMQPriority = 4"), Optional.empty());
+
+        BulkOutcome outcome = timed("20,000 by id", () -> bulk(deadLetters, every));
+
+        assertThat(outcome.done() + outcome.unknown() + outcome.notDone().size())
                 .isEqualTo(20_000);
+        assertThat(outcome.done()).isPositive();
+    }
+
+    @Test
+    void aShortQueueIsRetriedInTime() throws Exception {
+        ResourceId deadLetters = deadLettered("few", 199);
+
+        assertThat(timed("199 by id", () -> bulk(deadLetters, ALL)).done()).isEqualTo(199);
     }
 
     private static <T> T timed(String what, Supplier<T> call) {

@@ -62,11 +62,20 @@ a filter or a group does too, so neither can show that a message is not there. `
   a retry.
 - **A dead-lettering needs one queue that is sure to take and keep every message**: a safe multicast queue without a filter, or
   anycast queues that are all safe, one of them without a filter. The preview names the others. The queue that the broker creates by
-  itself counts too, but it takes only messages that were sent to the address, not those sent to `address::queue`.
+  itself counts too, but it takes only messages that were sent to the address, not those sent to `address::queue`. The broker looks
+  for that queue by its name alone: when it is on another address, such as an earlier dead-letter address, none is created, and it
+  is as on an address without a queue. So that is refused, and also when the defaults of the dead-letter address would make the
+  new queue a ring queue, a last-value queue or one that is purged without consumers.
 - **A retry is refused when one of the queues that its messages came from is unsafe**, is on another address by now, or has an
   exclusive divert before it. Messages chosen by id are retried all the same when a browse finds each of them among those from a safe
   queue. The broker's groups are only a start, also because 2.33.0 does not name the queue of an AMQP message in them: a browse is asked
   for the first message whose origin is not known yet, until there is none.
+- **Messages chosen for a retry are looked for among the first 1,000 of the queue**, a page at a time, and each says there where it came
+  from. Only when one is not there are the origins of the whole queue looked for. Artemis has no filter on the id of a message.
+- **All messages of a queue with fewer than 200, none of them scheduled, are retried by id**, and so are those that match a filter. Their
+  ids are listed before the origins are looked for, so what arrives in between is not retried unchecked. By id the broker retries about
+  250 messages a second, measured on both versions, against 20,000 in half a second with its own operation. So a longer queue is retried
+  with that one.
 - **A retry names the messages that stay**, because their queue is gone or unknown, as not done, the first 1,000 of them by id. The
   others are then retried by id, because the broker's operation for all of them counts those that it leaves in place, and by its source
   loses sight of a scheduled one among them.
@@ -88,11 +97,23 @@ a filter or a group does too, so neither can show that a message is not there. `
   back, every 50 messages cost a pass over what is before them. The number that match is counted, which reads the whole queue, only for a
   preview or when the move ends early. On a paged queue these reads load pages from disk while consumers wait for them. This was not
   measured on a large queue.
-- **A retry reads the queue at least twice before it starts**: to group its messages, and to see that no other origin is among them. Where
-  some must stay or are unsafe, chosen messages are looked for page by page, 200 at a time, and each page starts at the front again: a
-  message a million deep can take longer than the deadline, and then nothing was retried.
+- **A retry of all messages reads the queue at least twice before it starts**: to group its messages, and to see that no other origin is
+  among them. That is fast in memory: one message at the end of 100,000 was retried in 0.07 to 0.14 seconds with two such reads. A
+  paged queue is read from disk, which was not measured. Where some must stay or are unsafe, chosen messages behind the first 1,000 are
+  looked for page by page, 200 at a time, and each page starts at the front again: a message a million deep can take longer than the
+  deadline, and then nothing was retried.
 - A copy, or a retry with a filter, acts on ids and takes up to 20,000 of them; more are refused before the first. The same
-  goes for a retry of all messages when some must stay.
+  goes for a retry of all messages when some must stay. In the ten seconds that a call has by default the broker does some 2,500, and
+  the outcome then names the others.
+- **A list of more than one page can miss a message.** Each page starts at the front again, so when another consumer takes messages from there
+  in between, the ones behind move up past the page. The outcome then says `COMPLETE` for those it listed, and gives what is left as an
+  estimate. A message that is put back at the front is listed twice, and acted on once.
+- **Messages that arrive while a queue of 200 or more is checked are retried with it.** The broker's operation for all messages takes them
+  whatever their origin, so one that comes from an unsafe queue in that moment can be lost.
+- **A queue on a wildcard address is checked by its own address.** A retry sends a message to the address it was first sent to, such as
+  `orders.eu` for a queue on `orders.#`. An exclusive divert on an address that the wildcard covers is found and refused, but the settings
+  of each such address are not read: when `orders.eu` has a policy of its own that drops messages, a retry can lose them. Two wildcards
+  that only overlap, as in `a.*` and `*.b`, are not matched with each other either.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is
   disabled, a policy that is changed or a divert that is added in between can still lose messages.
 - Not checked: whether the filter of an original queue was changed since, and the other anycast queues on an original address, which can

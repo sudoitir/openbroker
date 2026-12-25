@@ -177,6 +177,13 @@ public final class Cluster {
                 .toList();
     }
 
+    /** Whether a queue with this name is on the node, on any address. Asks the broker, not what is remembered. */
+    public boolean hasQueue(NodeHandle node, String name, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return !client.search(ArtemisMBeans.queuePattern(client.brokerName(deadline), name), deadline)
+                .isEmpty();
+    }
+
     /** The MBeans of the diverts on this node. */
     public List<String> diverts(NodeHandle node, Deadline deadline) {
         JolokiaClient client = jolokia(node);

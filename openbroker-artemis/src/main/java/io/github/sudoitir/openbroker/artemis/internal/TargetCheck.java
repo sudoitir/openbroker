@@ -16,6 +16,7 @@ import io.github.sudoitir.openbroker.model.ResourcePath;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -114,7 +115,7 @@ final class TargetCheck {
             if (targets.stream().anyMatch(t -> t.name().equals(created))) {
                 keeps = keepsAll(targets, filter);
             } else {
-                address(settings(ArtemisMessages.addressSettings(sourceMBean, address), source), notices);
+                notices.addAll(toCreate(created, address, sourceMBean, source));
                 keeps = notices.stream().noneMatch(BulkNotice::refuses);
             }
             if (keeps) {
@@ -148,6 +149,34 @@ final class TargetCheck {
         return notices;
     }
 
+    /** What stands against the dead-letter queue that the broker would create on the address, by the address's defaults. */
+    private List<BulkNotice> toCreate(String name, String address, String sourceMBean, ResourceId source) {
+        if (cluster.hasQueue(node, name, deadline)) {
+            return List.of(refuses(
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "The queue " + name + " is on another address, so the broker does not create it on the dead-letter"
+                            + " address " + address + ": it would delete the messages."));
+        }
+        List<BulkNotice> notices = new ArrayList<>();
+        JsonNode settings = settings(ArtemisMessages.addressSettings(sourceMBean, address), source);
+        address(settings, notices);
+        String defaults = "";
+        if (settings.path("defaultRingSize").asLong(-1) >= 0) {
+            defaults = "a ring queue (default-ring-size), which drops its oldest message when it is full.";
+        } else if (settings.path("defaultLastValueQueue").asBoolean(false)
+                || !settings.path("defaultLastValueKey").asString("").isEmpty()) {
+            defaults = "a last-value queue, where a message replaces the one with the same key.";
+        } else if (settings.path("defaultPurgeOnNoConsumers").asBoolean(false)) {
+            defaults = "one that keeps messages only while it has a consumer (default-purge-on-no-consumers).";
+        }
+        if (!defaults.isEmpty()) {
+            notices.add(refuses(
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "The dead-letter queue that the broker creates, " + name + ", would be " + defaults));
+        }
+        return notices;
+    }
+
     /** Whether one of the queues is sure to take and keep every message that matches the filter, or every one if empty. */
     private static boolean keepsAll(List<Target> targets, String filter) {
         List<Target> anycast = targets.stream().filter(Target::anycast).toList();
@@ -155,7 +184,10 @@ final class TargetCheck {
                 || (anycast.stream().allMatch(Target::keeps) && anycast.stream().anyMatch(t -> t.takes(filter)));
     }
 
-    /** The name of an exclusive divert on the address: it takes the messages before any queue of the address does. */
+    /**
+     * The name of an exclusive divert on the address: it takes the messages before any queue of the address does. For a
+     * wildcard address, also of one on an address that it covers.
+     */
     Optional<String> exclusiveDivert(String address) {
         List<String> all = diverts;
         if (all == null) {
@@ -163,7 +195,8 @@ final class TargetCheck {
             diverts = all;
         }
         for (String mbean : all) {
-            if (covers(Cluster.key(mbean, "address"), address)) {
+            String on = Cluster.key(mbean, "address");
+            if (covers(on, address) || covers(address, on)) {
                 JsonNode divert = attributes(
                         mbean,
                         new ResourceId(ArtemisKinds.DIVERT, ResourcePath.of(Cluster.key(mbean, "divert"))),
@@ -353,20 +386,31 @@ final class TargetCheck {
     }
 
     /**
+     * Ids of messages, each once.
+     *
+     * @param whole whether one look at the queue gave all of them. Over several looks, a message that leaves the front in
+     *     between moves the others up, and one of them can be missing
+     */
+    record Listed(List<Long> ids, boolean whole) {}
+
+    /**
      * The ids of the messages that match, from the front of the queue, and at most {@code most} of them. The broker's own
      * list looks at the first messages of the queue only, so they are browsed page by page. Scheduled messages are not
      * among them.
      */
-    List<Long> ids(String mbean, ResourceId queue, String selector, int most) {
-        List<Long> ids = new ArrayList<>();
-        for (int page = 1; ids.size() < most; page++) {
+    Listed ids(String mbean, ResourceId queue, String selector, int most) {
+        // A message that is put back at the front moves the others down, and one of them is listed again.
+        Set<Long> ids = new LinkedHashSet<>();
+        int page = 1;
+        while (ids.size() < most) {
             List<Long> found = page(mbean, queue, selector, page, ArtemisMessages.PAGE_CAP);
             ids.addAll(found);
             if (found.size() < ArtemisMessages.PAGE_CAP) {
                 break;
             }
+            page++;
         }
-        return ids.size() > most ? ids.subList(0, most) : ids;
+        return new Listed(ids.stream().limit(most).toList(), page == 1);
     }
 
     /** Those of {@code wanted} that match. */
@@ -388,14 +432,21 @@ final class TargetCheck {
     }
 
     private List<Long> page(String mbean, ResourceId queue, String selector, int page, int size) {
+        return rows(mbean, queue, selector, page, size).stream()
+                .map(row -> BrowseRows.num(row, "messageID"))
+                .toList();
+    }
+
+    /** A page of the messages that match, as the broker describes them. */
+    List<JsonNode> rows(String mbean, ResourceId queue, String selector, int page, int size) {
         JsonNode rows = single(
                         JolokiaRequest.exec(mbean, "browse(int,int,java.lang.String)", page, size, selector), queue)
-                .value();
-        List<Long> ids = new ArrayList<>();
+                .valueParsed(cluster.mapper());
+        List<JsonNode> out = new ArrayList<>();
         if (rows != null) {
-            rows.forEach(row -> ids.add(BrowseRows.num(row, "messageID")));
+            rows.forEach(out::add);
         }
-        return ids;
+        return out;
     }
 
     JolokiaResponse single(JolokiaRequest request, ResourceId queue) {

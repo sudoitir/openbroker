@@ -17,13 +17,22 @@ import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
+import io.github.sudoitir.openbroker.messaging.MessageRef;
 import io.github.sudoitir.openbroker.messaging.Selection;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Scope;
+import io.github.sudoitir.openbroker.model.Shard;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+import java.util.stream.LongStream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -36,7 +45,9 @@ class TargetCheckTest {
 
     private static final Map<String, String> JSON_TYPE = Map.of("Content-Type", "application/json");
     private static final ResourceId SOURCE = ResourceId.of(ArtemisKinds.QUEUE.value(), "q");
-    private static final MessageAction MOVE = new MessageAction.Move(ResourceId.of(ArtemisKinds.QUEUE.value(), "t"));
+    private static final ResourceId TARGET = ResourceId.of(ArtemisKinds.QUEUE.value(), "t");
+    private static final Selection ALL = new Selection.All(Optional.empty());
+    private static final MessageAction MOVE = new MessageAction.Move(TARGET);
     private static final MessageAction DEAD_LETTER = new MessageAction.DeadLetter();
 
     private static final String SAFE = "{\"RingSize\":-1,\"LastValue\":false,\"PurgeOnNoConsumers\":false,"
@@ -177,10 +188,126 @@ class TargetCheckTest {
     /** It is made on the dead-letter address, whose settings can lose messages like those of any other. */
     @Test
     void theQueueThatTheBrokerWouldCreateIsRefusedOnAnUnsafeAddress() {
-        settings(CREATES).answer("[]").answer("[]");
+        settings(CREATES).answer("[]").answer("[]").answer("[]");
         settings(DROP);
 
         assertRefused(DEAD_LETTER);
+    }
+
+    /** The broker looks for the queue by its name alone, and creates none when it is anywhere. */
+    @Test
+    void theQueueThatTheBrokerWouldCreateIsRefusedWhenItIsOnAnotherAddress() {
+        settings(CREATES).answer("[]").answer("[]").answer(names(queue("earlier", "DLQ.q", "multicast")));
+
+        assertRefused(DEAD_LETTER);
+    }
+
+    // ---- messages one by one -------------------------------------------------
+
+    /** A message that is put back at the front while the queue is listed is there again on the next page. */
+    @Test
+    void aMessageThatIsListedTwiceIsCopiedOnceAndWhatIsLeftIsAnEstimate() {
+        target(SAFE, "{}").answer(rows(0, 200)).answer(rows(199, 2));
+        for (int i = 0; i < 4; i++) {
+            batch(50);
+        }
+        batch(1);
+
+        BulkOutcome outcome = bulk(ALL, new MessageAction.Copy(TARGET));
+
+        assertThat(outcome.done()).isEqualTo(201);
+        assertThat(outcome.end()).isEqualTo(BulkEnd.COMPLETE);
+        assertThat(outcome.left()).isEqualTo(Count.estimate(0));
+    }
+
+    @Test
+    void whatIsLeftIsExactWhenOneLookGaveAllMessages() {
+        target(SAFE, "{}").answer(rows(0, 2)).batch(2);
+
+        assertThat(bulk(ALL, new MessageAction.Copy(TARGET)).left()).isEqualTo(Count.exact(0));
+    }
+
+    /** Nothing else in the queue is read, however long the queue is. */
+    @Test
+    void aChosenMessageAtTheFrontIsRetriedWithoutLookingAtTheOthers() {
+        answer(page(row(7, "t", "t"), 200)).target(SAFE, "{}").answer("[]").batch(1);
+
+        assertThat(bulk(chosen(7), new MessageAction.Retry()).done()).isEqualTo(1);
+        assertThat(server.received())
+                .filteredOn(r -> r.body().contains("browse("))
+                .hasSize(1);
+        assertThat(server.received()).noneMatch(r -> r.body().contains("countMessages"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"t,elsewhere,{}", "t,t,DROP"})
+    void aChosenMessageThatARetryWouldLoseIsRefused(String queue, String address, String settings) {
+        answer("[" + row(7, queue, address) + "]")
+                .target(SAFE, settings.equals("DROP") ? DROP : settings)
+                .answer("[]");
+
+        assertThatThrownBy(() -> bulk(chosen(7), new MessageAction.Retry()))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.FAILED_PRECONDITION));
+        assertThat(server.received()).noneMatch(r -> r.body().contains("retryMessage"));
+    }
+
+    /** What arrives after the messages were listed was not checked, so it stays. */
+    @Test
+    void aShortQueueIsListedBeforeItsOriginsAreLookedFor() {
+        answer("{\"MessageCount\":1,\"ScheduledCount\":0}")
+                .answer("[" + row(7, "t", "t") + "]")
+                .answer("{}")
+                .answer("[" + row(7, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer("[]")
+                .batch(1);
+
+        assertThat(bulk(ALL, new MessageAction.Retry())).isEqualTo(BulkOutcome.accounted(1, List.of(), "", false));
+        assertThat(server.received().getLast().body()).contains("retryMessage(long)");
+    }
+
+    /** By id a scheduled message would be left out without a word. */
+    @ParameterizedTest
+    @CsvSource({"200,0", "1,1"})
+    void aLongQueueOrOneWithScheduledMessagesIsRetriedAtOnce(int messages, int scheduled) {
+        answer("{\"MessageCount\":" + messages + ",\"ScheduledCount\":" + scheduled + "}")
+                .answer("{}")
+                .answer("[]")
+                .answer("5");
+
+        assertThat(bulk(ALL, new MessageAction.Retry()).done()).isEqualTo(5);
+        assertThat(server.received().getLast().body()).contains("retryMessages()");
+    }
+
+    @Test
+    void aChosenMessageWithoutAnOriginStaysAndIsNamed() {
+        answer("[{\"messageID\":7}," + row(8, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .batch(1);
+
+        BulkOutcome outcome = bulk(chosen(7, 8), new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(1);
+        assertThat(outcome.notDone()).extracting(MessageRef::position).containsExactly("7");
+    }
+
+    /** A message on orders.new would go to the divert, which is not on the address of the queue. */
+    @Test
+    void aRetryToAWildcardAddressIsRefusedForADivertOnOneItCovers() {
+        answer("[" + row(7, "t", "orders.new") + "]")
+                .answer(names(queue("orders.#", "t", "anycast")))
+                .answer(SAFE)
+                .settings("{}")
+                .answer(names("address=\\\"orders.new\\\",broker=\\\"primary\\\",component=addresses,"
+                        + "divert=\\\"d\\\",subcomponent=diverts"))
+                .answer("{\"UniqueName\":\"d\",\"Exclusive\":true}");
+
+        assertThatThrownBy(() -> bulk(chosen(7), new MessageAction.Retry()))
+                .isInstanceOf(BrokerException.class)
+                .hasMessageContaining("exclusive divert d");
     }
 
     @ParameterizedTest
@@ -236,10 +363,42 @@ class TargetCheckTest {
     }
 
     private long done(MessageAction action) {
-        return cluster.messages()
-                .bulk(SOURCE, Scope.whole(), new Selection.All(Optional.empty()), action)
-                .orThrow()
-                .done();
+        return bulk(ALL, action).done();
+    }
+
+    private BulkOutcome bulk(Selection selection, MessageAction action) {
+        return cluster.messages().bulk(SOURCE, Scope.whole(), selection, action).orThrow();
+    }
+
+    private static Selection chosen(long... ids) {
+        return new Selection.ById(LongStream.of(ids)
+                .mapToObj(id -> new MessageRef(SOURCE, Shard.node(NodeId.of("n1")), String.valueOf(id)))
+                .collect(Collectors.toSet()));
+    }
+
+    private static String row(long id, String queue, String address) {
+        return "{\"messageID\":" + id + ",\"StringProperties\":{\"_AMQ_ORIG_QUEUE\":\"" + queue
+                + "\",\"_AMQ_ORIG_ADDRESS\":\"" + address + "\"}}";
+    }
+
+    /** A page that starts with the row and is as long as asked. */
+    private static String page(String row, int size) {
+        return "[" + row + "," + rows(1000, size - 1).substring(1);
+    }
+
+    private static String rows(int first, int count) {
+        return IntStream.range(first, first + count)
+                .mapToObj(id -> "{\"messageID\":" + id + "}")
+                .collect(Collectors.joining(",", "[", "]"));
+    }
+
+    /** The answers to as many operations, all of them done. */
+    private TargetCheckTest batch(int size) {
+        server.respond(
+                200,
+                JSON_TYPE,
+                "[" + String.join(",", Collections.nCopies(size, "{\"status\":200,\"value\":true}")) + "]");
+        return this;
     }
 
     private TargetCheckTest target(String attributes, String settings) {

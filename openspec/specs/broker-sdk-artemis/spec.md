@@ -97,6 +97,10 @@ queue that the messages came from is on another address by now, or has an exclus
 - **WHEN** the messages of a queue are dead-lettered to an address whose queues all have a filter
 - **THEN** the action is refused, and the messages are still in their queue
 
+#### Scenario: The dead-letter queue to create is on another address
+- **WHEN** the broker creates dead-letter queues, and a queue with that name is on an address other than the dead-letter address
+- **THEN** the action is refused, and the messages are still in their queue
+
 #### Scenario: One of several dead-letter queues is unsafe
 - **WHEN** one multicast queue without a filter keeps every message, and another one is disabled
 - **THEN** the messages are dead-lettered, and the preview names the disabled queue

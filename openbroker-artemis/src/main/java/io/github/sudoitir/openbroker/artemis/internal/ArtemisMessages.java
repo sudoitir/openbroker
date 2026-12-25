@@ -645,7 +645,7 @@ public final class ArtemisMessages implements Messages {
                                 yield BulkOutcome.accounted(0, List.of(), "", staysInSource(action));
                             }
                             if (action instanceof MessageAction.Retry) {
-                                yield new Retry(cluster, node, deadline, subscription, mbean, "")
+                                yield new Retry(cluster, node, deadline, subscription, mbean)
                                         .chosen(ids, some -> byIds(node, subscription, mbean, some, action, deadline));
                             }
                             targets.require(action, subscription, mbean, "");
@@ -829,16 +829,16 @@ public final class ArtemisMessages implements Messages {
                         JolokiaRequest.exec(mbean, "sendMessagesToDeadLetterAddress(java.lang.String)", selector),
                         deadline));
             case MessageAction.Retry r ->
-                new Retry(cluster, node, deadline, subscription, mbean, selector)
+                new Retry(cluster, node, deadline, subscription, mbean)
                         .matching(
                                 selector,
                                 () -> counted(
                                         node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline),
-                                filter -> listIds(targets, subscription, mbean, filter),
-                                ids -> byIds(node, subscription, mbean, ids, action, deadline));
+                                filter -> listed(targets, subscription, mbean, filter),
+                                some -> byIds(node, subscription, mbean, some, action, deadline));
             // Artemis has no bulk copy: the matching ids are listed and acted on.
             case MessageAction.Copy c ->
-                byIds(node, subscription, mbean, listIds(targets, subscription, mbean, selector), action, deadline);
+                byIds(node, subscription, mbean, listed(targets, subscription, mbean, selector), action, deadline);
         };
     }
 
@@ -862,15 +862,38 @@ public final class ArtemisMessages implements Messages {
         return res.value() == null ? 0L : res.value().asLong();
     }
 
-    private static List<Long> listIds(TargetCheck targets, ResourceId subscription, String mbean, String selector) {
-        List<Long> ids = targets.ids(mbean, subscription, selector, LISTED + 1);
-        if (ids.size() > LISTED) {
+    /** The messages that match, refused when they are too many to act on one by one. */
+    private static TargetCheck.Listed listed(
+            TargetCheck targets, ResourceId subscription, String mbean, String selector) {
+        TargetCheck.Listed listed = targets.ids(mbean, subscription, selector, LISTED + 1);
+        if (listed.ids().size() > LISTED) {
             targets.require(List.of(TargetCheck.refuses(
                     ErrorReasons.PRECONDITION_FAILED,
                     "More than " + LISTED + " messages match, and the broker needs them one by one. Nothing was done;"
-                            + " choose fewer.")));
+                            + " choose fewer, with a filter or a time limit.")));
         }
-        return ids;
+        return listed;
+    }
+
+    private BulkOutcome byIds(
+            NodeHandle node,
+            ResourceId subscription,
+            String mbean,
+            TargetCheck.Listed listed,
+            MessageAction action,
+            Deadline deadline) {
+        BulkOutcome done = byIds(node, subscription, mbean, listed.ids(), action, deadline);
+        // One that the list missed is still there.
+        return listed.whole() || !(done.left() instanceof Count.Exact(long left))
+                ? done
+                : new BulkOutcome(
+                        done.done(),
+                        done.notDone(),
+                        done.notDoneReason(),
+                        done.end(),
+                        Count.estimate(left),
+                        done.unknown(),
+                        done.mayRepeat());
     }
 
     /**
