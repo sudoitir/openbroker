@@ -34,6 +34,12 @@ public final class ArtemisMBeans {
         return broker + ",component=addresses,address=*,subcomponent=queues,routing-type=*,queue=" + quote(queue);
     }
 
+    /** Every queue of the address with this name. */
+    public static String queuesPattern(String broker, String address) {
+        return broker + ",component=addresses,address=" + quote(address)
+                + ",subcomponent=queues,routing-type=*,queue=*";
+    }
+
     public static String divertsPattern(String broker) {
         return broker + ",component=addresses,address=*,subcomponent=diverts,divert=*";
     }

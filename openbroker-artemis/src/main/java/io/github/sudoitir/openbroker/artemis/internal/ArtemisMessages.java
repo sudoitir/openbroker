@@ -16,10 +16,14 @@ import io.github.sudoitir.openbroker.artemis.JolokiaRequest;
 import io.github.sudoitir.openbroker.artemis.JolokiaResponse;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
 import io.github.sudoitir.openbroker.messaging.BrowseRequest;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkNotice;
 import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.BulkPreview;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.Cursor;
 import io.github.sudoitir.openbroker.messaging.Denominator;
+import io.github.sudoitir.openbroker.messaging.Guarantee;
 import io.github.sudoitir.openbroker.messaging.Message;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.messaging.MessageField;
@@ -77,6 +81,9 @@ public final class ArtemisMessages implements Messages {
 
     /** Ids acted on per batch request, charged one permit. */
     static final int BY_ID_BATCH = 50;
+
+    /** The most messages that an action lists to act on them one by one. */
+    private static final int LISTED = 20_000;
 
     private static final String CURSOR_PREFIX = "artemis.page:";
 
@@ -307,14 +314,22 @@ public final class ArtemisMessages implements Messages {
     }
 
     /** The queue's address settings, read on the broker MBean its object name names. */
-    private static JolokiaRequest addressSettings(String queueMbean) {
+    static JolokiaRequest addressSettings(String queueMbean) {
+        try {
+            return addressSettings(
+                    queueMbean,
+                    ObjectName.unquote(ObjectName.getInstance(queueMbean).getKeyProperty("address")));
+        } catch (MalformedObjectNameException | RuntimeException e) {
+            throw new IllegalStateException("Not a queue MBean: " + queueMbean, e);
+        }
+    }
+
+    /** The settings of another address of the broker that holds the queue. */
+    static JolokiaRequest addressSettings(String queueMbean, String address) {
         try {
             ObjectName queue = ObjectName.getInstance(queueMbean);
             String broker = queue.getDomain() + ":broker=" + queue.getKeyProperty("broker");
-            return JolokiaRequest.exec(
-                    broker,
-                    "getAddressSettingsAsJSON(java.lang.String)",
-                    ObjectName.unquote(queue.getKeyProperty("address")));
+            return JolokiaRequest.exec(broker, "getAddressSettingsAsJSON(java.lang.String)", address);
         } catch (MalformedObjectNameException | RuntimeException e) {
             throw new IllegalStateException("Not a queue MBean: " + queueMbean, e);
         }
@@ -598,7 +613,17 @@ public final class ArtemisMessages implements Messages {
     public Partial<BulkOutcome> bulk(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
         requireQueue(subscription);
         if (selection.maximum().isPresent()) {
-            throw Unimplemented.of("keep an action on messages to a maximum number");
+            NodeHandle node = firstMoveNode(subscription, scope, action);
+            Deadline within = Deadlines.current(cluster.options());
+            return Fanout.each(
+                            List.of(node),
+                            cluster.options(),
+                            n -> List.of(retryOnceIfGone(
+                                    n,
+                                    subscription,
+                                    () -> firstMove(n, subscription, selection, action, within)
+                                            .run())))
+                    .map(done -> done.isEmpty() ? BulkOutcome.accounted(0, List.of(), "", false) : done.getFirst());
         }
         if (action instanceof MessageAction.Move(ResourceId to)) {
             requireQueue(to);
@@ -612,29 +637,123 @@ public final class ArtemisMessages implements Messages {
                 cluster.options(),
                 node -> List.of(retryOnceIfGone(node, subscription, () -> {
                     String mbean = cluster.queueMBean(node, subscription.name(), deadline);
+                    TargetCheck targets = new TargetCheck(cluster, node, deadline);
                     return switch (selection) {
-                        case Selection.ById byId -> byIds(node, subscription, mbean, ids(byId, node), action, deadline);
-                        case Selection.ByFilter f ->
-                            byFilter(
-                                    node,
-                                    subscription,
-                                    mbean,
-                                    Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore()),
-                                    false,
-                                    action,
-                                    deadline);
-                        case Selection.All all ->
-                            byFilter(
-                                    node,
-                                    subscription,
-                                    mbean,
-                                    Selectors.bounded("", all.producedAtOrBefore()),
-                                    all.producedAtOrBefore().isEmpty(),
-                                    action,
-                                    deadline);
+                        case Selection.ById byId -> {
+                            List<Long> ids = ids(byId, node);
+                            if (ids.isEmpty()) {
+                                yield BulkOutcome.accounted(0, List.of(), "", staysInSource(action));
+                            }
+                            if (action instanceof MessageAction.Retry) {
+                                yield new Retry(cluster, node, deadline, subscription, mbean)
+                                        .chosen(ids, some -> byIds(node, subscription, mbean, some, action, deadline));
+                            }
+                            targets.require(action, subscription, mbean, "");
+                            yield byIds(node, subscription, mbean, ids, action, deadline);
+                        }
+                        case Selection.ByFilter f -> {
+                            String selector = Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                            yield byFilter(targets, node, subscription, mbean, selector, action, deadline);
+                        }
+                        case Selection.All all -> {
+                            String selector = Selectors.bounded("", all.producedAtOrBefore());
+                            yield byFilter(targets, node, subscription, mbean, selector, action, deadline);
+                        }
                     };
                 })));
         return outcomes.map(ArtemisMessages::combine);
+    }
+
+    @Override
+    public BulkPreview preview(ResourceId subscription, Scope scope, Selection selection, MessageAction action) {
+        requireQueue(subscription);
+        if (selection.maximum().isEmpty()) {
+            if (action instanceof MessageAction.DeadLetter) {
+                return previewDeadLettering(subscription, scope, selection);
+            }
+            throw Unimplemented.of("preview an action on messages that has no maximum, other than a dead-lettering");
+        }
+        NodeHandle node = firstMoveNode(subscription, scope, action);
+        Deadline deadline = Deadlines.current(cluster.options());
+        return retryOnceIfGone(
+                node,
+                subscription,
+                () -> firstMove(node, subscription, selection, action, deadline).preview());
+    }
+
+    /** Both counts together, trusted no more than the lesser of them. */
+    static Count sum(Count one, Count other) {
+        if (one instanceof Count.Unavailable || other instanceof Count.Unavailable) {
+            return one instanceof Count.Unavailable ? one : other;
+        }
+        long sum = value(one) + value(other);
+        return one instanceof Count.Exact && other instanceof Count.Exact ? Count.exact(sum) : Count.estimate(sum);
+    }
+
+    private static long value(Count count) {
+        return switch (count) {
+            case Count.Exact(long value) -> value;
+            case Count.Estimate(long value) -> value;
+            case Count.Unavailable unavailable -> 0;
+        };
+    }
+
+    private BulkPreview previewDeadLettering(ResourceId subscription, Scope scope, Selection selection) {
+        Deadline deadline = Deadlines.current(cluster.options());
+        Count messages = Count.exact(0);
+        List<BulkNotice> notices = new ArrayList<>();
+        for (NodeHandle node : cluster.nodes(scope)) {
+            Count here = retryOnceIfGone(node, subscription, () -> {
+                String mbean = cluster.queueMBean(node, subscription.name(), deadline);
+                TargetCheck targets = new TargetCheck(cluster, node, deadline);
+                String selector =
+                        switch (selection) {
+                            case Selection.ByFilter f ->
+                                Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                            case Selection.All all -> Selectors.bounded("", all.producedAtOrBefore());
+                            case Selection.ById byId -> "";
+                        };
+                List<BulkNotice> found = targets.deadLetter(subscription, mbean, selector);
+                Count count = selection instanceof Selection.ById byId
+                        ? Count.estimate(ids(byId, node).size())
+                        : targets.count(mbean, subscription, selector);
+                found.stream().filter(notice -> !notices.contains(notice)).forEach(notices::add);
+                return count;
+            });
+            messages = sum(messages, here);
+        }
+        return new BulkPreview(messages, Optional.empty(), Guarantee.TRANSACTED, FirstMove.PROMISE, notices);
+    }
+
+    /** The one node of a move with a maximum, or a refusal before any call to the broker. */
+    private NodeHandle firstMoveNode(ResourceId source, Scope scope, MessageAction action) {
+        if (!(action instanceof MessageAction.Move(ResourceId to))) {
+            throw Unimplemented.of("keep any action on messages but a move to a maximum number");
+        }
+        requireQueue(to);
+        if (to.name().equals(source.name())) {
+            throw Queries.invalid("The target is the queue the messages are in.");
+        }
+        return oneNode(
+                scope, "Each node has its own first messages; scope a move with a maximum to one node instance.");
+    }
+
+    private FirstMove firstMove(
+            NodeHandle node, ResourceId source, Selection selection, MessageAction action, Deadline deadline) {
+        String selector =
+                switch (selection) {
+                    case Selection.ByFilter f -> Selectors.bounded(Selectors.of(f.filter()), f.producedAtOrBefore());
+                    case Selection.All all -> Selectors.bounded("", all.producedAtOrBefore());
+                    case Selection.ById byId -> throw new IllegalStateException("Chosen messages have no maximum.");
+                };
+        return new FirstMove(
+                cluster,
+                node,
+                source,
+                ((MessageAction.Move) action).target(),
+                selector,
+                selection.maximum().getAsLong(),
+                deadline);
     }
 
     /** The ids of the refs that are on this node, ascending: a selection is a set, so its own order says nothing. */
@@ -660,6 +779,9 @@ public final class ArtemisMessages implements Messages {
             List<Long> ids,
             MessageAction action,
             Deadline deadline) {
+        if (ids.isEmpty()) {
+            return BulkOutcome.accounted(0, List.of(), "", staysInSource(action));
+        }
         LongFunction<JolokiaRequest> request =
                 switch (action) {
                     case MessageAction.Move(ResourceId to) ->
@@ -674,14 +796,18 @@ public final class ArtemisMessages implements Messages {
         return eachId(node, subscription, ids, request, action, deadline);
     }
 
+    /** @param selector the messages it acts on, or empty for every message */
     private BulkOutcome byFilter(
+            TargetCheck targets,
             NodeHandle node,
             ResourceId subscription,
             String mbean,
             String selector,
-            boolean everything,
             MessageAction action,
             Deadline deadline) {
+        if (!(action instanceof MessageAction.Retry)) {
+            targets.require(action, subscription, mbean, selector);
+        }
         return switch (action) {
             case MessageAction.Move(ResourceId to) ->
                 moved(counted(
@@ -702,30 +828,25 @@ public final class ArtemisMessages implements Messages {
                         subscription,
                         JolokiaRequest.exec(mbean, "sendMessagesToDeadLetterAddress(java.lang.String)", selector),
                         deadline));
-            case MessageAction.Retry r
-            when everything ->
-                moved(counted(node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline));
-            // Artemis has no by-filter retry and no bulk copy: the matching ids are listed and acted on.
             case MessageAction.Retry r ->
-                byIds(
-                        node,
-                        subscription,
-                        mbean,
-                        listIds(node, subscription, mbean, selector, deadline),
-                        action,
-                        deadline);
+                new Retry(cluster, node, deadline, subscription, mbean)
+                        .matching(
+                                selector,
+                                () -> counted(
+                                        node, subscription, JolokiaRequest.exec(mbean, "retryMessages()"), deadline),
+                                filter -> listed(targets, subscription, mbean, filter),
+                                some -> byIds(node, subscription, mbean, some, action, deadline));
+            // Artemis has no bulk copy: the matching ids are listed and acted on.
             case MessageAction.Copy c ->
-                byIds(
-                        node,
-                        subscription,
-                        mbean,
-                        listIds(node, subscription, mbean, selector, deadline),
-                        action,
-                        deadline);
+                byIds(node, subscription, mbean, listed(targets, subscription, mbean, selector), action, deadline);
         };
     }
 
-    /** The broker takes a message off the queue and routes it in one transaction, so it is never in both places. */
+    /**
+     * The broker takes a message off the queue and routes it in one transaction, so it is never in both places. The one
+     * exception the driver cannot see is a queue that is non-destructive by its own configuration: it gives the
+     * messages back when the broker restarts (ADR-0059).
+     */
     private static BulkOutcome moved(long done) {
         return BulkOutcome.accounted(done, List.of(), "", false);
     }
@@ -741,28 +862,46 @@ public final class ArtemisMessages implements Messages {
         return res.value() == null ? 0L : res.value().asLong();
     }
 
-    private List<Long> listIds(
-            NodeHandle node, ResourceId subscription, String mbean, String selector, Deadline deadline) {
-        JolokiaResponse res = cluster.jolokia(node)
-                .single(
-                        JolokiaRequest.exec(mbean, "listMessages(java.lang.String)", selector),
-                        deadline,
-                        Optional.of(subscription));
-        requireOk(res, node, "listMessages");
-        List<Long> ids = new ArrayList<>();
-        JsonNode listed = res.valueParsed(cluster.mapper());
-        if (listed != null) {
-            listed.forEach(m -> ids.add(m.path("messageID").asLong()));
+    /** The messages that match, refused when they are too many to act on one by one. */
+    private static TargetCheck.Listed listed(
+            TargetCheck targets, ResourceId subscription, String mbean, String selector) {
+        TargetCheck.Listed listed = targets.ids(mbean, subscription, selector, LISTED + 1);
+        if (listed.ids().size() > LISTED) {
+            targets.require(List.of(TargetCheck.refuses(
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "More than " + LISTED + " messages match, and the broker needs them one by one. Nothing was done;"
+                            + " choose fewer, with a filter or a time limit.")));
         }
-        return ids;
+        return listed;
+    }
+
+    private BulkOutcome byIds(
+            NodeHandle node,
+            ResourceId subscription,
+            String mbean,
+            TargetCheck.Listed listed,
+            MessageAction action,
+            Deadline deadline) {
+        BulkOutcome done = byIds(node, subscription, mbean, listed.ids(), action, deadline);
+        // One that the list missed is still there.
+        return listed.whole() || !(done.left() instanceof Count.Exact(long left))
+                ? done
+                : new BulkOutcome(
+                        done.done(),
+                        done.notDone(),
+                        done.notDoneReason(),
+                        done.end(),
+                        Count.estimate(left),
+                        done.unknown(),
+                        done.mayRepeat());
     }
 
     /**
      * Acts on the ids in batches and counts those the broker answers {@code true} for. An id it answers
      * {@code false} for is listed as not done with the reason for the action, and the run goes on. A
      * batch runs every operation in it even after one fails, so all its results count before the run
-     * stops; later batches are not sent. A failure that acted on nothing and declined nothing is thrown,
-     * because nothing changed.
+     * stops; later batches are not sent. Of a batch whose answer never came, nobody knows which ids were acted on:
+     * they are counted as unknown and not listed. A failure is thrown when nothing was done or declined before it.
      */
     private BulkOutcome eachId(
             NodeHandle node,
@@ -783,12 +922,13 @@ public final class ArtemisMessages implements Messages {
                 if (done == 0 && declined.isEmpty()) {
                     throw e;
                 }
+                int unknown = e.dispatch() == Dispatch.IN_DOUBT ? chunk.size() : 0;
                 List<Long> notDone = new ArrayList<>(declined);
-                notDone.addAll(ids.subList(from, ids.size()));
-                return BulkOutcome.accounted(
-                        done, refs(subscription, node, notDone), reason(action, declined, e), staysInSource(action));
+                notDone.addAll(ids.subList(from + unknown, ids.size()));
+                return stopped(node, subscription, done, declined, notDone, unknown, e, action);
             }
             List<Long> refused = new ArrayList<>();
+            int unknown = 0;
             BrokerException first = null;
             for (int i = 0; i < chunk.size(); i++) {
                 JolokiaResponse res = i < responses.size() ? responses.get(i) : null;
@@ -800,7 +940,11 @@ public final class ArtemisMessages implements Messages {
                     }
                     continue;
                 }
-                refused.add(chunk.get(i));
+                if (res == null) {
+                    unknown++;
+                } else {
+                    refused.add(chunk.get(i));
+                }
                 if (first == null) {
                     first = res == null
                             ? Errors.badResponse(node.id(), "The broker returned fewer results than operations.", null)
@@ -814,11 +958,7 @@ public final class ArtemisMessages implements Messages {
                 List<Long> notDone = new ArrayList<>(declined);
                 notDone.addAll(refused);
                 notDone.addAll(ids.subList(from + chunk.size(), ids.size()));
-                return BulkOutcome.accounted(
-                        done,
-                        refs(subscription, node, notDone),
-                        reason(action, declined, first),
-                        staysInSource(action));
+                return stopped(node, subscription, done, declined, notDone, unknown, first, action);
             }
         }
         if (declined.isEmpty()) {
@@ -828,6 +968,25 @@ public final class ArtemisMessages implements Messages {
                 done,
                 refs(subscription, node, declined),
                 declinedReason(action, declined.size()),
+                staysInSource(action));
+    }
+
+    private static BulkOutcome stopped(
+            NodeHandle node,
+            ResourceId subscription,
+            long done,
+            List<Long> declined,
+            List<Long> notDone,
+            int unknown,
+            BrokerException failure,
+            MessageAction action) {
+        return new BulkOutcome(
+                done,
+                refs(subscription, node, notDone),
+                reason(action, declined, failure),
+                FirstMove.end(failure),
+                unknown == 0 ? Count.exact(notDone.size()) : Count.estimate(notDone.size()),
+                unknown,
                 staysInSource(action));
     }
 
@@ -863,16 +1022,24 @@ public final class ArtemisMessages implements Messages {
         long done = 0;
         List<MessageRef> notDone = new ArrayList<>();
         String reason = "";
+        BulkEnd end = BulkEnd.COMPLETE;
+        Count left = Count.exact(0);
+        long unknown = 0;
         boolean mayRepeat = false;
         for (BulkOutcome o : outcomes) {
             mayRepeat |= o.mayRepeat();
             done += o.done();
+            unknown += o.unknown();
             notDone.addAll(o.notDone());
             if (reason.isEmpty()) {
                 reason = o.notDoneReason();
             }
+            if (end == BulkEnd.COMPLETE) {
+                end = o.end();
+            }
+            left = sum(left, o.left());
         }
-        return BulkOutcome.accounted(done, notDone, reason, mayRepeat);
+        return new BulkOutcome(done, notDone, reason, end, left, unknown, mayRepeat);
     }
 
     // ---- helpers ------------------------------------------------------------

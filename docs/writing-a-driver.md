@@ -38,7 +38,8 @@ A bulk action says whether a message may be in the source and in the target afte
 `false` only when the system guarantees it, with the reason in a comment.
 
 A bulk action on messages has two verbs. `MOVE_MESSAGES` moves the messages a caller chooses. `MOVE_FIRST_MESSAGES` moves the first
-ones, up to `Selection.maximum()`; refuse a maximum you cannot keep to. The `BulkOutcome` says `mayRepeat` whenever you do not know
+ones, up to `Selection.maximum()`; refuse a maximum you cannot keep to. A driver that declares both
+also keeps a maximum for the messages a filter chooses. The `BulkOutcome` says `mayRepeat` whenever you do not know
 that everything it counts as done has left the source.
 
 Every option your driver reads is declared in `schema()` as an `OptionSpec` (key, type, required, sensitive, default, allowed values,

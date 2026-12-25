@@ -21,6 +21,8 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import javax.management.MalformedObjectNameException;
+import javax.management.ObjectName;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -165,6 +167,37 @@ public final class Cluster {
         }
         queueMBeans.put(key, found.getFirst());
         return found.getFirst();
+    }
+
+    /** The names of the queues an address has on this node. */
+    public List<String> queuesOf(NodeHandle node, String address, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return client.search(ArtemisMBeans.queuesPattern(client.brokerName(deadline), address), deadline).stream()
+                .map(mbean -> key(mbean, "queue"))
+                .toList();
+    }
+
+    /** Whether a queue with this name is on the node, on any address. Asks the broker, not what is remembered. */
+    public boolean hasQueue(NodeHandle node, String name, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return !client.search(ArtemisMBeans.queuePattern(client.brokerName(deadline), name), deadline)
+                .isEmpty();
+    }
+
+    /** The MBeans of the diverts on this node. */
+    public List<String> diverts(NodeHandle node, Deadline deadline) {
+        JolokiaClient client = jolokia(node);
+        return client.search(ArtemisMBeans.divertsPattern(client.brokerName(deadline)), deadline);
+    }
+
+    /** What an MBean's name says for a key, such as {@code address}, without its quotes. */
+    static String key(String mbean, String key) {
+        try {
+            String value = ObjectName.getInstance(mbean).getKeyProperty(key);
+            return value.startsWith("\"") ? ObjectName.unquote(value) : value;
+        } catch (MalformedObjectNameException | RuntimeException e) {
+            throw new IllegalStateException("Not an MBean with the key " + key + ": " + mbean, e);
+        }
     }
 
     /** Forgets a queue's MBean after the broker said it is not registered: it was deleted or recreated. */

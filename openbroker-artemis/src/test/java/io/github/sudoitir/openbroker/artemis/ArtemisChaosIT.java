@@ -1,7 +1,12 @@
 package io.github.sudoitir.openbroker.artemis;
 
+import static org.assertj.core.api.Assertions.assertThat;
+
 import eu.rekawek.toxiproxy.Proxy;
 import eu.rekawek.toxiproxy.ToxiproxyClient;
+import io.github.sudoitir.openbroker.BrokerDrivers;
+import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.ClusterSpec;
 import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.ConnectRequest;
@@ -10,24 +15,40 @@ import io.github.sudoitir.openbroker.Credentials;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Timeouts;
+import io.github.sudoitir.openbroker.messaging.BulkEnd;
+import io.github.sudoitir.openbroker.messaging.BulkOutcome;
+import io.github.sudoitir.openbroker.messaging.Count;
+import io.github.sudoitir.openbroker.messaging.MessageAction;
+import io.github.sudoitir.openbroker.messaging.MessageBody;
 import io.github.sudoitir.openbroker.messaging.MessageFilter;
+import io.github.sudoitir.openbroker.messaging.OutboundMessage;
+import io.github.sudoitir.openbroker.messaging.Selection;
+import io.github.sudoitir.openbroker.messaging.SendTarget;
+import io.github.sudoitir.openbroker.messaging.Sender;
+import io.github.sudoitir.openbroker.messaging.SenderOptions;
 import io.github.sudoitir.openbroker.model.Attributes;
 import io.github.sudoitir.openbroker.model.KindId;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
+import io.github.sudoitir.openbroker.model.Scope;
 import io.github.sudoitir.openbroker.model.StandardAttributes;
+import io.github.sudoitir.openbroker.operation.Operation;
 import io.github.sudoitir.openbroker.spi.BrokerDriver;
 import io.github.sudoitir.openbroker.tck.ChaosTck;
 import io.github.sudoitir.openbroker.tck.TckChaos;
 import io.github.sudoitir.openbroker.tck.TckEnvironment;
 import java.io.IOException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 import org.testcontainers.containers.Network;
 import org.testcontainers.toxiproxy.ToxiproxyContainer;
 
@@ -194,6 +215,80 @@ class ArtemisChaosIT extends ChaosTck {
         };
     }
 
+    /** The broker moves one message in one step, so a fail-over in between leaves each in one of the queues, once. */
+    @Test
+    void aMoveCutShortByAFailOverKeepsEveryMessageOnce() throws Exception {
+        int count = 5_000;
+        ResourceId source = new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of("chaos.move.source"));
+        ResourceId target = new ResourceId(ArtemisKinds.QUEUE, ResourcePath.of("chaos.move.target"));
+        ensurePair();
+        ConnectRequest pair = request(
+                List.of(primary.spec(toxiproxy.getHost()), backup.spec(toxiproxy.getHost())),
+                Timeouts.fixed(Duration.ofSeconds(2), Duration.ofSeconds(60)));
+        try (BrokerDrivers drivers = BrokerDrivers.of(List.of(new ArtemisDriver()));
+                ClusterConnection connection = drivers.connect(pair)) {
+            for (ResourceId queue : List.of(source, target)) {
+                connection
+                        .operations()
+                        .execute(
+                                queue,
+                                new Operation.Create(environment().subscriptionAttributes(queue.name())),
+                                Scope.node(PRIMARY))
+                        .orThrow();
+            }
+            try (Sender sender = connection
+                    .transport()
+                    .orElseThrow()
+                    .sender(SendTarget.subscription(source), Scope.whole(), SenderOptions.defaults())) {
+                for (int i = 0; i < count; i++) {
+                    sender.send(OutboundMessage.of(MessageBody.of(new byte[16])));
+                }
+            }
+
+            CompletableFuture<BulkOutcome> move = CompletableFuture.supplyAsync(() -> connection
+                    .messages()
+                    .bulk(source, Scope.node(PRIMARY), Selection.first(count), new MessageAction.Move(target))
+                    .orThrow());
+            while (ready(connection, target, PRIMARY) < 100) {
+                assertThat(move).isNotDone();
+            }
+            primary.kill();
+            pairDisturbed = true;
+            BulkOutcome outcome = move.get(2, TimeUnit.MINUTES);
+
+            assertThat(outcome.done()).isBetween(100L, count - 1L);
+            assertThat(outcome.end()).isNotEqualTo(BulkEnd.COMPLETE);
+            assertThat(outcome.mayRepeat()).isFalse();
+            // The backup answers for its queues while it still loads their messages from the journal.
+            Instant latest = Instant.now().plusSeconds(120);
+            long moved = ready(connection, target, BACKUP);
+            long left = ready(connection, source, BACKUP);
+            while (moved + left < count && Instant.now().isBefore(latest)) {
+                Thread.sleep(500);
+                moved = ready(connection, target, BACKUP);
+                left = ready(connection, source, BACKUP);
+            }
+            assertThat(moved + left).as(moved + " moved, " + left + " left").isEqualTo(count);
+            assertThat(moved).isBetween(outcome.done(), outcome.done() + outcome.unknown());
+        }
+    }
+
+    /** How many messages the queue has on the node, or -1 while the node does not serve it. */
+    private static long ready(ClusterConnection connection, ResourceId queue, NodeId node) {
+        try {
+            return connection
+                                    .messages()
+                                    .count(queue, Scope.node(node), Optional.empty())
+                                    .orThrow()
+                                    .count()
+                            instanceof Count.Exact(long value)
+                    ? value
+                    : -1;
+        } catch (BrokerException e) {
+            return -1;
+        }
+    }
+
     private static Optional<ChaosBroker> member(NodeId node) {
         if (node.equals(SINGLE)) {
             return Optional.of(single);
@@ -267,11 +362,15 @@ class ArtemisChaosIT extends ChaosTck {
     }
 
     private static ConnectRequest request(List<NodeSpec> nodes) {
+        return request(nodes, Timeouts.fixed(Duration.ofSeconds(1), Duration.ofSeconds(2)));
+    }
+
+    private static ConnectRequest request(List<NodeSpec> nodes, Timeouts timeouts) {
         return new ConnectRequest(
                 "artemis",
                 ClusterSpec.ofNodes(nodes),
                 CredentialSource.of(Credentials.usernamePassword("artemis", "artemis")),
-                ConnectOptions.defaults().withTimeouts(Timeouts.fixed(Duration.ofSeconds(1), Duration.ofSeconds(2))));
+                ConnectOptions.defaults().withTimeouts(timeouts));
     }
 
     private static String policy(String role, String extra) {

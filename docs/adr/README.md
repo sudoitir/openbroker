@@ -60,3 +60,4 @@ Every decision of the project, in order. An accepted record is superseded, never
 - [0056](0056-a-queue-is-moved-by-consuming-and-publishing-with-a-stated-guarantee.md) A queue is moved by consuming and publishing, with a stated guarantee (adds to 0033)
 - [0057](0057-a-peek-is-its-own-call-and-states-what-it-does-to-the-messages.md) A peek is its own call and states what it does to the messages (adds to 0033)
 - [0058](0058-a-queue-is-empty-only-when-that-is-proven.md) A RabbitMQ queue is empty only when that is proven
+- [0059](0059-artemis-moves-the-first-messages-by-id.md) Artemis moves the first messages by their ids (adds to 0056)

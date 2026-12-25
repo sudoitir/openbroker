@@ -91,6 +91,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
@@ -789,6 +790,63 @@ public abstract class OpenBrokerTck {
         }
     }
 
+    /** A driver that moves chosen messages and the first ones also moves the first of the chosen ones. */
+    @Test
+    void aBoundedMoveOfWhatMatchesLeavesTheRest() {
+        assumeVerb(Verb.MOVE_FIRST_MESSAGES);
+        assumeVerb(Verb.MOVE_MESSAGES);
+        Transport transport = transport();
+        ResourceId source = createSubscription();
+        ResourceId target = createSubscription();
+        try {
+            for (int i = 0; i < 3; i++) {
+                sendNumbered(source, i);
+                connection
+                        .messages()
+                        .send(
+                                SendTarget.subscription(source),
+                                new OutboundMessage(
+                                        MessageHeaders.empty(),
+                                        Map.of(
+                                                "colour", PropertyValue.of("blue"),
+                                                "place", PropertyValue.of(String.valueOf(i))),
+                                        MessageBody.of(new byte[] {1}),
+                                        Map.of()));
+            }
+            Selection matching = new Selection.ByFilter(
+                    MessageFilter.portable("property.colour = 'blue'"), Optional.empty(), OptionalLong.of(2));
+            MessageAction move = new MessageAction.Move(target);
+
+            BulkPreview preview = connection.messages().preview(source, Scope.whole(), matching, move);
+            assertThat(preview.refused()).isFalse();
+            assertThat(preview.messages()).isIn(Count.exact(2), Count.estimate(2));
+
+            BulkOutcome outcome = connection
+                    .messages()
+                    .bulk(source, Scope.whole(), matching, move)
+                    .orThrow();
+            assertThat(outcome.done()).isEqualTo(2);
+            assertThat(outcome.end()).isEqualTo(BulkEnd.COMPLETE);
+            assertThat(take(transport, target))
+                    .extracting(m -> m.properties().get("place"))
+                    .containsExactly(PropertyValue.of("0"), PropertyValue.of("1"));
+
+            BulkOutcome rest = connection
+                    .messages()
+                    .bulk(source, Scope.whole(), matching, move)
+                    .orThrow();
+            assertThat(rest.done()).isEqualTo(1);
+            assertThat(rest.end()).isEqualTo(BulkEnd.SOURCE_EMPTY);
+            assertThat(take(transport, target))
+                    .extracting(m -> m.properties().get("place"))
+                    .containsExactly(PropertyValue.of("2"));
+            assertTheseMessages(take(transport, source), 0, 1, 2);
+        } finally {
+            delete(source);
+            delete(target);
+        }
+    }
+
     @Test
     void aMoveToAMissingTargetTakesNothing() {
         assumeVerb(Verb.MOVE_FIRST_MESSAGES);
@@ -843,13 +901,14 @@ public abstract class OpenBrokerTck {
                                 Map.of()));
     }
 
-    private static void assertTheseMessages(List<Message> messages, int... numbers) {
+    private void assertTheseMessages(List<Message> messages, int... numbers) {
         assertThat(messages).hasSize(numbers.length);
         for (int i = 0; i < numbers.length; i++) {
             Message message = messages.get(i);
             assertThat(new String(readAll(message), StandardCharsets.UTF_8)).isEqualTo("body " + numbers[i]);
             assertThat(message.headers().correlationId()).contains("c-" + numbers[i]);
-            assertThat(message.headers().contentType()).contains("text/plain");
+            assertThat(message.headers().contentType())
+                    .isEqualTo(env.carriesContentType() ? Optional.of("text/plain") : Optional.empty());
             assertThat(message.properties()).containsEntry("n", PropertyValue.of(String.valueOf(numbers[i])));
         }
     }

@@ -186,7 +186,7 @@ public final class BrowseRows {
         return cut;
     }
 
-    private static long num(JsonNode row, String field) {
+    static long num(JsonNode row, String field) {
         JsonNode v = row.get(field);
         if (v == null || v.isNull()) {
             return 0L;

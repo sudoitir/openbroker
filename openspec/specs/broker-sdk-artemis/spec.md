@@ -69,6 +69,54 @@ The driver SHALL read an address's routing types in every shape the broker retur
 - **WHEN** a consumer lists addresses on a real broker
 - **THEN** an anycast address reports point-to-point delivery
 
+### Requirement: A move keeps to its maximum
+The driver SHALL move the first messages of a queue, all or those that match a filter, up to a maximum, on one node. It SHALL NOT
+move more than the maximum, nor a scheduled message. Before it takes a message it SHALL refuse a target that can lose what
+is moved to it: a full policy of `DROP` or `FAIL`, a ring or last-value queue, a disabled queue, or a purge-on-no-consumers queue
+without a consumer. A maximum for any other action SHALL be refused with `UNIMPLEMENTED`.
+
+#### Scenario: Fewer ready messages than the maximum
+- **WHEN** five messages are to be moved from a queue with three ready and four scheduled ones
+- **THEN** three are moved, the move ends with `SOURCE_EMPTY`, and the four stay scheduled
+
+#### Scenario: The broker does not answer
+- **WHEN** the answer to one round of a move is lost
+- **THEN** the messages of that round are counted as unknown, not as moved or left
+
+### Requirement: No message is sent to where it can be lost
+The driver SHALL refuse a move, a copy, a dead-lettering or a retry, with a maximum or without and also of messages chosen by id,
+when a queue that the messages go to can lose them, before any message is taken. It SHALL refuse a dead-lettering when there is no
+dead-letter address, no queue on it that is sure to take and keep every message, or an exclusive divert on it. It SHALL refuse a retry when a
+queue that the messages came from is on another address by now, or has an exclusive divert before it.
+
+#### Scenario: The target drops messages when it is full
+- **WHEN** all messages of a queue are moved to one whose address is full with the policy `DROP`
+- **THEN** the move is refused with `DESTINATION_FULL`, and the messages are still in their queue
+
+#### Scenario: Every dead-letter queue has a filter
+- **WHEN** the messages of a queue are dead-lettered to an address whose queues all have a filter
+- **THEN** the action is refused, and the messages are still in their queue
+
+#### Scenario: The dead-letter queue to create is on another address
+- **WHEN** the broker creates dead-letter queues, and a queue with that name is on an address other than the dead-letter address
+- **THEN** the action is refused, and the messages are still in their queue
+
+#### Scenario: One of several dead-letter queues is unsafe
+- **WHEN** one multicast queue without a filter keeps every message, and another one is disabled
+- **THEN** the messages are dead-lettered, and the preview names the disabled queue
+
+#### Scenario: A chosen message is far back in the queue
+- **WHEN** message 250 of 300 came from an unsafe queue and is retried by id
+- **THEN** the retry is refused, and the message stays
+
+### Requirement: A retry names the messages it leaves in place
+The driver SHALL NOT count a message as retried that the broker left where it was, because its queue is gone or it has no origin. It
+SHALL list such messages as not done, name the missing queues, and retry the others.
+
+#### Scenario: A whole retry with a deleted queue among the origins
+- **WHEN** a dead-letter queue holds four messages from a queue that exists and five from one that was deleted
+- **THEN** the outcome is four done and `PARTIAL`, with the five listed as not done
+
 ### Requirement: A by-id action reports each id the broker did not act on
 
 A by-id move, copy, delete, retry or dead-letter SHALL count an id as done only when the broker answers `true` for it.
@@ -80,6 +128,11 @@ carries no original address). A refusal whose error text is empty SHALL name the
 
 - **WHEN** two messages are retried by id and the broker answers `true` for one and `false` for the other
 - **THEN** the outcome is one done, the other id is listed as not done, and the reason says the broker did not retry it
+
+#### Scenario: The answer to a batch is lost
+
+- **WHEN** the answer to the second of three batches never comes
+- **THEN** its messages are counted as unknown, and only those of the third are listed as not done
 
 #### Scenario: Every id declined
 
