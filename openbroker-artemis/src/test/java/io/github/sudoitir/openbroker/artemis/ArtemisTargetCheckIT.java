@@ -414,10 +414,7 @@ class ArtemisTargetCheckIT {
     void aDeadLetteringToAQueueThatTheBrokerCreatesLosesNothing(boolean toTheQueue) throws Exception {
         ResourceId source = queue(Map.of());
         String address = source.name() + ".dead";
-        settings(
-                source,
-                "{\"deadLetterAddress\":\"" + address
-                        + "\",\"autoCreateDeadLetterResources\":true,\"deadLetterQueuePrefix\":\"DLQ.\"}");
+        settings(source, createsDeadLetterQueueOn(address));
         if (toTheQueue) {
             send(source, 20, 10, Optional.empty());
         } else {
@@ -431,6 +428,40 @@ class ArtemisTargetCheckIT {
             assertThat(bulk(source, ALL, new MessageAction.DeadLetter()).done()).isEqualTo(20);
             assertThat(take(created, Integer.MAX_VALUE)).hasSize(20);
         }
+    }
+
+    /**
+     * The broker looks for its dead-letter queue by the name alone, so one on another address, such as an earlier
+     * dead-letter address, keeps it from creating one, and the messages have nowhere to go.
+     */
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void aDeadLetteringIsRefusedWhenTheQueueToCreateIsOnAnotherAddress(boolean chosen) throws Exception {
+        ResourceId source = queue(Map.of());
+        createQueue("DLQ." + source.name(), source.name() + ".earlier", "MULTICAST", "");
+        settings(source, createsDeadLetterQueueOn(source.name() + ".dead"));
+        produce(source, "core");
+
+        assertRefused(source, chosen ? chosen(source) : ALL, new MessageAction.DeadLetter());
+    }
+
+    /** The queue that the broker creates is made by the settings of its address. */
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"defaultPurgeOnNoConsumers\":true}",
+                "{\"defaultRingSize\":5}",
+                "{\"defaultLastValueQueue\":true}",
+                "{\"defaultLastValueKey\":\"n\"}"
+            })
+    void aDeadLetteringIsRefusedWhenTheQueueToCreateWouldLoseMessages(String defaults) throws Exception {
+        ResourceId source = queue(Map.of());
+        String address = source.name() + ".dead";
+        settings(source, createsDeadLetterQueueOn(address));
+        settings(address(address), defaults);
+        produce(source, "core");
+
+        assertRefused(source, ALL, new MessageAction.DeadLetter());
     }
 
     @ParameterizedTest
@@ -571,6 +602,11 @@ class ArtemisTargetCheckIT {
 
     private static String deadLetterTo(String address) {
         return "{\"deadLetterAddress\":\"" + address + "\",\"autoCreateDeadLetterResources\":false}";
+    }
+
+    private static String createsDeadLetterQueueOn(String address) {
+        return "{\"deadLetterAddress\":\"" + address
+                + "\",\"autoCreateDeadLetterResources\":true,\"deadLetterQueuePrefix\":\"DLQ.\"}";
     }
 
     private static void disable(ResourceId queue) {
