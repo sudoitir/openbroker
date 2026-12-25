@@ -21,6 +21,7 @@ import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
@@ -373,26 +374,64 @@ final class TargetCheck {
 
     /**
      * How many messages of the queue match. Up to 2.44 the broker looks at the first 200 messages only, or at as many as its
-     * address settings say, so it is asked whether there is one more match than it counted. When there is, the last match
-     * is searched for: each look reads the queue from the front, and there are as many as the length of the queue has
-     * binary digits. After half of the call's time the search ends without a number.
+     * address settings say, so it is asked whether there is one more match than it counted. When there is, and a second
+     * count does not explain it, the last match is searched for: each look reads the queue from the front, and there are
+     * as many as the length of the queue has binary digits. The search ends without a number when half of the call's time
+     * is used, and a look that is under way then when three quarters are.
      */
     Count count(String mbean, ResourceId queue, String selector) {
-        JsonNode value = single(JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector), queue)
-                .value();
-        long counted = value == null ? 0 : value.asLong();
-        if (selector.isEmpty() || !matches(mbean, queue, selector, counted + 1)) {
+        long counted = counted(mbean, queue, selector);
+        if (selector.isEmpty()) {
             return Count.exact(counted);
         }
         Clock clock = cluster.options().clock();
-        Duration enough = deadline.remaining(clock).dividedBy(2);
-        long low = counted + 1;
+        Duration left = deadline.remaining(clock);
+        Deadline enough = Deadline.after(left.dividedBy(2), clock);
+        // Sooner than the call's own, so that there is time to say what is known.
+        Deadline last = Deadline.after(left.multipliedBy(3).dividedBy(4), clock);
+        long[] atLeast = {counted};
+        try {
+            return new TargetCheck(cluster, node, last).search(mbean, queue, selector, atLeast, enough);
+        } catch (BrokerException e) {
+            // A request that is cut off by the deadline says that the broker did not answer.
+            if (e.status() != Status.DEADLINE_EXCEEDED && !last.expired(clock)) {
+                throw e;
+            }
+            return noTime(atLeast[0]);
+        }
+    }
+
+    private long counted(String mbean, ResourceId queue, String selector) {
+        JsonNode value = single(JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector), queue)
+                .value();
+        return value == null ? 0 : value.asLong();
+    }
+
+    private static Count noTime(long atLeast) {
+        return Count.unavailable("At least " + atLeast + " messages match. Up to 2.44 Artemis counts what matches among"
+                + " the first messages of a queue only, and there was no time to look at all of them.");
+    }
+
+    /** @param atLeast how many are known to match, which this raises as it goes */
+    private Count search(String mbean, ResourceId queue, String selector, long[] atLeast, Deadline enough) {
+        if (!matches(mbean, queue, selector, atLeast[0] + 1)) {
+            return Count.exact(atLeast[0]);
+        }
+        // One can have arrived since. A broker that stops at its page size never counts more than that.
+        long again = counted(mbean, queue, selector);
+        if (again > ArtemisMessages.PAGE_CAP) {
+            OptionalLong size = pageSize(mbean, queue);
+            if (size.isPresent() && again > size.getAsLong()) {
+                return Count.exact(again);
+            }
+        }
+        long low = Math.max(atLeast[0] + 1, again);
         long high =
                 attributes(mbean, queue, "MessageCount").path("MessageCount").asLong();
         while (low < high) {
-            if (deadline.remaining(clock).compareTo(enough) < 0) {
-                return Count.unavailable("At least " + low + " messages match. This Artemis counts what matches among"
-                        + " the first messages of a queue only, and there was no time to look at all of them.");
+            atLeast[0] = low;
+            if (enough.expired(cluster.options().clock())) {
+                return noTime(low);
             }
             long middle = low + (high - low + 1) / 2;
             if (matches(mbean, queue, selector, middle)) {
@@ -401,6 +440,7 @@ final class TargetCheck {
                 high = middle - 1;
             }
         }
+        atLeast[0] = low;
         // The queue can change between two looks. A page that has the last match and is not full is all of it in one
         // look.
         int size = 2;
@@ -409,6 +449,23 @@ final class TargetCheck {
         }
         int last = page(mbean, queue, selector, (int) (low / size) + 1, size).size();
         return last > 0 && last < size ? Count.exact(low / size * size + last) : Count.estimate(low);
+    }
+
+    /**
+     * How many messages the broker looks at for a count up to 2.44, or empty when the account may not read the address
+     * settings. They say it only when it is set.
+     */
+    OptionalLong pageSize(String mbean, ResourceId queue) {
+        try {
+            return OptionalLong.of(
+                    settings(mbean, queue).path("managementBrowsePageSize").asLong(ArtemisMessages.PAGE_CAP));
+        } catch (BrokerException e) {
+            // Jolokia gives the broker's refusal as any failed call, without a status of its own.
+            if (e.dispatch() != Dispatch.REJECTED || ErrorReasons.RESOURCE_GONE.equals(e.reason())) {
+                throw e;
+            }
+            return OptionalLong.empty();
+        }
     }
 
     /** Whether at least so many messages match. */

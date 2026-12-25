@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.github.sudoitir.openbroker.BrokerDrivers;
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.CallScope;
 import io.github.sudoitir.openbroker.ClusterConnection;
 import io.github.sudoitir.openbroker.ClusterSpec;
@@ -18,6 +19,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageField;
@@ -54,7 +56,11 @@ class CountTest {
     private volatile long counted;
     private volatile String groups = "{}";
     private volatile Duration pause = Duration.ZERO;
+    private volatile int slowFrom;
     private volatile int looks;
+    private volatile int counts;
+    private volatile long countedAgain = -1;
+    private volatile boolean settingsAllowed = true;
 
     private HttpServer server;
     private BrokerDrivers drivers;
@@ -109,6 +115,60 @@ class CountTest {
                         unavailable -> assertThat(unavailable.reason()).startsWith("At least "));
     }
 
+    @Test
+    void aLookThatOutlastsTheCallSaysWhatItKnows() {
+        matching = 700;
+        slowFrom = 4;
+        pause = Duration.ofSeconds(5);
+
+        Count count = ScopedValue.where(CallScope.DEADLINE, Deadline.after(Duration.ofSeconds(2), Clock.systemUTC()))
+                .call(this::count);
+
+        assertThat(count)
+                .isInstanceOfSatisfying(
+                        Count.Unavailable.class,
+                        unavailable -> assertThat(unavailable.reason()).startsWith("At least 501 "));
+    }
+
+    /** From 2.50 on the broker counts all, and one more message can arrive before the driver looks for it. */
+    @Test
+    void aMessageThatArrivesInBetweenIsNotSearchedFor() {
+        matching = 701;
+        counted = 700;
+        countedAgain = 701;
+
+        assertThat(count()).isEqualTo(Count.exact(701));
+        assertThat(looks).isEqualTo(1);
+    }
+
+    /** Without the page size a count above 200 proves nothing. */
+    @Test
+    void aCountWithoutTheRightToReadTheSettingsIsSearchedFor() {
+        matching = 900;
+        counted = 300;
+        settingsAllowed = false;
+
+        assertThat(count()).isEqualTo(Count.exact(900));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"200,true", "1000,false"})
+    void groupsAreCheckedWithoutTheRightToReadTheSettings(long all, boolean given) {
+        groups = "{\"a\":150,\"b\":50}";
+        matching = all;
+        settingsAllowed = false;
+
+        Partial<Map<String, Long>> found =
+                cluster.messages().countBy(queue(), Scope.whole(), MessageField.property("colour"));
+
+        assertThat(found.isComplete()).isEqualTo(given);
+        if (!given) {
+            assertThat(found.failures().values())
+                    .extracting(BrokerException::status)
+                    .containsExactly(Status.UNIMPLEMENTED);
+        }
+    }
+
     @ParameterizedTest
     @CsvSource(
             delimiter = '|',
@@ -156,7 +216,9 @@ class CountTest {
         } else if (request.contains("countMessages(java.lang.String,")) {
             value = groups;
         } else if (request.contains("countMessages(")) {
-            value = String.valueOf(counted);
+            value = String.valueOf(++counts > 1 && countedAgain >= 0 ? countedAgain : counted);
+        } else if (request.contains("AddressSettings") && !settingsAllowed) {
+            return "{\"status\":403,\"error_type\":\"java.lang.SecurityException\",\"error\":\"not allowed\"}";
         } else if (request.contains("AddressSettings")) {
             value = "\"{}\"";
         } else if (request.contains("MessageCount")) {
@@ -173,7 +235,7 @@ class CountTest {
     private String page(String request) {
         looks++;
         try {
-            Thread.sleep(pause);
+            Thread.sleep(looks < slowFrom ? Duration.ZERO : pause);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }

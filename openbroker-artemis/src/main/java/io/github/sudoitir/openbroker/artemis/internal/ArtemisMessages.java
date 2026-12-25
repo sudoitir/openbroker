@@ -56,6 +56,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.function.LongFunction;
 import java.util.function.Supplier;
 import javax.management.MalformedObjectNameException;
@@ -443,16 +444,14 @@ public final class ArtemisMessages implements Messages {
 
     /**
      * Whether the groups are of the first messages only. Up to 2.44 the broker stops at the number that a browse gives by
-     * default, so groups of exactly that many messages are cut short when there is one more message.
+     * default, so groups of exactly that many messages are cut short when there is one more message. An account that may
+     * not read that number is told so for any groups that are not of all messages.
      */
     private static boolean cutShort(
             TargetCheck targets, ResourceId subscription, String mbean, Map<String, Long> groups) {
         long looked = groups.values().stream().mapToLong(Long::longValue).sum();
-        return looked
-                        == targets.settings(mbean, subscription)
-                                .path("managementBrowsePageSize")
-                                .asLong(PAGE_CAP)
-                && targets.matches(mbean, subscription, "", looked + 1);
+        OptionalLong size = targets.pageSize(mbean, subscription);
+        return (size.isEmpty() || looked == size.getAsLong()) && targets.matches(mbean, subscription, "", looked + 1);
     }
 
     private static String headerProperty(String header) {

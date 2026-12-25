@@ -283,13 +283,23 @@ class TargetCheckTest {
 
     /** The broker would count it as retried when it is one of those that stay. */
     @Test
-    void aChosenMessageThatIsNotFoundIsRefusedWhenOthersStay() {
-        answer("[{\"messageID\":7}]").answer("[]").answer("[]");
+    void aChosenMessageThatIsNotFoundIsNamedAndTheOthersAreRetried() {
+        answer("[{\"messageID\":7}," + row(8, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer("[]")
+                .answer("[]")
+                .answer("[]")
+                .batch(1);
 
-        assertThatThrownBy(() -> bulk(chosen(7, 9), new MessageAction.Retry()))
-                .isInstanceOf(BrokerException.class)
-                .hasMessageContaining("was not found");
-        assertThat(server.received()).noneMatch(r -> r.body().contains("retryMessage"));
+        BulkOutcome outcome = bulk(chosen(7, 8, 9), new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(1);
+        assertThat(outcome.notDone()).extracting(MessageRef::position).containsExactly("7", "9");
+        assertThat(outcome.notDoneReason())
+                .contains("1 of the messages stay in the queue")
+                .contains("not found in the queue: taken, scheduled or held by a consumer");
+        assertThat(outcome.left()).isEqualTo(Count.estimate(2));
     }
 
     @Test
