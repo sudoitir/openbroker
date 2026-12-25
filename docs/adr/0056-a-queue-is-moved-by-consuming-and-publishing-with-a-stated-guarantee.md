@@ -135,6 +135,9 @@ apply to that queue at all, so its keys never count.
   RabbitMQ registers with a quorum queue before it first publishes to it, and when the queue is deleted at that moment, it can wait 65
   seconds for an answer (`net_ticktime` plus 5), and answers nothing meanwhile. The move then ends with `TARGET_GONE`, counts what it had
   in hand as unknown, and those messages come back to the source when the broker ends the channel.
+- `TARGET_GONE` is also the end when the target exists and its node is down: RabbitMQ answers 404 for both, and the reason of the outcome
+  says which it was, read from the reply text (`no queue` or, for example, `home node ... is down or inaccessible`). When RabbitMQ returned
+  a message as unroutable, nothing tells them apart, and the reason names both.
 - Expiry starts again in the target, because RabbitMQ does not say how long a message has waited.
 - Message references, filters, copies and deletes stay refused on RabbitMQ.
 

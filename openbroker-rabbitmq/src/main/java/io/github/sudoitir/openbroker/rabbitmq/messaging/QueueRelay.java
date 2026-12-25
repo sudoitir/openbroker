@@ -88,6 +88,9 @@ final class QueueRelay {
 
     private static final Count SOURCE_GONE = Count.unavailable(GONE);
     private static final String TARGET_GONE = "The target was deleted, or its node is down.";
+    private static final String TARGET_DELETED = "The target was deleted.";
+    private static final String TARGET_DOWN =
+            "The target exists and cannot be reached: its node is down, or it has stopped.";
 
     private static final String NO_ROOM = "The target has no room for more than this.";
     private static final int FIRST_WINDOW = 20;
@@ -696,10 +699,11 @@ final class QueueRelay {
         if (event != null) {
             heard = System.nanoTime();
         } else if (end == null && outstanding > 0 && System.nanoTime() - heard > SILENCE.toNanos()) {
-            silent = targetGone() && events.isEmpty();
+            String gone = targetGone();
+            silent = gone != null && events.isEmpty();
             heard = System.nanoTime();
-            if (silent) {
-                targetGone(TARGET_GONE);
+            if (gone != null && silent) {
+                targetGone(gone);
             }
         }
         return event;
@@ -724,8 +728,11 @@ final class QueueRelay {
         if (!held.isEmpty() && plan.nackReturns()) {
             channel().basicNack(held.lastKey(), true, true);
         }
-        if (end == BulkEnd.TARGET_REFUSED && targetGone()) {
-            targetGone(TARGET_GONE);
+        if (end == BulkEnd.TARGET_REFUSED) {
+            String gone = targetGone();
+            if (gone != null) {
+                targetGone(gone);
+            }
         }
         // Nothing proves to a quorum queue's channel that an acknowledgement arrived, whenever it was sent.
         boolean known = acknowledged == 0 || !plan.quorum();
@@ -764,36 +771,45 @@ final class QueueRelay {
     }
 
     /**
-     * Whether the target goes away after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
+     * Why the target cannot be reached, or null, after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
      * quorum queue while it is deleted. The error closes the connection, and the queue can still be there for a moment.
      */
-    private boolean targetGoes() {
+    private @Nullable String targetGoes() {
         Deadline settled = Deadline.after(DELETED, clock);
         while (!settled.expired(clock) && !deadline.expired(clock)) {
-            if (targetGone()) {
-                return true;
+            String gone = targetGone();
+            if (gone != null) {
+                return gone;
             }
             try {
                 Thread.sleep(100);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-                return false;
+                return null;
             }
         }
-        return false;
+        return null;
     }
 
-    /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
-    private boolean targetGone() {
+    /**
+     * Why the target cannot be reached, or null when it can, or when that cannot be asked. A quorum queue that is deleted
+     * refuses what it had not stored yet, as a full one does. RabbitMQ answers 404 for a queue whose node is down and for
+     * one that has stopped as well, and only the text tells them from a deleted one.
+     */
+    private @Nullable String targetGone() {
         try {
             new AmqpCalls(connections, clock)
                     .queueDeclarePassive(
                             plan.target().path().segments().getFirst(),
                             plan.target().name(),
                             deadline);
-            return false;
+            return null;
         } catch (BrokerException e) {
-            return e.status() == Status.NOT_FOUND;
+            if (e.status() != Status.NOT_FOUND) {
+                return null;
+            }
+            String text = e.getMessage();
+            return text != null && text.contains("(NOT_FOUND - no queue ") ? TARGET_DELETED : TARGET_DOWN;
         }
     }
 
@@ -863,12 +879,13 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         String text = because.getMessage() == null ? "The connection was lost." : because.getMessage();
-        boolean gone = INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) && targetGoes();
+        String gone =
+                INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) ? targetGoes() : null;
         return new BulkOutcome(
                 acknowledged,
                 List.of(),
-                gone ? TARGET_GONE : text,
-                gone ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
+                gone != null ? gone : text,
+                gone != null ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
                 Count.unavailable("The connection was lost before the source could be counted."),
                 unknown,
                 acknowledged + unknown > 0);

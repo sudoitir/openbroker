@@ -66,19 +66,22 @@ public final class AmqpCalls {
         Channel channel;
         try {
             channel = connection.createChannel();
-        } catch (IOException e) {
+        } catch (IOException | ShutdownSignalException e) {
             throw failure(e, resource);
+        }
+        if (channel == null) {
+            throw RabbitMqErrors.noChannel();
         }
         try {
             return work.run(channel);
-        } catch (IOException e) {
+        } catch (IOException | ShutdownSignalException e) {
             throw failure(e, resource);
         } finally {
             closeQuietly(channel);
         }
     }
 
-    private static BrokerException failure(IOException e, Optional<ResourceId> resource) {
+    private static BrokerException failure(Exception e, Optional<ResourceId> resource) {
         for (Throwable t = e; t != null; t = t.getCause()) {
             if (t instanceof ShutdownSignalException shutdown
                     && shutdown.getReason() instanceof AMQP.Channel.Close close) {

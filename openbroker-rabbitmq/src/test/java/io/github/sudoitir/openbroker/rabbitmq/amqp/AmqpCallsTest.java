@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.rabbitmq.client.AMQP;
+import com.rabbitmq.client.AlreadyClosedException;
 import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ShutdownSignalException;
@@ -102,6 +103,27 @@ class AmqpCallsTest {
         assertThatThrownBy(() -> calls.queueDeclarePassive("x", "q", later))
                 .isInstanceOfSatisfying(
                         BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.PERMISSION_DENIED));
+    }
+
+    @Test
+    void aConnectionWithoutAFreeChannelIsMapped() throws IOException {
+        when(connection.createChannel()).thenReturn(null);
+
+        assertThatThrownBy(() -> calls.queueDeclarePassive("/", "orders", later))
+                .isInstanceOfSatisfying(BrokerException.class, e -> {
+                    assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED);
+                    assertThat(e.dispatch()).isEqualTo(Dispatch.NOT_SENT);
+                });
+    }
+
+    @Test
+    void aConnectionThatIsClosedIsMapped() throws IOException {
+        when(connection.createChannel())
+                .thenThrow(new AlreadyClosedException(new ShutdownSignalException(true, true, null, connection)));
+
+        assertThatThrownBy(() -> calls.queueDeclarePassive("/", "orders", later))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.UNAVAILABLE));
     }
 
     @Test

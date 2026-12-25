@@ -445,6 +445,17 @@ public final class RabbitMqErrors {
         return node == null ? failure : failure.at(node);
     }
 
+    /** The failure when the connection has as many channels open as the client and the broker agreed on. */
+    public static BrokerException noChannel() {
+        return build(
+                Status.RESOURCE_EXHAUSTED,
+                Status.RESOURCE_EXHAUSTED.name(),
+                Dispatch.NOT_SENT,
+                Map.of(),
+                "The connection to RabbitMQ has no free channel: its limit is reached.",
+                null);
+    }
+
     private static BrokerException build(
             Status status,
             String reason,
