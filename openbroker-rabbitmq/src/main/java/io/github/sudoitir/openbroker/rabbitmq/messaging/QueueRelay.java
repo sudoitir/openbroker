@@ -70,6 +70,9 @@ final class QueueRelay {
     /** How long the source may take to answer. */
     private static final Duration ANSWER = Duration.ofSeconds(1);
 
+    /** How long nothing may be heard of publishes on their way before it is asked whether the target is still there. */
+    private static final Duration SILENCE = Duration.ofSeconds(1);
+
     /** How long a queue that is being deleted can still be seen. */
     private static final Duration DELETED = Duration.ofSeconds(3);
 
@@ -85,6 +88,9 @@ final class QueueRelay {
 
     private static final Count SOURCE_GONE = Count.unavailable(GONE);
     private static final String TARGET_GONE = "The target was deleted, or its node is down.";
+    private static final String TARGET_DELETED = "The target was deleted.";
+    private static final String TARGET_DOWN =
+            "The target exists and cannot be reached: its node is down, or it has stopped.";
 
     private static final String NO_ROOM = "The target has no room for more than this.";
     private static final int FIRST_WINDOW = 20;
@@ -168,6 +174,14 @@ final class QueueRelay {
     private long largest;
 
     private long outstanding;
+    /** When the last event arrived. */
+    private long heard = System.nanoTime();
+    /**
+     * Whether the channel answers nothing any more. The broker's channel registers with a quorum queue before it publishes
+     * to it, and when it does so while the queue is deleted, it can wait for more than a minute; a call on it would too.
+     */
+    private boolean silent;
+
     private long bytesLeft;
     /** The number of the first message the broker returned, and how many it returned. */
     private long firstReturned = Long.MAX_VALUE;
@@ -206,6 +220,9 @@ final class QueueRelay {
                 result.complete(work());
             } catch (RuntimeException | Error e) {
                 result.completeExceptionally(e);
+            }
+            if (silent) {
+                close();
             }
         });
         boolean interrupted = false;
@@ -253,7 +270,9 @@ final class QueueRelay {
             Thread.currentThread().interrupt();
             outcome = lost(e);
         } finally {
-            close();
+            if (!silent) {
+                close();
+            }
         }
         BrokerException cause = failure;
         if (cause != null && outcome.done() == 0 && outcome.unknown() == 0) {
@@ -293,6 +312,10 @@ final class QueueRelay {
             while (end == null && delivered < limit && !drained && !resizes()) {
                 drained = drained();
                 checkTime();
+            }
+            if (end == null) {
+                // First, because a call would wait with a channel that is silent.
+                awaitPublished();
             }
             if (end == null) {
                 cancel();
@@ -340,7 +363,7 @@ final class QueueRelay {
 
     /** Handles the next event; true when none came, all is confirmed and the source has nothing ready. */
     private boolean drained() throws IOException, InterruptedException {
-        Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+        Event event = next();
         if (event != null) {
             handle(event);
             acknowledgeConfirmed(Math.max(1, prefetch / 2));
@@ -651,7 +674,7 @@ final class QueueRelay {
             } else if (System.nanoTime() - quietSince > patience.toNanos()) {
                 return;
             }
-            Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+            Event event = next();
             if (event != null) {
                 handle(event);
                 quietSince = System.nanoTime();
@@ -659,8 +682,40 @@ final class QueueRelay {
         }
     }
 
+    /** Handles events until every publish so far is confirmed. */
+    private void awaitPublished() throws IOException, InterruptedException {
+        while (end == null && outstanding > 0) {
+            Event event = next();
+            if (event != null) {
+                handle(event);
+            }
+            checkTime();
+        }
+    }
+
+    /** The next event, or null when none comes for a moment. Ends the move when it finds that the target is gone. */
+    private @Nullable Event next() throws InterruptedException {
+        Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+        if (event != null) {
+            heard = System.nanoTime();
+        } else if (end == null && outstanding > 0 && System.nanoTime() - heard > SILENCE.toNanos()) {
+            String gone = targetGone();
+            silent = gone != null && events.isEmpty();
+            heard = System.nanoTime();
+            if (gone != null && silent) {
+                targetGone(gone);
+            }
+        }
+        return event;
+    }
+
     /** Stopped before the end: waits for the confirms on the way, acknowledges what is moved and gives the rest back. */
     private BulkOutcome stop() throws IOException, InterruptedException {
+        if (silent) {
+            Count left =
+                    Count.unavailable("What was in hand comes back to the source when the broker ends the channel.");
+            return outcome(BulkEnd.TARGET_GONE, left, inHand(), true);
+        }
         cancel();
         awaitConfirms(LAST_CONFIRMS);
         acknowledgeMoved();
@@ -673,8 +728,11 @@ final class QueueRelay {
         if (!held.isEmpty() && plan.nackReturns()) {
             channel().basicNack(held.lastKey(), true, true);
         }
-        if (end == BulkEnd.TARGET_REFUSED && targetGone()) {
-            targetGone(TARGET_GONE);
+        if (end == BulkEnd.TARGET_REFUSED) {
+            String gone = targetGone();
+            if (gone != null) {
+                targetGone(gone);
+            }
         }
         // Nothing proves to a quorum queue's channel that an acknowledgement arrived, whenever it was sent.
         boolean known = acknowledged == 0 || !plan.quorum();
@@ -713,36 +771,45 @@ final class QueueRelay {
     }
 
     /**
-     * Whether the target goes away after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
+     * Why the target cannot be reached, or null, after an internal error, which is how RabbitMQ 3.13 answers a publish that meets a
      * quorum queue while it is deleted. The error closes the connection, and the queue can still be there for a moment.
      */
-    private boolean targetGoes() {
+    private @Nullable String targetGoes() {
         Deadline settled = Deadline.after(DELETED, clock);
         while (!settled.expired(clock) && !deadline.expired(clock)) {
-            if (targetGone()) {
-                return true;
+            String gone = targetGone();
+            if (gone != null) {
+                return gone;
             }
             try {
                 Thread.sleep(100);
             } catch (InterruptedException _) {
                 Thread.currentThread().interrupt();
-                return false;
+                return null;
             }
         }
-        return false;
+        return null;
     }
 
-    /** A quorum queue that is deleted refuses what it had not stored yet, as a full one does. */
-    private boolean targetGone() {
+    /**
+     * Why the target cannot be reached, or null when it can, or when that cannot be asked. A quorum queue that is deleted
+     * refuses what it had not stored yet, as a full one does. RabbitMQ answers 404 for a queue whose node is down and for
+     * one that has stopped as well, and only the text tells them from a deleted one.
+     */
+    private @Nullable String targetGone() {
         try {
             new AmqpCalls(connections, clock)
                     .queueDeclarePassive(
                             plan.target().path().segments().getFirst(),
                             plan.target().name(),
                             deadline);
-            return false;
+            return null;
         } catch (BrokerException e) {
-            return e.status() == Status.NOT_FOUND;
+            if (e.status() != Status.NOT_FOUND) {
+                return null;
+            }
+            String text = e.getMessage();
+            return text != null && text.contains("(NOT_FOUND - no queue ") ? TARGET_DELETED : TARGET_DOWN;
         }
     }
 
@@ -790,16 +857,18 @@ final class QueueRelay {
                 acknowledged, List.of(), reason, why, left, unknown, mayRepeat && acknowledged + unknown > 0);
     }
 
+    /** Of the messages in hand, how many were published. Without the channel none of them can be acknowledged. */
+    private long inHand() {
+        return held.values().stream()
+                .filter(message -> message.state == State.SENT || message.state == State.CONFIRMED)
+                .count();
+    }
+
     /** The channel is gone. The broker gives back what was not acknowledged, whether or not the target has it. */
     private BulkOutcome lost(Exception cause) {
         BrokerException because = LinkEnv.failure(cause, Optional.empty());
         failure = because;
-        long unknown = 0;
-        for (Held message : held.values()) {
-            if (message.state == State.SENT || message.state == State.CONFIRMED) {
-                unknown++;
-            }
-        }
+        long unknown = inHand();
         boolean confirmed = held.values().stream().anyMatch(message -> message.state == State.CONFIRMED);
         if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0 && !confirmed) {
             // The account may not read the source or publish to the target, so the broker took none of them.
@@ -810,12 +879,13 @@ final class QueueRelay {
             return outcome(BulkEnd.SOURCE_GONE, SOURCE_GONE, unknown, true);
         }
         String text = because.getMessage() == null ? "The connection was lost." : because.getMessage();
-        boolean gone = INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) && targetGoes();
+        String gone =
+                INTERNAL_ERROR.equals(because.info().metadata().get(RabbitMqErrors.REPLY_CODE)) ? targetGoes() : null;
         return new BulkOutcome(
                 acknowledged,
                 List.of(),
-                gone ? TARGET_GONE : text,
-                gone ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
+                gone != null ? gone : text,
+                gone != null ? BulkEnd.TARGET_GONE : BulkEnd.LINK_LOST,
                 Count.unavailable("The connection was lost before the source could be counted."),
                 unknown,
                 acknowledged + unknown > 0);

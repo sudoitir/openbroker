@@ -405,6 +405,90 @@ class QueueRelayTest {
         verify(channel, times(2)).basicPublish(anyString(), anyString(), anyBoolean(), any(), any());
     }
 
+    /**
+     * A channel that publishes to a quorum queue while it is deleted can wait for the queue longer than a minute, and
+     * answers nothing until then: neither a confirm nor a cancel.
+     */
+    /** The question needs a channel of its own, and the connection has none left. */
+    @Test
+    void aMoveThatCannotAskForItsTargetKeepsItsCounts() throws Exception {
+        deliver(5);
+        onPublish(n -> {
+            if (n <= 2) {
+                confirmed.handle(n, false);
+            }
+        });
+        Connection connection = connections.connection("/", null);
+        when(connection.createChannel()).thenReturn(channel, (Channel) null);
+
+        BulkOutcome outcome = move(5, 2, OptionalLong.empty(), Duration.ofSeconds(4));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.DEADLINE);
+        assertThat(outcome.done() + outcome.unknown()).isEqualTo(5);
+        assertThat(outcome.unknown()).isGreaterThanOrEqualTo(3);
+    }
+
+    /** RabbitMQ answers 404 for a queue that is there and cannot be reached, too. */
+    @Test
+    void aTargetOnANodeThatIsDownIsNotCalledDeleted() throws Exception {
+        deliver(5);
+        onPublish(n -> {});
+        Channel other = mock(Channel.class);
+        when(other.queueDeclarePassive("target"))
+                .thenThrow(new IOException(new ShutdownSignalException(
+                        false,
+                        false,
+                        new AMQImpl.Channel.Close(
+                                404,
+                                "NOT_FOUND - home node 'rabbit@b' of durable queue 'target' in vhost '/' is down or inaccessible",
+                                50,
+                                10),
+                        null)));
+        Connection connection = connections.connection("/", null);
+        when(connection.createChannel()).thenReturn(channel, other);
+
+        BulkOutcome outcome = move(5, 2, OptionalLong.empty(), Duration.ofSeconds(20));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.TARGET_GONE);
+        assertThat(outcome.notDoneReason()).contains("exists").doesNotContain("deleted");
+    }
+
+    @Test
+    void aTargetThatIsGoneWhileTheChannelIsSilentEndsTheMove() throws Exception {
+        deliver(5);
+        onPublish(n -> {
+            if (n <= 2) {
+                confirmed.handle(n, false);
+            }
+        });
+        CountDownLatch never = new CountDownLatch(1);
+        doAnswer(call -> never.await(1, TimeUnit.MINUTES)).when(channel).basicCancel("tag");
+        doAnswer(call -> never.await(1, TimeUnit.MINUTES)).when(channel).close();
+        Channel other = mock(Channel.class);
+        when(other.queueDeclarePassive("target")).thenThrow(new IOException(notFound()));
+        Connection connection = connections.connection("/", null);
+        when(connection.createChannel()).thenReturn(channel, other);
+        long start = System.nanoTime();
+
+        BulkOutcome outcome = move(5, 2, OptionalLong.empty(), Duration.ofSeconds(20));
+
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(8));
+        assertThat(outcome.end()).isEqualTo(BulkEnd.TARGET_GONE);
+        assertThat(outcome.done() + outcome.unknown()).isEqualTo(5);
+        assertThat(outcome.unknown()).isGreaterThanOrEqualTo(3);
+        assertThat(outcome.mayRepeat()).isTrue();
+        assertThat(outcome.notDoneReason()).isEqualTo("The target was deleted.");
+        never.countDown();
+    }
+
+    private static ShutdownSignalException notFound() {
+        return new ShutdownSignalException(
+                false,
+                false,
+                new AMQImpl.Channel.Close(404, "NOT_FOUND - no queue 'target' in vhost '/'", 50, 10),
+                null);
+    }
+
     /** The clock can be set back during a move, and then the deadline alone does not stop the abandoned thread. */
     @Test
     void anAbandonedMovePublishesNothingMoreWhenTheClockWasSetBack() throws Exception {
