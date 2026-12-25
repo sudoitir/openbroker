@@ -309,4 +309,35 @@ class RabbitMqReceiverTest {
         verify(channel(0)).close();
         assertThat(new AtomicInteger()).hasValue(0);
     }
+
+    @Test
+    void aConnectionWithoutAFreeChannelFailsTheOpen() throws Exception {
+        when(fixtures.connection.createChannel()).thenReturn(null);
+
+        assertThatThrownBy(() -> open(ReceiverOptions.consume()))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED));
+    }
+
+    /** What was delivered before went back to the queue with its channel, so nothing is lost while there is none. */
+    @Test
+    void aLinkThatFindsNoFreeChannelIsReopenedLater() throws Exception {
+        open(ReceiverOptions.consume());
+        Message before = received(5);
+        ArgumentCaptor<ShutdownListener> shutdown = ArgumentCaptor.forClass(ShutdownListener.class);
+        verify(channel(0)).addShutdownListener(shutdown.capture());
+        Channel second = mock(Channel.class);
+        when(second.isOpen()).thenReturn(true);
+        when(fixtures.connection.createChannel()).thenReturn(null, null, second);
+        CountDownLatch reopened = MessagingFixtures.awaiting(fixtures.env, LinkState.OPEN);
+
+        shutdown.getValue()
+                .shutdownCompleted(new ShutdownSignalException(
+                        false, false, new AMQImpl.Channel.Close(320, "forced", 0, 0), null));
+        MessagingFixtures.await(reopened);
+
+        consumer(second, false);
+        stale(() -> receiver.settle(before, Disposition.accept()));
+        assertThat(receiver.receive(1, SHORT)).isEmpty();
+    }
 }

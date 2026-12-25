@@ -17,6 +17,7 @@ import static org.mockito.Mockito.when;
 
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.CancelCallback;
+import com.rabbitmq.client.Channel;
 import com.rabbitmq.client.ConsumerShutdownSignalCallback;
 import com.rabbitmq.client.DeliverCallback;
 import com.rabbitmq.client.Return;
@@ -24,6 +25,7 @@ import com.rabbitmq.client.ReturnCallback;
 import com.rabbitmq.client.impl.AMQImpl;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterSpec;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.BrowsePage;
@@ -606,5 +608,18 @@ class RabbitMqMessagesTest {
         new RabbitMqMessages(m.cluster, m.connections).close();
 
         verify(m.connections).close();
+    }
+
+    @Test
+    void aSendWithoutAFreeChannelIsNotSent() throws Exception {
+        MessagingMocks m = mocks(MessagingMocks.WITH_DATA);
+        when(m.channel.queueDeclarePassive("orders")).thenReturn(new AMQImpl.Queue.DeclareOk("orders", 0, 0));
+        when(m.connection.createChannel()).thenReturn(m.channel, (Channel) null);
+        RabbitMqMessages messages = new RabbitMqMessages(m.cluster, m.connections);
+
+        BrokerException e = failure(() -> messages.send(SendTarget.subscription(CLASSIC), Scope.whole(), HELLO));
+
+        assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED);
+        assertThat(e.dispatch()).isEqualTo(Dispatch.NOT_SENT);
     }
 }

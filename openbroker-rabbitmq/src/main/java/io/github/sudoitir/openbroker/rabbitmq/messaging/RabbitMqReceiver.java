@@ -25,6 +25,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import io.github.sudoitir.openbroker.support.messaging.LinkSupervisor;
 import java.io.IOException;
@@ -167,7 +168,7 @@ final class RabbitMqReceiver implements Receiver {
         Connection connection = env.connections().connection(vhost, env.deadline());
         Channel channel = null;
         try {
-            channel = connection.createChannel();
+            channel = AmqpCalls.open(connection, Optional.of(subscription));
             channel.addShutdownListener(cause -> lost(number, cause));
             channel.basicQos(Math.min(options.flow().maxUnsettled(), MAX_QOS));
             channel.basicConsume(

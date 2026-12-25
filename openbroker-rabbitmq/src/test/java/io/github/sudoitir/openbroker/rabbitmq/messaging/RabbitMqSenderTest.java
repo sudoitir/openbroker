@@ -21,6 +21,7 @@ import com.rabbitmq.client.ShutdownListener;
 import com.rabbitmq.client.ShutdownSignalException;
 import com.rabbitmq.client.impl.AMQImpl;
 import io.github.sudoitir.openbroker.BrokerException;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.messaging.Guarantee;
@@ -278,5 +279,40 @@ class RabbitMqSenderTest {
         sender.close();
         assertThat(sender.state()).isEqualTo(LinkState.CLOSED);
         verify(link(0)).close();
+    }
+
+    @Test
+    void aConnectionWithoutAFreeChannelFailsTheOpen() throws Exception {
+        Channel passive = mock(Channel.class);
+        when(fixtures.connection.createChannel()).thenReturn(passive, (Channel) null);
+        SendTarget target = SendTarget.subscription(QUEUE);
+        SenderOptions defaults = SenderOptions.defaults();
+
+        assertThatThrownBy(() -> open(target, defaults)).isInstanceOfSatisfying(BrokerException.class, e -> {
+            assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED);
+            assertThat(e.dispatch()).isEqualTo(Dispatch.NOT_SENT);
+        });
+    }
+
+    @Test
+    void aMessageWaitsWhileThereIsNoFreeChannel() throws Exception {
+        open(SendTarget.subscription(QUEUE), SenderOptions.defaults());
+        Channel first = link(0);
+        org.mockito.Mockito.doThrow(new IOException("broken"))
+                .when(first)
+                .basicPublish(any(), any(), anyBoolean(), any(), any());
+        Channel passive = mock(Channel.class);
+        Channel second = mock(Channel.class);
+        when(second.isOpen()).thenReturn(true);
+        when(second.getNextPublishSeqNo()).thenReturn(1L);
+        when(fixtures.connection.createChannel()).thenReturn(null, passive, null, passive, second);
+
+        CompletionStage<SendReceipt> receipt = offered(message("m1"));
+
+        verify(second, timeout(10_000)).basicPublish(any(), any(), anyBoolean(), any(), any());
+        assertThat(receipt.toCompletableFuture()).isNotDone();
+        ack(second).handle(1, false);
+        assertThat(receipt.toCompletableFuture().get(10, TimeUnit.SECONDS).messageId())
+                .contains("m1");
     }
 }

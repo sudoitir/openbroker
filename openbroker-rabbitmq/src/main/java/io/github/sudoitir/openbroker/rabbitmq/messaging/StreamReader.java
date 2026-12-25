@@ -1,7 +1,6 @@
 package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import com.rabbitmq.client.Channel;
-import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.Delivery;
 import com.rabbitmq.client.ShutdownSignalException;
 import io.github.sudoitir.openbroker.BrokerException;
@@ -31,6 +30,7 @@ import io.github.sudoitir.openbroker.rabbitmq.admin.QueueKinds;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.PooledAmqpConnections;
@@ -328,13 +328,7 @@ final class StreamReader implements Receiver {
             long end,
             long hint,
             Deadline deadline) {
-        Connection connection = connections.connection(vhost, deadline);
-        Channel channel;
-        try {
-            channel = connection.createChannel();
-        } catch (IOException e) {
-            throw RabbitMqErrors.fromIo(e, false);
-        }
+        Channel channel = AmqpCalls.open(connections.connection(vhost, deadline), Optional.of(stream));
         BlockingQueue<Event> events = new LinkedBlockingQueue<>();
         try {
             channel.basicQos(Math.min(limit, MAX_PREFETCH));

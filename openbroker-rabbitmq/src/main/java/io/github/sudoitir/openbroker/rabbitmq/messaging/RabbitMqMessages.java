@@ -2,7 +2,6 @@ package io.github.sudoitir.openbroker.rabbitmq.messaging;
 
 import com.rabbitmq.client.AMQP;
 import com.rabbitmq.client.Channel;
-import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ShutdownSignalException;
 import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.ClusterSpec;
@@ -269,13 +268,7 @@ public final class RabbitMqMessages implements Messages, AutoCloseable {
             byte[] body,
             ResourceId destination,
             Deadline deadline) {
-        Connection connection = connections.connection(vhost, deadline);
-        Channel channel;
-        try {
-            channel = connection.createChannel();
-        } catch (IOException e) {
-            throw RabbitMqErrors.fromIo(e, false);
-        }
+        Channel channel = AmqpCalls.open(connections.connection(vhost, deadline), Optional.of(destination));
         AtomicBoolean returned = new AtomicBoolean();
         try {
             channel.confirmSelect();
