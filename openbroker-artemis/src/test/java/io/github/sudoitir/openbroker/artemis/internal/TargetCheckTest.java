@@ -287,6 +287,7 @@ class TargetCheckTest {
         answer("[{\"messageID\":7}," + row(8, "t", "t") + "]")
                 .target(SAFE, "{}")
                 .answer("[]")
+                .answer(hidden(0, 0))
                 .answer("[]")
                 .answer("[]")
                 .answer("[]")
@@ -303,11 +304,13 @@ class TargetCheckTest {
     }
 
     /** A browse shows no message that is scheduled or held by a consumer, so nothing says where that one came from. */
-    @Test
-    void aChosenMessageThatCannotBeSeenIsNotRetriedUnchecked() {
+    @ParameterizedTest
+    @CsvSource({"1,0", "0,1"})
+    void aChosenMessageThatCannotBeSeenIsNotRetriedUnchecked(int scheduled, int delivering) {
         answer("[" + row(8, "t", "t") + "]")
                 .target(SAFE, "{}")
                 .answer("[]")
+                .answer(hidden(scheduled, delivering))
                 .answer("[]")
                 .answer("[" + row(8, "t", "t") + "]")
                 .batch(1);
@@ -320,6 +323,37 @@ class TargetCheckTest {
         assertThat(server.received().getLast().body())
                 .contains("retryMessage(long)")
                 .doesNotContain("[9]");
+    }
+
+    /** It can have been given to a consumer while the origins were looked for. */
+    @Test
+    void aMessageThatWentOutOfSightMeanwhileIsNotRetriedUnchecked() {
+        answer("[" + row(8, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer(hidden(0, 0))
+                .answer("[]")
+                .answer(hidden(0, 1))
+                .answer("[" + row(8, "t", "t") + "]")
+                .batch(1);
+
+        assertThat(bulk(chosen(8, 9), new MessageAction.Retry()).notDone())
+                .extracting(MessageRef::position)
+                .containsExactly("9");
+    }
+
+    /** Then every message was seen and is safe. Looking for one page by page takes too long in a long queue. */
+    @Test
+    void aChosenMessageFarBackIsNotLookedForWhenTheQueueHidesNone() {
+        answer("[" + row(8, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer(hidden(0, 0))
+                .answer("[]")
+                .answer(hidden(0, 0))
+                .batch(2);
+
+        assertThat(bulk(chosen(8, 9), new MessageAction.Retry()).done()).isEqualTo(2);
     }
 
     @Test
@@ -441,6 +475,10 @@ class TargetCheckTest {
         return new Selection.ById(LongStream.of(ids)
                 .mapToObj(id -> new MessageRef(SOURCE, Shard.node(NodeId.of("n1")), String.valueOf(id)))
                 .collect(Collectors.toSet()));
+    }
+
+    private static String hidden(int scheduled, int delivering) {
+        return "{\"ScheduledCount\":" + scheduled + ",\"DeliveringCount\":" + delivering + "}";
     }
 
     private static String row(long id, String queue, String address) {
