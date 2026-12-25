@@ -131,6 +131,10 @@ apply to that queue at all, so its keys never count.
 - A move is as fast as consuming and publishing, a few thousand messages per second, and it ends with the call. It is not
   resumed: the caller starts another one for the rest.
 - An interrupted move of a quorum queue uses up one delivery of the messages it held.
+- When nothing is heard of a publish for a second, the driver asks on another channel whether the target is still there. A channel of
+  RabbitMQ registers with a quorum queue before it first publishes to it, and when the queue is deleted at that moment, it can wait 65
+  seconds for an answer (`net_ticktime` plus 5), and answers nothing meanwhile. The move then ends with `TARGET_GONE`, counts what it had
+  in hand as unknown, and those messages come back to the source when the broker ends the channel.
 - Expiry starts again in the target, because RabbitMQ does not say how long a message has waited.
 - Message references, filters, copies and deletes stay refused on RabbitMQ.
 

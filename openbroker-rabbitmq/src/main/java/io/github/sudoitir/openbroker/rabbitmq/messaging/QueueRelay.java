@@ -70,6 +70,9 @@ final class QueueRelay {
     /** How long the source may take to answer. */
     private static final Duration ANSWER = Duration.ofSeconds(1);
 
+    /** How long nothing may be heard of publishes on their way before it is asked whether the target is still there. */
+    private static final Duration SILENCE = Duration.ofSeconds(1);
+
     /** How long a queue that is being deleted can still be seen. */
     private static final Duration DELETED = Duration.ofSeconds(3);
 
@@ -168,6 +171,14 @@ final class QueueRelay {
     private long largest;
 
     private long outstanding;
+    /** When the last event arrived. */
+    private long heard = System.nanoTime();
+    /**
+     * Whether the channel answers nothing any more. The broker's channel registers with a quorum queue before it publishes
+     * to it, and when it does so while the queue is deleted, it can wait for more than a minute; a call on it would too.
+     */
+    private boolean silent;
+
     private long bytesLeft;
     /** The number of the first message the broker returned, and how many it returned. */
     private long firstReturned = Long.MAX_VALUE;
@@ -206,6 +217,9 @@ final class QueueRelay {
                 result.complete(work());
             } catch (RuntimeException | Error e) {
                 result.completeExceptionally(e);
+            }
+            if (silent) {
+                close();
             }
         });
         boolean interrupted = false;
@@ -253,7 +267,9 @@ final class QueueRelay {
             Thread.currentThread().interrupt();
             outcome = lost(e);
         } finally {
-            close();
+            if (!silent) {
+                close();
+            }
         }
         BrokerException cause = failure;
         if (cause != null && outcome.done() == 0 && outcome.unknown() == 0) {
@@ -293,6 +309,10 @@ final class QueueRelay {
             while (end == null && delivered < limit && !drained && !resizes()) {
                 drained = drained();
                 checkTime();
+            }
+            if (end == null) {
+                // First, because a call would wait with a channel that is silent.
+                awaitPublished();
             }
             if (end == null) {
                 cancel();
@@ -340,7 +360,7 @@ final class QueueRelay {
 
     /** Handles the next event; true when none came, all is confirmed and the source has nothing ready. */
     private boolean drained() throws IOException, InterruptedException {
-        Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+        Event event = next();
         if (event != null) {
             handle(event);
             acknowledgeConfirmed(Math.max(1, prefetch / 2));
@@ -651,7 +671,7 @@ final class QueueRelay {
             } else if (System.nanoTime() - quietSince > patience.toNanos()) {
                 return;
             }
-            Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+            Event event = next();
             if (event != null) {
                 handle(event);
                 quietSince = System.nanoTime();
@@ -659,8 +679,39 @@ final class QueueRelay {
         }
     }
 
+    /** Handles events until every publish so far is confirmed. */
+    private void awaitPublished() throws IOException, InterruptedException {
+        while (end == null && outstanding > 0) {
+            Event event = next();
+            if (event != null) {
+                handle(event);
+            }
+            checkTime();
+        }
+    }
+
+    /** The next event, or null when none comes for a moment. Ends the move when it finds that the target is gone. */
+    private @Nullable Event next() throws InterruptedException {
+        Event event = events.poll(IDLE.toMillis(), TimeUnit.MILLISECONDS);
+        if (event != null) {
+            heard = System.nanoTime();
+        } else if (end == null && outstanding > 0 && System.nanoTime() - heard > SILENCE.toNanos()) {
+            silent = targetGone() && events.isEmpty();
+            heard = System.nanoTime();
+            if (silent) {
+                targetGone(TARGET_GONE);
+            }
+        }
+        return event;
+    }
+
     /** Stopped before the end: waits for the confirms on the way, acknowledges what is moved and gives the rest back. */
     private BulkOutcome stop() throws IOException, InterruptedException {
+        if (silent) {
+            Count left =
+                    Count.unavailable("What was in hand comes back to the source when the broker ends the channel.");
+            return outcome(BulkEnd.TARGET_GONE, left, inHand(), true);
+        }
         cancel();
         awaitConfirms(LAST_CONFIRMS);
         acknowledgeMoved();
@@ -790,16 +841,18 @@ final class QueueRelay {
                 acknowledged, List.of(), reason, why, left, unknown, mayRepeat && acknowledged + unknown > 0);
     }
 
+    /** Of the messages in hand, how many were published. Without the channel none of them can be acknowledged. */
+    private long inHand() {
+        return held.values().stream()
+                .filter(message -> message.state == State.SENT || message.state == State.CONFIRMED)
+                .count();
+    }
+
     /** The channel is gone. The broker gives back what was not acknowledged, whether or not the target has it. */
     private BulkOutcome lost(Exception cause) {
         BrokerException because = LinkEnv.failure(cause, Optional.empty());
         failure = because;
-        long unknown = 0;
-        for (Held message : held.values()) {
-            if (message.state == State.SENT || message.state == State.CONFIRMED) {
-                unknown++;
-            }
-        }
+        long unknown = inHand();
         boolean confirmed = held.values().stream().anyMatch(message -> message.state == State.CONFIRMED);
         if (because.status() == Status.PERMISSION_DENIED && acknowledged == 0 && !confirmed) {
             // The account may not read the source or publish to the target, so the broker took none of them.
