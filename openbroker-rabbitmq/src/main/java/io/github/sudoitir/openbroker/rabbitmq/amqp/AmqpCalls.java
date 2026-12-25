@@ -53,16 +53,13 @@ public final class AmqpCalls {
         call(vhost, deadline, resource, channel -> channel.exchangeDeclarePassive(exchange));
     }
 
-    @FunctionalInterface
-    private interface ChannelCall<T> {
-        T run(Channel channel) throws IOException;
-    }
-
-    private <T> T call(String vhost, Deadline deadline, Optional<ResourceId> resource, ChannelCall<T> work) {
-        if (deadline.expired(clock)) {
-            throw Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT);
-        }
-        Connection connection = connections.connection(vhost, deadline);
+    /**
+     * Opens a channel. Every channel of the driver is opened here, because the client answers null, and not a failure,
+     * when the connection has as many as it may.
+     *
+     * @throws BrokerException {@code RESOURCE_EXHAUSTED} when the connection has no free channel, with nothing sent
+     */
+    public static Channel open(Connection connection, Optional<ResourceId> resource) {
         Channel channel;
         try {
             channel = connection.createChannel();
@@ -72,6 +69,19 @@ public final class AmqpCalls {
         if (channel == null) {
             throw RabbitMqErrors.noChannel();
         }
+        return channel;
+    }
+
+    @FunctionalInterface
+    private interface ChannelCall<T> {
+        T run(Channel channel) throws IOException;
+    }
+
+    private <T> T call(String vhost, Deadline deadline, Optional<ResourceId> resource, ChannelCall<T> work) {
+        if (deadline.expired(clock)) {
+            throw Deadlines.exceeded(RabbitMqCluster.CLUSTER, Dispatch.NOT_SENT);
+        }
+        Channel channel = open(connections.connection(vhost, deadline), resource);
         try {
             return work.run(channel);
         } catch (IOException | ShutdownSignalException e) {

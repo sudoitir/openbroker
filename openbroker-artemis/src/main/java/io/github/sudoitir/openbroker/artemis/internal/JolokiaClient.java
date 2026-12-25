@@ -377,6 +377,11 @@ public final class JolokiaClient {
                 node, "Could not reach the broker at " + at + ": " + describe(e), Dispatch.IN_DOUBT, e);
     }
 
+    /** Whether the broker took the request and did not answer it in time. */
+    static boolean unanswered(BrokerException e) {
+        return e.dispatch() == Dispatch.IN_DOUBT && hasCause(e, HttpTimeoutException.class);
+    }
+
     private static String describe(Throwable e) {
         Throwable root = e;
         while (root.getCause() != null && root.getCause() != root) {

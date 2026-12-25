@@ -12,6 +12,7 @@ import io.github.sudoitir.openbroker.notification.Gap;
 import io.github.sudoitir.openbroker.notification.NotificationListener;
 import io.github.sudoitir.openbroker.notification.StreamState;
 import io.github.sudoitir.openbroker.rabbitmq.RabbitMqOptions;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import io.github.sudoitir.openbroker.support.NotificationDispatcher;
@@ -109,21 +110,31 @@ final class EventExchangeStream implements AutoCloseable {
     }
 
     private void open() {
+        // A cancelled consumer leaves its channel open.
+        closeQuietly(channel.getAndSet(null));
+        Channel opened = null;
         try {
             Connection connection = connections.connection(vhost, Deadlines.current(cluster.options()));
-            Channel opened = connection.createChannel();
+            opened = AmqpCalls.open(connection, Optional.empty());
             String queue = opened.queueDeclare("", false, true, true, null).getQueue();
             ownQueue = queue;
             opened.queueBind(queue, EXCHANGE, "#");
             opened.addShutdownListener(_ -> lost());
             opened.basicConsume(queue, true, this::deliver, _ -> lost());
             channel.set(opened);
+            if (closed) {
+                // The close saw only the channel before this one.
+                closeQuietly(channel.getAndSet(null));
+                return;
+            }
             if (loss == null) {
                 loss = connections.onLoss(vhost, this::lost);
             }
             state.set(new StreamState(StreamState.Phase.ACTIVE, Optional.of(now()), Optional.empty()));
             attempt = 0;
         } catch (IOException | RuntimeException e) {
+            channel.set(null);
+            closeQuietly(opened);
             if (e instanceof BrokerException broker) {
                 throw broker;
             }
@@ -222,6 +233,9 @@ final class EventExchangeStream implements AutoCloseable {
             schedule();
             return;
         }
+        if (closed) {
+            return;
+        }
         reopening.set(false);
         dispatcher.gap(new Gap(RabbitMqCluster.CLUSTER, now(), Gap.Cause.RECONNECTED));
     }
@@ -262,14 +276,17 @@ final class EventExchangeStream implements AutoCloseable {
         } catch (Exception _) {
             // The loss listener is removed with the connection anyway.
         }
-        Channel open = channel.get();
-        if (open != null) {
-            try {
-                open.close();
-            } catch (IOException | RuntimeException | TimeoutException _) {
-                // The channel is gone with its connection; a close that fails leaves nothing behind.
-            }
-        }
+        closeQuietly(channel.get());
         dispatcher.close();
+    }
+
+    private static void closeQuietly(@Nullable Channel channel) {
+        try {
+            if (channel != null) {
+                channel.close();
+            }
+        } catch (IOException | RuntimeException | TimeoutException _) {
+            // The channel is gone with its connection; a close that fails leaves nothing behind.
+        }
     }
 }

@@ -85,8 +85,9 @@ filter or a group does too, so neither can show that a message is not there. `br
   broker counted. When there is, one can have arrived since, so the broker counts once more: a number above its page size proves that it
   counts all. Otherwise the driver searches for the last match: 17 reads for 100,000 messages, each of about 0.04 seconds in memory.
   After half of the call's time it stops, or after three quarters when a read is under way, and the count is unavailable with "at least" in
-  its reason. Groups by a field have no such search. When there are more messages than the broker grouped, they are refused with
-  `UNIMPLEMENTED` for that node. An account that may not read the address settings gets the search, and groups only of all messages.
+  its reason. It says the same when one read outlasts the connection's own timeout. The page size is part of the address settings from
+  2.32 on, and the oldest supported broker is 2.33. Groups by a field have no such search. When there are more messages than the broker
+  grouped, they are refused with `UNIMPLEMENTED` for that node. An account that may not read the address settings gets the search, and groups only of all messages.
 - **Only a move takes a maximum.** The others are refused with `UNIMPLEMENTED`.
 
 ## Consequences
@@ -105,9 +106,10 @@ filter or a group does too, so neither can show that a message is not there. `br
   measured on a large queue.
 - **A retry of all messages reads the queue at least twice before it starts**: to group its messages, and to see that no other origin is
   among them. That is fast in memory: one message at the end of 100,000 was retried in 0.07 to 0.14 seconds with two such reads. A
-  paged queue is read from disk, which was not measured. Where some must stay or are unsafe, chosen messages behind the first 1,000 are
-  looked for page by page, 200 at a time, and each page starts at the front again: a message a million deep can take longer than the
-  deadline, and then nothing was retried.
+  paged queue is read from disk, which was not measured. Where some must stay or are unsafe, or the
+  queue has messages that are scheduled or held by a consumer, chosen messages behind the first 1,000 are looked for page by page, 200 at
+  a time, and each page starts at the front again: on both versions one behind 50,000 others took five seconds, and one behind
+  100,000 passed the deadline of ten seconds, after which nothing was retried.
 - A copy, or a retry with a filter, acts on ids and takes up to 20,000 of them; more are refused before the first. The same
   goes for a retry of all messages when some must stay. In the ten seconds that a call has by default the broker does some 2,500, and
   the outcome then names the others.
@@ -124,9 +126,11 @@ filter or a group does too, so neither can show that a message is not there. `br
   reaches a queue on a wildcard address, so its messages are sent to `a.x`, where nothing may take them any more.
 - **Scheduled messages in a dead-letter queue are not seen by the check of a retry**, because a browse does not list them. The broker's
   operation for all messages takes them along, whatever their origin.
-- **A chosen message that is not found is named and not retried when others of the queue stay or are unsafe**: the queue can shift while it
-  is read, and the broker would count one that stays as retried. It was taken, or it is scheduled or held by a consumer, which a browse does
-  not show. The other chosen ones are retried.
+- **A chosen message that is not found is named and not retried.** It was taken, or it is scheduled or held by a consumer, which a browse
+  does not show, or the queue changed while it was read. The broker would lose one from an unsafe queue, and count one that stays as
+  retried. The other chosen ones are retried. Only when every message came from a safe queue, and the queue has none that is scheduled or
+  held by a consumer, before and after that was read, are they retried without being looked for. That narrows the gap and does not close
+  it: a consumer can take a message and give it back in between, and that one is then retried unchecked.
 - **Each read of a count holds the management lock of the broker**, so other management calls of all clients wait for it, one read at a time. On a
   paged queue each read loads the pages from the front again. A count of a long queue with a filter is not for a short refresh interval.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is

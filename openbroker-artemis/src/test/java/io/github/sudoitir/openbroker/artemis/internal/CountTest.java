@@ -20,6 +20,7 @@ import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Partial;
 import io.github.sudoitir.openbroker.Plane;
 import io.github.sudoitir.openbroker.Status;
+import io.github.sudoitir.openbroker.Timeouts;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
 import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageField;
@@ -72,7 +73,11 @@ class CountTest {
         server.createContext("/", this::answer);
         server.start();
         drivers = BrokerDrivers.load();
-        cluster = drivers.connect(new ConnectRequest(
+        cluster = connect(ConnectOptions.defaults());
+    }
+
+    private ClusterConnection connect(ConnectOptions options) {
+        return drivers.connect(new ConnectRequest(
                 "artemis",
                 ClusterSpec.ofNodes(List.of(new NodeSpec(
                         NodeId.of("n1"),
@@ -81,7 +86,7 @@ class CountTest {
                                 "jolokia",
                                 "http://127.0.0.1:" + server.getAddress().getPort() + "/console/jolokia"))))),
                 CredentialSource.of(Credentials.usernamePassword("artemis", "artemis")),
-                ConnectOptions.defaults()));
+                options));
     }
 
     @AfterEach
@@ -122,6 +127,25 @@ class CountTest {
         pause = Duration.ofSeconds(5);
 
         Count count = ScopedValue.where(CallScope.DEADLINE, Deadline.after(Duration.ofSeconds(2), Clock.systemUTC()))
+                .call(this::count);
+
+        assertThat(count)
+                .isInstanceOfSatisfying(
+                        Count.Unavailable.class,
+                        unavailable -> assertThat(unavailable.reason()).startsWith("At least 501 "));
+    }
+
+    /** The connection waits less for one answer than the caller does for all. */
+    @Test
+    void aLookThatOutlastsTheConnectionsTimeoutSaysWhatItKnows() {
+        cluster.close();
+        cluster = connect(
+                ConnectOptions.defaults().withTimeouts(Timeouts.fixed(Duration.ofSeconds(3), Duration.ofMillis(500))));
+        matching = 700;
+        slowFrom = 4;
+        pause = Duration.ofSeconds(2);
+
+        Count count = ScopedValue.where(CallScope.DEADLINE, Deadline.after(Duration.ofSeconds(20), Clock.systemUTC()))
                 .call(this::count);
 
         assertThat(count)

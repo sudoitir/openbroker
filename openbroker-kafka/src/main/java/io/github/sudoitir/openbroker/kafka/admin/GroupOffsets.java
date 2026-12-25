@@ -196,7 +196,10 @@ final class GroupOffsets {
                 }
                 try {
                     Map<TopicPartition, Long> at = new HashMap<>();
-                    await.get(future).forEach((tp, value) -> at.put(tp, value == null ? null : offset.apply(value)));
+                    // A group that is gone by now stands nowhere.
+                    await.found(future)
+                            .orElse(Map.of())
+                            .forEach((tp, value) -> at.put(tp, value == null ? null : offset.apply(value)));
                     offsets.put(group, at);
                 } catch (BrokerException e) {
                     if (strict || !late(e)) {

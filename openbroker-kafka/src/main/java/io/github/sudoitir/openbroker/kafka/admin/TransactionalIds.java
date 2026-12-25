@@ -31,6 +31,7 @@ import java.util.Set;
 import org.apache.kafka.clients.admin.AbortTransactionSpec;
 import org.apache.kafka.clients.admin.DescribeProducersOptions;
 import org.apache.kafka.clients.admin.DescribeTransactionsOptions;
+import org.apache.kafka.clients.admin.DescribeTransactionsResult;
 import org.apache.kafka.clients.admin.ListTransactionsOptions;
 import org.apache.kafka.clients.admin.ProducerState;
 import org.apache.kafka.clients.admin.TerminateTransactionOptions;
@@ -97,35 +98,35 @@ final class TransactionalIds implements Handler {
             return List.of();
         }
         List<String> ids = page.stream().map(c -> c.id().name()).toList();
-        Map<String, TransactionDescription> described = context.await()
-                .get(context.admin()
-                        .describeTransactions(
-                                ids,
-                                new DescribeTransactionsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
+        DescribeTransactionsResult described = context.admin()
+                .describeTransactions(
+                        ids,
+                        new DescribeTransactionsOptions()
+                                .timeoutMs(context.await().timeoutMs()));
         List<Resource> out = new ArrayList<>();
         for (Candidate candidate : page) {
-            TransactionDescription d = described.get(candidate.id().name());
-            Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
-            if (d != null) {
-                attributes
-                        .putRaw(KafkaKinds.PRODUCER_ID, d.producerId())
-                        .putRaw(KafkaKinds.PRODUCER_EPOCH, (long) d.producerEpoch())
-                        .putRaw(
-                                KafkaKinds.TRANSACTION_STATE,
-                                d.state().toString().toLowerCase(Locale.ROOT))
-                        .putRaw(KafkaKinds.TRANSACTION_TIMEOUT_MS, d.transactionTimeoutMs())
-                        .putRaw(KafkaKinds.COORDINATOR, (long) d.coordinatorId())
-                        .putRaw(
-                                KafkaKinds.TRANSACTION_PARTITIONS,
-                                d.topicPartitions().stream()
-                                        .map(TopicPartition::toString)
-                                        .sorted()
-                                        .toList());
-                d.transactionStartTimeMs()
-                        .ifPresent(ms -> attributes.putRaw(KafkaKinds.TRANSACTION_START, Instant.ofEpochMilli(ms)));
+            Optional<TransactionDescription> found =
+                    context.await().found(described.description(candidate.id().name()));
+            if (found.isEmpty()) {
+                // Expired since it was listed.
+                continue;
             }
+            TransactionDescription d = found.get();
+            Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
+            attributes
+                    .putRaw(KafkaKinds.PRODUCER_ID, d.producerId())
+                    .putRaw(KafkaKinds.PRODUCER_EPOCH, (long) d.producerEpoch())
+                    .putRaw(KafkaKinds.TRANSACTION_STATE, d.state().toString().toLowerCase(Locale.ROOT))
+                    .putRaw(KafkaKinds.TRANSACTION_TIMEOUT_MS, d.transactionTimeoutMs())
+                    .putRaw(KafkaKinds.COORDINATOR, (long) d.coordinatorId())
+                    .putRaw(
+                            KafkaKinds.TRANSACTION_PARTITIONS,
+                            d.topicPartitions().stream()
+                                    .map(TopicPartition::toString)
+                                    .sorted()
+                                    .toList());
+            d.transactionStartTimeMs()
+                    .ifPresent(ms -> attributes.putRaw(KafkaKinds.TRANSACTION_START, Instant.ofEpochMilli(ms)));
             out.add(new Resource(
                     candidate.id(),
                     Attrs.project(attributes.build(), listing.query().projection()),

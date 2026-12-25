@@ -6,8 +6,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import org.apache.kafka.clients.admin.DescribeTopicsOptions;
 import org.apache.kafka.clients.admin.ListOffsetsOptions;
@@ -161,25 +163,57 @@ final class Offsets {
         return found;
     }
 
+    /**
+     * The offset of each partition. A listing leaves out one whose topic is gone by now; any other call was made for these
+     * partitions, and fails.
+     */
     private static Map<TopicPartition, Long> list(
             Context context, Collection<TopicPartition> partitions, OffsetSpec spec) {
         if (partitions.isEmpty()) {
             return Map.of();
         }
+        // Committed records only: what a read-committed group can still reach, so a transaction that is open or aborted
+        // is not counted as waiting.
+        if (context.reads() != null) {
+            return listed(context, partitions, spec, IsolationLevel.READ_COMMITTED);
+        }
+        ListOffsetsResult found = ask(context, partitions, spec, IsolationLevel.READ_COMMITTED);
+        Map<TopicPartition, Long> out = byPartition();
+        for (TopicPartition p : Set.copyOf(partitions)) {
+            out.put(p, context.await().get(found.partitionResult(p)).offset());
+        }
+        return out;
+    }
+
+    /** The offset of each partition, without those whose topic is gone by now. */
+    static Map<TopicPartition, Long> listed(
+            Context context, Collection<TopicPartition> partitions, OffsetSpec spec, IsolationLevel isolation) {
+        Map<TopicPartition, Long> out = byPartition();
+        context.await().askAgain(Set.copyOf(partitions), missing -> {
+            ListOffsetsResult found = ask(context, missing, spec, isolation);
+            Set<TopicPartition> still = new HashSet<>();
+            for (TopicPartition p : missing) {
+                context.await()
+                        .found(found.partitionResult(p))
+                        .ifPresentOrElse(info -> out.put(p, info.offset()), () -> still.add(p));
+            }
+            return still;
+        });
+        return out;
+    }
+
+    private static ListOffsetsResult ask(
+            Context context, Collection<TopicPartition> partitions, OffsetSpec spec, IsolationLevel isolation) {
         Map<TopicPartition, OffsetSpec> request = new HashMap<>();
         partitions.forEach(p -> request.put(p, spec));
-        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> found = context.await()
-                .get(context.admin()
-                        .listOffsets(
-                                request,
-                                // Committed records only: what a read-committed group can still reach, so a
-                                // transaction that is open or aborted is not counted as waiting.
-                                new ListOffsetsOptions(IsolationLevel.READ_COMMITTED)
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
-        Map<TopicPartition, Long> out =
-                new TreeMap<>(Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition));
-        found.forEach((p, info) -> out.put(p, info.offset()));
-        return out;
+        return context.admin()
+                .listOffsets(
+                        request,
+                        new ListOffsetsOptions(isolation)
+                                .timeoutMs(context.await().timeoutMs()));
+    }
+
+    private static Map<TopicPartition, Long> byPartition() {
+        return new TreeMap<>(Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition));
     }
 }

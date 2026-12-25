@@ -1,5 +1,6 @@
 package io.github.sudoitir.openbroker.artemis.internal;
 
+import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.artemis.ArtemisKinds;
 import io.github.sudoitir.openbroker.model.Attributes;
@@ -133,6 +134,17 @@ public final class RouteRows {
                 conditions,
                 List.of(Placement.instance(node, Attributes.empty())),
                 observedAt);
+    }
+
+    /** A divert or a bridge that is there and could not be read: its name, and why nothing else is said of it. */
+    static Resource unread(KindId kind, String name, BrokerException refused, NodeId node, Instant observedAt) {
+        Condition unknown = new Condition(
+                ConditionTypes.STARTED,
+                ConditionStatus.UNKNOWN,
+                refused.reason(),
+                String.valueOf(refused.getMessage()),
+                Optional.empty());
+        return resource(kind, name, Attributes.empty(), List.of(unknown), node, observedAt);
     }
 
     private static Condition condition(String type, boolean holds) {

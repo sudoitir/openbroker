@@ -15,6 +15,7 @@ import io.github.sudoitir.openbroker.messaging.PeekResult;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpConnections;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import io.github.sudoitir.openbroker.support.Deadlines;
@@ -161,12 +162,8 @@ final class QueuePeek {
         List<Message> shown = new ArrayList<>();
         long behind = 0;
         try {
-            channel = connections
-                    .connection(queue.path().segments().getFirst(), deadline)
-                    .createChannel();
-            if (channel == null) {
-                throw new IOException("RabbitMQ gave no channel: the connection's limit is reached.");
-            }
+            channel = AmqpCalls.open(
+                    connections.connection(queue.path().segments().getFirst(), deadline), Optional.of(queue));
             long bytes = 0;
             long last = 0;
             while (!abandoned && shown.size() < request.limit() && bytes < MAX_BYTES) {

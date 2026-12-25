@@ -282,12 +282,9 @@ final class QueueRelay {
     }
 
     private void open() throws IOException {
-        Channel opened = connections
-                .connection(plan.source().path().segments().getFirst(), deadline)
-                .createChannel();
-        if (opened == null) {
-            throw new IOException("RabbitMQ gave no channel: the connection's limit is reached.");
-        }
+        Channel opened = AmqpCalls.open(
+                connections.connection(plan.source().path().segments().getFirst(), deadline),
+                Optional.of(plan.source()));
         channel = opened;
         opened.addShutdownListener(signal -> events.add(new Event.Lost(signal)));
         opened.addConfirmListener(

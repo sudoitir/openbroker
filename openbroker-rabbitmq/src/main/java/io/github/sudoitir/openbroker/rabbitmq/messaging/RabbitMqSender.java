@@ -23,6 +23,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqCluster;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqErrors;
 import io.github.sudoitir.openbroker.rabbitmq.admin.RabbitMqKinds;
+import io.github.sudoitir.openbroker.rabbitmq.amqp.AmqpCalls;
 import io.github.sudoitir.openbroker.rabbitmq.amqp.MessageCodec;
 import io.github.sudoitir.openbroker.support.messaging.LinkSupervisor;
 import io.github.sudoitir.openbroker.support.messaging.SendPipeline;
@@ -210,7 +211,7 @@ final class RabbitMqSender implements Sender {
         Connection connection = env.connections().connection(destination.vhost(), deadline);
         Channel channel = null;
         try {
-            channel = connection.createChannel();
+            channel = AmqpCalls.open(connection, Optional.of(destination.resource()));
             ConfirmTracker tracker = new ConfirmTracker(Optional.of(destination.resource()));
             if (confirms) {
                 channel.confirmSelect();

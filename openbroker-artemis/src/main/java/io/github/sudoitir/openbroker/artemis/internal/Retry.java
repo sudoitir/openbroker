@@ -97,14 +97,16 @@ final class Retry {
                 .map(Map.Entry::getKey)
                 .collect(Collectors.toCollection(HashSet::new));
         List<Long> behind = ids.stream().filter(id -> !origins.containsKey(id)).toList();
+        boolean hidden = false;
         if (!behind.isEmpty()) {
+            hidden = hidesSome();
             findOrigins("");
             if (!staying().isEmpty()) {
                 stay.addAll(targets.among(mbean, source, staying(), behind));
             }
         }
         Set<Long> missing =
-                missing(behind.stream().filter(id -> !stay.contains(id)).toList());
+                missing(behind.stream().filter(id -> !stay.contains(id)).toList(), hidden);
         List<Long> rest = ids.stream()
                 .filter(id -> !stay.contains(id) && !missing.contains(id))
                 .toList();
@@ -179,12 +181,17 @@ final class Retry {
 
     /**
      * Those of the messages that are not found among the ones that a retry brings back. The queue can shift while it is
-     * read, and the broker would count one that stays as retried, so they are not tried. When every origin is safe there is
-     * nothing to tell apart, and the broker says itself which it does not have. Refuses when one is there and nothing
+     * read, and a browse shows no message that is scheduled or held by a consumer. The broker would count one that stays
+     * as retried and could lose one from an unsafe queue, so they are not tried. Refuses when one is there and nothing
      * says that its queue is safe.
+     *
+     * <p>They are not looked for, which is slow in a long queue, when every message came from a safe queue and the queue
+     * hides none: then each of them is safe or gone, and the broker says itself which it does not have.
+     *
+     * @param hidden whether the queue hid a message before the origins were looked for
      */
-    private Set<Long> missing(List<Long> ids) {
-        if (ids.isEmpty() || unsafe == null && staying().isEmpty()) {
+    private Set<Long> missing(List<Long> ids, boolean hidden) {
+        if (ids.isEmpty() || !hidden && unsafe == null && staying().isEmpty() && !hidesSome()) {
             return Set.of();
         }
         Set<Long> missing = new HashSet<>(ids);
@@ -197,6 +204,13 @@ final class Retry {
             requireSafe(CHOSEN);
         }
         return missing;
+    }
+
+    /** Whether the queue has messages that a browse does not show, so that nothing says where they came from. */
+    private boolean hidesSome() {
+        JsonNode queue = targets.attributes(mbean, source, "ScheduledCount", "DeliveringCount");
+        return queue.path("ScheduledCount").asLong(1) > 0
+                || queue.path("DeliveringCount").asLong(1) > 0;
     }
 
     private void requireSafe(String text) {
@@ -223,7 +237,8 @@ final class Retry {
         }
         if (!missing.isEmpty()) {
             reasons.add(missing.size()
-                    + " of the messages were not found in the queue: taken, scheduled or held by a consumer.");
+                    + " of the messages were not found in the queue: taken, scheduled or held by a consumer,"
+                    + " or the queue changed while it was read.");
         }
         if (!others.notDoneReason().isEmpty()) {
             reasons.add(others.notDoneReason());

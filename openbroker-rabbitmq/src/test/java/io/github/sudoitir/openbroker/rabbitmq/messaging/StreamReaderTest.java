@@ -219,4 +219,16 @@ class StreamReaderTest {
 
         assertThat(own.state()).isEqualTo(LinkState.CLOSED);
     }
+
+    @Test
+    void aReadWithoutAFreeChannelSaysSo() throws Exception {
+        MessagingMocks m = new MessagingMocks(MessagingMocks.WITH_DATA);
+        m.info(INFO);
+        when(m.connection.createChannel()).thenReturn(null);
+        StreamReader reader = reader(m, ReceiverOptions.browse(Optional.empty()));
+
+        assertThatThrownBy(() -> reader.receive(5, WAIT))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED));
+    }
 }

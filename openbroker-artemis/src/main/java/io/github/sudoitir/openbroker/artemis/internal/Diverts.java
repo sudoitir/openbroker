@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import javax.management.ObjectName;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
@@ -114,12 +115,21 @@ final class Diverts {
         throw refused;
     }
 
-    /** The divert's MBean attributes on this node, or empty when it has none by that name. */
+    /**
+     * The divert's MBean attributes on this node, or empty when it has none by that name. Fails when it is there and cannot
+     * be read, so that it is not taken for absent; another one that cannot be read does not matter.
+     */
     private static Optional<JsonNode> read(JolokiaClient client, String broker, ResourceId divert, Deadline deadline) {
         for (String mbean : client.search(ArtemisMBeans.divertsPattern(broker), deadline)) {
             JolokiaResponse res = client.single(JolokiaRequest.readAll(mbean), deadline, Optional.of(divert));
             if (res.ok() && res.value() != null && divert.name().equals(text(res.value(), "UniqueName"))) {
                 return Optional.of(res.value());
+            }
+            if (!res.ok() && mbean.contains("divert=" + ObjectName.quote(divert.name()))) {
+                BrokerException refused = Errors.refusal(client.node(), res, "Reading divert " + divert.name());
+                if (!ErrorReasons.RESOURCE_GONE.equals(refused.reason())) {
+                    throw refused;
+                }
             }
         }
         return Optional.empty();

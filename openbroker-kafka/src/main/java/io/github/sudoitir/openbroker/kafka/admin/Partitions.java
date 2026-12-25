@@ -219,7 +219,10 @@ final class Partitions implements Handler {
         for (Candidate candidate : page) {
             TopicPartition tp = partition(candidate.id());
             TopicPartitionInfo info = infos.get(tp);
-            if (info == null) {
+            // The description of the topics is kept for a while, so one of them can be gone.
+            boolean gone = listing.wants(KafkaKinds.LOG_START_OFFSET) && !start.containsKey(tp)
+                    || listing.wants(KafkaKinds.LOG_END_OFFSET) && !end.containsKey(tp);
+            if (info == null || gone) {
                 continue;
             }
             Attributes.Builder attributes = placementAttributes(info, eligibleLeaders);

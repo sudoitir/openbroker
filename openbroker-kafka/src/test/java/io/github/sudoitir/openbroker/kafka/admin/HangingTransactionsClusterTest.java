@@ -137,10 +137,8 @@ class HangingTransactionsClusterTest {
                         .map(id -> new TransactionListing("tx-" + id, id, TransactionState.ONGOING))
                         .toList()));
         when(admin.listTransactions(any())).thenReturn(transactions);
-        ListOffsetsResult offsets = mock(ListOffsetsResult.class);
-        when(offsets.all())
-                .thenReturn(
-                        done(Map.of(partition, new ListOffsetsResult.ListOffsetsResultInfo(end, 0, Optional.empty()))));
+        ListOffsetsResult offsets = new ListOffsetsResult(
+                Map.of(partition, done(new ListOffsetsResult.ListOffsetsResultInfo(end, 0, Optional.empty()))));
         when(admin.listOffsets(anyMap(), any())).thenReturn(offsets);
     }
 
@@ -206,6 +204,31 @@ class HangingTransactionsClusterTest {
         assertThatThrownBy(() -> handler.candidates(context(), everything()))
                 .isInstanceOfSatisfying(
                         BrokerException.class, e -> assertThat(e.reason()).isEqualTo(ErrorReasons.UNSUPPORTED_VERSION));
+    }
+
+    @Test
+    void theTransactionsOfADeletedTopicAreLeftOut() {
+        producers(open(42, LONG_AGO, 100));
+        List<Candidate> found = handler.candidates(context(), everything());
+        when(admin.listOffsets(anyMap(), any()))
+                .thenReturn(new ListOffsetsResult(Map.of(TP, failed(new UnknownTopicOrPartitionException("gone")))));
+
+        assertThat(found).hasSize(1);
+        assertThat(handler.resources(context(), found, everything())).isEmpty();
+    }
+
+    /** The broker that is asked for the end may not have heard of a new topic yet. */
+    @Test
+    void anEndThatABrokerDoesNotKnowYetIsAskedForAgain() {
+        producers(open(42, LONG_AGO, 100));
+        List<Candidate> found = handler.candidates(context(), everything());
+        when(admin.listOffsets(anyMap(), any()))
+                .thenReturn(
+                        new ListOffsetsResult(Map.of(TP, failed(new UnknownTopicOrPartitionException("early")))),
+                        new ListOffsetsResult(
+                                Map.of(TP, done(new ListOffsetsResult.ListOffsetsResultInfo(7, 0, Optional.empty())))));
+
+        assertThat(handler.resources(context(), found, everything())).hasSize(1);
     }
 
     @Test

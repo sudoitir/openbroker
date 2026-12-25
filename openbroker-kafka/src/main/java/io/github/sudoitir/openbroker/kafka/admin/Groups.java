@@ -28,6 +28,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import org.apache.kafka.clients.admin.DeleteConsumerGroupsOptions;
 import org.apache.kafka.clients.admin.DeleteShareGroupsOptions;
 import org.apache.kafka.clients.admin.GroupListing;
@@ -96,6 +97,10 @@ final class Groups implements Handler {
                 .filter(g -> names.contains(g.groupId()))
                 .toList();
         Map<String, GroupInfo> described = GroupInfo.describe(context, listings);
+        Set<String> undescribed = listings.stream()
+                .filter(g -> !GroupInfo.describable(g))
+                .map(GroupListing::groupId)
+                .collect(Collectors.toSet());
         // One read of the configurations of the page's share groups, never one per group.
         Map<String, String> deadLetters = DeadLetters.of(
                 context,
@@ -107,6 +112,10 @@ final class Groups implements Handler {
         for (Candidate candidate : page) {
             Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
             GroupInfo info = described.get(candidate.id().name());
+            if (info == null && !undescribed.contains(candidate.id().name())) {
+                // Deleted since it was listed.
+                continue;
+            }
             if (info != null) {
                 if (info.foreign()) {
                     attributes.putRaw(KafkaKinds.PROTOCOL_TYPE, info.protocol());

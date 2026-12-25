@@ -292,4 +292,67 @@ class EventExchangeStreamTest {
         s.reopen();
         verify(connection).createChannel();
     }
+
+    @Test
+    void aConnectionWithoutAFreeChannelFailsTheStart() throws Exception {
+        when(connection.createChannel()).thenReturn(null);
+        EventExchangeStream s = stream();
+
+        assertThatThrownBy(s::start)
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.RESOURCE_EXHAUSTED));
+    }
+
+    /** A cancelled consumer leaves its channel open, and each one left behind takes a channel of the connection. */
+    @Test
+    void aReopenClosesTheChannelBefore() throws Exception {
+        Channel second = mock(Channel.class);
+        AMQP.Queue.DeclareOk declared = mock(AMQP.Queue.DeclareOk.class);
+        when(declared.getQueue()).thenReturn("amq.gen-2");
+        when(second.queueDeclare("", false, true, true, null)).thenReturn(declared);
+        when(connection.createChannel()).thenReturn(channel, second);
+        when(channel.isOpen()).thenReturn(true);
+        EventExchangeStream s = stream();
+        s.start();
+        next();
+
+        s.reopen();
+
+        verify(channel).close();
+        assertThat(s.state().phase()).isEqualTo(StreamState.Phase.ACTIVE);
+    }
+
+    /** Closing sees only the channel that was open before. */
+    @Test
+    void aCloseWhileItReopensClosesTheNewChannelToo() throws Exception {
+        Channel second = mock(Channel.class);
+        AMQP.Queue.DeclareOk declared = mock(AMQP.Queue.DeclareOk.class);
+        when(declared.getQueue()).thenReturn("amq.gen-2");
+        when(second.queueDeclare("", false, true, true, null)).thenReturn(declared);
+        when(connection.createChannel()).thenReturn(channel, second);
+        EventExchangeStream s = stream();
+        s.start();
+        next();
+        when(second.basicConsume(anyString(), eq(true), any(DeliverCallback.class), any(CancelCallback.class)))
+                .thenAnswer(_ -> {
+                    s.close();
+                    return "tag";
+                });
+
+        s.reopen();
+
+        verify(second).close();
+        assertThat(received.poll(200, TimeUnit.MILLISECONDS)).isNull();
+    }
+
+    @Test
+    void anOpenThatFailsClosesItsChannel() throws Exception {
+        when(channel.isOpen()).thenReturn(true);
+        doThrow(new IOException("no answer in time")).when(channel).queueBind(anyString(), anyString(), anyString());
+        EventExchangeStream s = stream();
+
+        assertThatThrownBy(s::start).isInstanceOf(BrokerException.class);
+
+        verify(channel).close();
+    }
 }

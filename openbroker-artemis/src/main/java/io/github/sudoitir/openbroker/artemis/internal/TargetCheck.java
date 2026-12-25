@@ -393,8 +393,10 @@ final class TargetCheck {
         try {
             return new TargetCheck(cluster, node, last).search(mbean, queue, selector, atLeast, enough);
         } catch (BrokerException e) {
-            // A request that is cut off by the deadline says that the broker did not answer.
-            if (e.status() != Status.DEADLINE_EXCEEDED && !last.expired(clock)) {
+            // A request that is cut off by the deadline, or by the connection's own timeout, says that the broker did
+            // not
+            // answer.
+            if (e.status() != Status.DEADLINE_EXCEEDED && !last.expired(clock) && !JolokiaClient.unanswered(e)) {
                 throw e;
             }
             return noTime(atLeast[0]);

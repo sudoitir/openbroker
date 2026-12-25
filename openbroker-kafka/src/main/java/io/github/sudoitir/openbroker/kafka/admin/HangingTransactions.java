@@ -22,7 +22,6 @@ import io.github.sudoitir.openbroker.operation.Resolution;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,13 +34,13 @@ import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import org.apache.kafka.clients.admin.DescribeConfigsOptions;
 import org.apache.kafka.clients.admin.DescribeProducersOptions;
-import org.apache.kafka.clients.admin.ListOffsetsOptions;
 import org.apache.kafka.clients.admin.ListTopicsOptions;
 import org.apache.kafka.clients.admin.ListTransactionsOptions;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.ProducerState;
 import org.apache.kafka.clients.admin.TransactionListing;
 import org.apache.kafka.clients.admin.TransactionState;
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 
@@ -259,9 +258,13 @@ record HangingTransactions(Kind kind) implements Handler {
             TopicPartition partition = partitionOf(candidate.id());
             Attributes.Builder attributes = Attributes.builder().putAll(candidate.attributes());
             Long last = end.get(partition);
+            if (last == null) {
+                // The topic was deleted, and its transactions with it.
+                continue;
+            }
             Long start = Attrs.number(candidate.attributes(), KafkaKinds.TRANSACTION_START_OFFSET)
                     .orElse(null);
-            if (last != null && start != null) {
+            if (start != null) {
                 attributes.putRaw(KafkaKinds.RECORDS_HELD_BACK, Math.max(0, last - start));
             }
             out.add(new Resource(
@@ -276,18 +279,7 @@ record HangingTransactions(Kind kind) implements Handler {
 
     /** The end of each log including what is not yet committed: where a held-back transaction's records stop. */
     private static Map<TopicPartition, Long> endOffsets(Context context, Collection<TopicPartition> partitions) {
-        Map<TopicPartition, OffsetSpec> request = new HashMap<>();
-        partitions.forEach(p -> request.put(p, OffsetSpec.latest()));
-        Map<TopicPartition, Long> out = new HashMap<>();
-        context.await()
-                .get(context.admin()
-                        .listOffsets(
-                                request,
-                                new ListOffsetsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all())
-                .forEach((p, info) -> out.put(p, info.offset()));
-        return out;
+        return Offsets.listed(context, partitions, OffsetSpec.latest(), IsolationLevel.READ_UNCOMMITTED);
     }
 
     @Override
