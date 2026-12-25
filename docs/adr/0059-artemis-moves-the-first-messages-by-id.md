@@ -45,8 +45,8 @@ queue of the dead-letter address and to one of its anycast queues, but not to th
 | a dead-lettering when every queue of the address has a filter that does not match | deletes the message and answers that it dead-lettered it |
 | an exclusive divert on the original or the dead-letter address | sends the messages to the divert, not to the queues |
 
-`listMessages` looks at the first 200 messages of a queue only (`management-browse-page-size`), and up to 2.44 at least `countMessages` with
-a filter or a group does too, so neither can show that a message is not there. `browse` with a page and a filter reads the whole queue.
+`listMessages` looks at the first 200 messages of a queue only (`management-browse-page-size`), and before 2.50 `countMessages` with a
+filter or a group does too, so neither can show that a message is not there. `browse` with a page and a filter reads the whole queue.
 
 ## Decision
 
@@ -81,6 +81,10 @@ a filter or a group does too, so neither can show that a message is not there. `
   loses sight of a scheduled one among them.
 - **An exclusive divert is refused by its name**, and not followed to where it sends.
 - **An action by id whose answer is lost counts those messages as unknown**, as a move with a maximum does.
+- **What matches a filter is counted in the whole queue**, also before 2.50. The driver asks whether there is one more match than the
+  broker counted, and when there is, it searches for the last one: 17 reads for 100,000 messages, each of about 0.04 seconds in
+  memory. After half of the call's time it stops, and the count is unavailable with "at least" in its reason. Groups by a field have no
+  such search. When there are more messages than the broker grouped, they are refused with `UNIMPLEMENTED` for that node.
 - **Only a move takes a maximum.** The others are refused with `UNIMPLEMENTED`.
 
 ## Consequences

@@ -220,14 +220,16 @@ public final class ArtemisMessages implements Messages {
             }
             return Optional.empty();
         }
-        Optional<long[]> depth =
-                node.jolokia().isPresent() ? visible(node, subscription, selector, deadline) : Optional.empty();
+        if (!selector.isEmpty()) {
+            return filteredPage(node, subscription, selector, page, size, rows, deadline);
+        }
+        Optional<long[]> depth = node.jolokia().isPresent() ? visible(node, subscription, deadline) : Optional.empty();
         if (depth.isPresent() && rows.size() < Math.min(size, depth.get()[1] - skip)) {
             return Optional.empty();
         }
         Total total = new Total(
                 Denominator.ALL,
-                depth.isPresent() && selector.isEmpty()
+                depth.isPresent()
                         ? Count.exact(depth.get()[0])
                         : Count.unavailable("The broker did not return this queue's message count."));
         boolean more = depth.isPresent() && rows.size() == size && skip + size < depth.get()[1];
@@ -236,37 +238,62 @@ public final class ArtemisMessages implements Messages {
     }
 
     /**
-     * The queue's message count and the part of it a browser can see (less what is delivering and
-     * what is scheduled), or with a filter the matching count for both; empty when unreadable.
+     * The page of what matches a filter, or empty when it is short and the broker has one more match. The broker is asked
+     * for that one and not for their number, which up to 2.44 it counts among the first messages of the queue only.
      */
-    private Optional<long[]> visible(NodeHandle node, ResourceId subscription, String selector, Deadline deadline) {
+    private Optional<BrowsePage> filteredPage(
+            NodeHandle node,
+            ResourceId subscription,
+            String selector,
+            int page,
+            int size,
+            List<Message> rows,
+            Deadline deadline) {
+        boolean another = false;
+        if (node.jolokia().isPresent()) {
+            try {
+                another = new TargetCheck(cluster, node, deadline)
+                        .matches(
+                                cluster.queueMBean(node, subscription.name(), deadline),
+                                subscription,
+                                selector,
+                                (long) (page - 1) * size + rows.size() + 1);
+            } catch (BrokerException e) {
+                // The page itself is good; without the answer there is no next one.
+            }
+        }
+        if (another && rows.size() < size) {
+            return Optional.empty();
+        }
+        return Optional.of(new BrowsePage(
+                rows,
+                another ? Optional.of(new Cursor(CURSOR_PREFIX + (page + 1))) : Optional.empty(),
+                new Total(
+                        Denominator.ALL, Count.unavailable("The broker did not return this queue's message count."))));
+    }
+
+    /**
+     * The queue's message count and the part of it a browser can see (less what is delivering and
+     * what is scheduled); empty when unreadable.
+     */
+    private Optional<long[]> visible(NodeHandle node, ResourceId subscription, Deadline deadline) {
         try {
             String mbean = cluster.queueMBean(node, subscription.name(), deadline);
-            JolokiaClient client = cluster.jolokia(node);
-            if (selector.isEmpty()) {
-                JolokiaResponse res = client.single(
-                        JolokiaRequest.read(mbean, MESSAGE_COUNT, "DeliveringCount", "ScheduledCount"),
-                        deadline,
-                        Optional.of(subscription));
-                if (!res.ok() || res.value() == null) {
-                    return Optional.empty();
-                }
-                long count = res.value().path(MESSAGE_COUNT).asLong();
-                return Optional.of(new long[] {
-                    count,
-                    count
-                            - res.value().path("DeliveringCount").asLong()
-                            - res.value().path("ScheduledCount").asLong()
-                });
-            }
-            JolokiaResponse res = client.single(
-                    JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector),
-                    deadline,
-                    Optional.of(subscription));
+            JolokiaResponse res = cluster.jolokia(node)
+                    .single(
+                            JolokiaRequest.read(mbean, MESSAGE_COUNT, "DeliveringCount", "ScheduledCount"),
+                            deadline,
+                            Optional.of(subscription));
             if (!res.ok() || res.value() == null) {
                 return Optional.empty();
             }
-            return Optional.of(new long[] {res.value().asLong(), res.value().asLong()});
+            long count = res.value().path(MESSAGE_COUNT).asLong();
+            return Optional.of(new long[] {
+                count,
+                count
+                        - res.value().path("DeliveringCount").asLong()
+                        - res.value().path("ScheduledCount").asLong()
+            });
         } catch (BrokerException e) {
             return Optional.empty();
         }
@@ -354,22 +381,23 @@ public final class ArtemisMessages implements Messages {
         requireQueue(subscription);
         String selector = Selectors.of(filter);
         Deadline deadline = Deadlines.current(cluster.options());
-        Partial<List<Long>> counts = Fanout.each(
+        Partial<List<Count>> counts = Fanout.each(
                 cluster.nodes(scope),
                 cluster.options(),
                 node -> List.of(retryOnceIfGone(node, subscription, () -> {
                     String mbean = cluster.queueMBean(node, subscription.name(), deadline);
-                    JolokiaRequest request = selector.isEmpty()
-                            ? JolokiaRequest.read(mbean, MESSAGE_COUNT)
-                            : JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector);
-                    JolokiaResponse res = cluster.jolokia(node).single(request, deadline, Optional.of(subscription));
-                    requireOk(res, node, "countMessages");
-                    JsonNode v = selector.isEmpty() ? res.attribute(MESSAGE_COUNT) : res.value();
-                    return v == null ? 0L : v.asLong();
+                    if (!selector.isEmpty()) {
+                        return new TargetCheck(cluster, node, deadline).count(mbean, subscription, selector);
+                    }
+                    JolokiaResponse res = cluster.jolokia(node)
+                            .single(JolokiaRequest.read(mbean, MESSAGE_COUNT), deadline, Optional.of(subscription));
+                    requireOk(res, node, "read the message count");
+                    JsonNode v = res.attribute(MESSAGE_COUNT);
+                    return Count.exact(v == null ? 0L : v.asLong());
                 })));
         return counts.map(values -> new Total(
                 selector.isEmpty() ? Denominator.ALL : Denominator.MATCHING,
-                Count.exact(values.stream().mapToLong(Long::longValue).sum())));
+                values.stream().reduce(Count.exact(0), ArtemisMessages::sum)));
     }
 
     @Override
@@ -399,6 +427,11 @@ public final class ArtemisMessages implements Messages {
                         grouped.properties()
                                 .forEach(e -> out.put(e.getKey(), e.getValue().asLong()));
                     }
+                    if (cutShort(new TargetCheck(cluster, node, deadline), subscription, mbean, out)) {
+                        throw Unimplemented.of(
+                                "count all messages of this queue by a field: up to 2.44 Artemis looks at the"
+                                        + " first messages only");
+                    }
                     return out;
                 })));
         return groups.map(all -> {
@@ -406,6 +439,20 @@ public final class ArtemisMessages implements Messages {
             all.forEach(m -> m.forEach((k, v) -> merged.merge(k, v, Long::sum)));
             return merged;
         });
+    }
+
+    /**
+     * Whether the groups are of the first messages only. Up to 2.44 the broker stops at the number that a browse gives by
+     * default, so groups of exactly that many messages are cut short when there is one more message.
+     */
+    private static boolean cutShort(
+            TargetCheck targets, ResourceId subscription, String mbean, Map<String, Long> groups) {
+        long looked = groups.values().stream().mapToLong(Long::longValue).sum();
+        return looked
+                        == targets.settings(mbean, subscription)
+                                .path("managementBrowsePageSize")
+                                .asLong(PAGE_CAP)
+                && targets.matches(mbean, subscription, "", looked + 1);
     }
 
     private static String headerProperty(String header) {

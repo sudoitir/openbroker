@@ -13,6 +13,8 @@ import io.github.sudoitir.openbroker.messaging.Count;
 import io.github.sudoitir.openbroker.messaging.MessageAction;
 import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.ResourcePath;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -370,19 +372,48 @@ final class TargetCheck {
     }
 
     /**
-     * How many messages of the queue match. Up to 2.44 at least the broker looks at the first 200 messages only, or at as many as
-     * its address settings say, so it is asked whether there is one more match than it counted.
+     * How many messages of the queue match. Up to 2.44 the broker looks at the first 200 messages only, or at as many as its
+     * address settings say, so it is asked whether there is one more match than it counted. When there is, the last match
+     * is searched for: each look reads the queue from the front, and there are as many as the length of the queue has
+     * binary digits. After half of the call's time the search ends without a number.
      */
     Count count(String mbean, ResourceId queue, String selector) {
         JsonNode value = single(JolokiaRequest.exec(mbean, "countMessages(java.lang.String)", selector), queue)
                 .value();
-        long matching = value == null ? 0 : value.asLong();
-        if (!selector.isEmpty()
-                && matching <= ArtemisMessages.PAGE_CAP
-                && !page(mbean, queue, selector, (int) matching + 1, 1).isEmpty()) {
-            return Count.unavailable("This Artemis counts what matches among the first messages of a queue only.");
+        long counted = value == null ? 0 : value.asLong();
+        if (selector.isEmpty() || !matches(mbean, queue, selector, counted + 1)) {
+            return Count.exact(counted);
         }
-        return Count.exact(matching);
+        Clock clock = cluster.options().clock();
+        Duration enough = deadline.remaining(clock).dividedBy(2);
+        long low = counted + 1;
+        long high =
+                attributes(mbean, queue, "MessageCount").path("MessageCount").asLong();
+        while (low < high) {
+            if (deadline.remaining(clock).compareTo(enough) < 0) {
+                return Count.unavailable("At least " + low + " messages match. This Artemis counts what matches among"
+                        + " the first messages of a queue only, and there was no time to look at all of them.");
+            }
+            long middle = low + (high - low + 1) / 2;
+            if (matches(mbean, queue, selector, middle)) {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        // The queue can change between two looks. A page that has the last match and is not full is all of it in one
+        // look.
+        int size = 2;
+        while (low % size == 0) {
+            size++;
+        }
+        int last = page(mbean, queue, selector, (int) (low / size) + 1, size).size();
+        return last > 0 && last < size ? Count.exact(low / size * size + last) : Count.estimate(low);
+    }
+
+    /** Whether at least so many messages match. */
+    boolean matches(String mbean, ResourceId queue, String selector, long atLeast) {
+        return !page(mbean, queue, selector, Math.toIntExact(atLeast), 1).isEmpty();
     }
 
     /**
