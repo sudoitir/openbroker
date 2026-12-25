@@ -117,7 +117,13 @@ class ArtemisMessagesTest {
     private static List<String> asked(MessageAction action) {
         String deadLetters = "[\"" + MBEAN.replace("\\\"q\\\"", "\\\"DLQ\\\"") + "\"]";
         return switch (action) {
-            case MessageAction.Retry r -> List.of("\"{}\"", "[]");
+            case MessageAction.Retry r ->
+                List.of(
+                        "[" + cameFromQ(1) + "," + cameFromQ(2) + "]",
+                        "{\"RingSize\":-1,\"LastValue\":false,\"PurgeOnNoConsumers\":false,\"Enabled\":true,"
+                                + "\"ConsumerCount\":0,\"Filter\":null}",
+                        "\"{}\"",
+                        "[]");
             case MessageAction.DeadLetter d ->
                 List.of(
                         "\"{\\\"deadLetterAddress\\\":\\\"DLQ\\\"}\"",
@@ -128,6 +134,11 @@ class ArtemisMessagesTest {
                         "\"{}\"");
             default -> List.of();
         };
+    }
+
+    private static String cameFromQ(long id) {
+        return "{\"messageID\":" + id
+                + ",\"StringProperties\":{\"_AMQ_ORIG_QUEUE\":\"q\",\"_AMQ_ORIG_ADDRESS\":\"q\"}}";
     }
 
     private static String answer(String value) {

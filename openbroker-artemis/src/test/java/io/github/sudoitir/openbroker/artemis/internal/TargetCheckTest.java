@@ -302,6 +302,52 @@ class TargetCheckTest {
         assertThat(outcome.left()).isEqualTo(Count.estimate(2));
     }
 
+    /** A browse shows no message that is scheduled or held by a consumer, so nothing says where that one came from. */
+    @Test
+    void aChosenMessageThatCannotBeSeenIsNotRetriedUnchecked() {
+        answer("[" + row(8, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer("[]")
+                .answer("[" + row(8, "t", "t") + "]")
+                .batch(1);
+
+        BulkOutcome outcome = bulk(chosen(8, 9), new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(1);
+        assertThat(outcome.notDone()).extracting(MessageRef::position).containsExactly("9");
+        assertThat(outcome.notDoneReason()).contains("or the queue changed while it was read");
+        assertThat(server.received().getLast().body())
+                .contains("retryMessage(long)")
+                .doesNotContain("[9]");
+    }
+
+    @Test
+    void whatWasRetriedIsReportedAlsoWhenTheOthersCannotBeCounted() {
+        answer("{\"MessageCount\":2000,\"ScheduledCount\":0}")
+                .answer("{}")
+                .answer("[{\"messageID\":1}]")
+                .answer("[" + row(5000, "t", "t") + "]")
+                .target(SAFE, "{}")
+                .answer("[]")
+                .answer("[]");
+        for (int page = 0; page < 5; page++) {
+            answer(rows(page * 200, 200));
+        }
+        answer("[" + row(5000, "t", "t") + "]").batch(1);
+        // The broker answers nothing more.
+
+        BulkOutcome outcome = bulk(ALL, new MessageAction.Retry());
+
+        assertThat(outcome.done()).isEqualTo(1);
+        assertThat(outcome.notDone()).hasSize(1000);
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
+        assertThat(outcome.left())
+                .isInstanceOfSatisfying(
+                        Count.Unavailable.class,
+                        left -> assertThat(left.reason()).contains("could not be counted"));
+    }
+
     @Test
     void aChosenMessageWithoutAnOriginStaysAndIsNamed() {
         answer("[{\"messageID\":7}," + row(8, "t", "t") + "]")

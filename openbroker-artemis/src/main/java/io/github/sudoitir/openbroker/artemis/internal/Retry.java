@@ -179,12 +179,12 @@ final class Retry {
 
     /**
      * Those of the messages that are not found among the ones that a retry brings back. The queue can shift while it is
-     * read, and the broker would count one that stays as retried, so they are not tried. When every origin is safe there is
-     * nothing to tell apart, and the broker says itself which it does not have. Refuses when one is there and nothing
-     * says that its queue is safe.
+     * read, and a browse shows no message that is scheduled or held by a consumer. The broker would count one that stays
+     * as retried and could lose one from an unsafe queue, so they are not tried, however safe the origins are that can be
+     * seen. Refuses when one is there and nothing says that its queue is safe.
      */
     private Set<Long> missing(List<Long> ids) {
-        if (ids.isEmpty() || unsafe == null && staying().isEmpty()) {
+        if (ids.isEmpty()) {
             return Set.of();
         }
         Set<Long> missing = new HashSet<>(ids);
@@ -223,7 +223,8 @@ final class Retry {
         }
         if (!missing.isEmpty()) {
             reasons.add(missing.size()
-                    + " of the messages were not found in the queue: taken, scheduled or held by a consumer.");
+                    + " of the messages were not found in the queue: taken, scheduled or held by a consumer,"
+                    + " or the queue changed while it was read.");
         }
         if (!others.notDoneReason().isEmpty()) {
             reasons.add(others.notDoneReason());
