@@ -22,7 +22,6 @@ import io.github.sudoitir.openbroker.operation.Resolution;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -35,14 +34,13 @@ import org.apache.kafka.clients.admin.Config;
 import org.apache.kafka.clients.admin.DescribeClusterOptions;
 import org.apache.kafka.clients.admin.DescribeConfigsOptions;
 import org.apache.kafka.clients.admin.DescribeProducersOptions;
-import org.apache.kafka.clients.admin.ListOffsetsOptions;
-import org.apache.kafka.clients.admin.ListOffsetsResult;
 import org.apache.kafka.clients.admin.ListTopicsOptions;
 import org.apache.kafka.clients.admin.ListTransactionsOptions;
 import org.apache.kafka.clients.admin.OffsetSpec;
 import org.apache.kafka.clients.admin.ProducerState;
 import org.apache.kafka.clients.admin.TransactionListing;
 import org.apache.kafka.clients.admin.TransactionState;
+import org.apache.kafka.common.IsolationLevel;
 import org.apache.kafka.common.TopicPartition;
 import org.apache.kafka.common.config.ConfigResource;
 
@@ -281,17 +279,7 @@ record HangingTransactions(Kind kind) implements Handler {
 
     /** The end of each log including what is not yet committed: where a held-back transaction's records stop. */
     private static Map<TopicPartition, Long> endOffsets(Context context, Collection<TopicPartition> partitions) {
-        Map<TopicPartition, OffsetSpec> request = new HashMap<>();
-        partitions.forEach(p -> request.put(p, OffsetSpec.latest()));
-        Map<TopicPartition, Long> out = new HashMap<>();
-        ListOffsetsResult found = context.admin()
-                .listOffsets(
-                        request,
-                        new ListOffsetsOptions().timeoutMs(context.await().timeoutMs()));
-        for (TopicPartition p : request.keySet()) {
-            context.await().found(found.partitionResult(p)).ifPresent(info -> out.put(p, info.offset()));
-        }
-        return out;
+        return Offsets.listed(context, partitions, OffsetSpec.latest(), IsolationLevel.READ_UNCOMMITTED);
     }
 
     @Override

@@ -25,7 +25,6 @@ import io.github.sudoitir.openbroker.operation.Operation;
 import io.github.sudoitir.openbroker.operation.OperationResult;
 import io.github.sudoitir.openbroker.operation.PreconditionEnforcement;
 import io.github.sudoitir.openbroker.operation.Preview;
-import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -36,6 +35,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import org.apache.kafka.clients.admin.AlterConfigOp;
 import org.apache.kafka.clients.admin.AlterConfigsOptions;
 import org.apache.kafka.clients.admin.Config;
@@ -63,9 +63,6 @@ import org.jspecify.annotations.Nullable;
 final class Topics implements Handler {
 
     private static final DeliveryModes DELIVERY = DeliveryModes.of(Delivery.POINT_TO_POINT, Delivery.PUBLISH_SUBSCRIBE);
-
-    /** How often a topic that was listed is asked for before it counts as gone. */
-    private static final int ATTEMPTS = 5;
 
     private final Kind kind;
 
@@ -195,23 +192,12 @@ final class Topics implements Handler {
      */
     private static Map<String, TopicDescription> describeListed(Context context, List<String> names) {
         Map<String, TopicDescription> found = new HashMap<>();
-        List<String> missing = new ArrayList<>(names);
-        for (int attempt = 0; attempt < ATTEMPTS && !missing.isEmpty(); attempt++) {
-            if (attempt > 0) {
-                pause();
-            }
-            found.putAll(describeSome(context, missing));
-            missing.removeAll(found.keySet());
-        }
+        context.await().askAgain(names, missing -> {
+            Map<String, TopicDescription> described = describeSome(context, missing);
+            found.putAll(described);
+            return missing.stream().filter(name -> !described.containsKey(name)).collect(Collectors.toSet());
+        });
         return found;
-    }
-
-    private static void pause() {
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException interrupted) {
-            throw Deadlines.cancelled(KafkaCluster.CLUSTER, interrupted);
-        }
     }
 
     /** The settings read for the topics that allowed it, why the others were not, and which topics are gone. */
@@ -231,14 +217,8 @@ final class Topics implements Handler {
     private static ConfigRead readConfigs(Context context, Collection<String> names) {
         Map<String, Config> read = new HashMap<>();
         Map<String, String> unavailable = new HashMap<>();
-        Set<String> missing = Set.copyOf(names);
-        for (int attempt = 0; attempt < ATTEMPTS && !missing.isEmpty(); attempt++) {
-            if (attempt > 0) {
-                pause();
-            }
-            missing = readConfigs(context, missing, read, unavailable);
-        }
-        return new ConfigRead(read, unavailable, missing);
+        Set<String> gone = context.await().askAgain(names, missing -> readConfigs(context, missing, read, unavailable));
+        return new ConfigRead(read, unavailable, gone);
     }
 
     /** Reads the settings of the topics once, and gives those that the broker does not know. */

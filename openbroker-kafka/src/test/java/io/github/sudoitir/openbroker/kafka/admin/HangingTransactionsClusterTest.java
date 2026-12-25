@@ -217,6 +217,20 @@ class HangingTransactionsClusterTest {
         assertThat(handler.resources(context(), found, everything())).isEmpty();
     }
 
+    /** The broker that is asked for the end may not have heard of a new topic yet. */
+    @Test
+    void anEndThatABrokerDoesNotKnowYetIsAskedForAgain() {
+        producers(open(42, LONG_AGO, 100));
+        List<Candidate> found = handler.candidates(context(), everything());
+        when(admin.listOffsets(anyMap(), any()))
+                .thenReturn(
+                        new ListOffsetsResult(Map.of(TP, failed(new UnknownTopicOrPartitionException("early")))),
+                        new ListOffsetsResult(
+                                Map.of(TP, done(new ListOffsetsResult.ListOffsetsResultInfo(7, 0, Optional.empty())))));
+
+        assertThat(handler.resources(context(), found, everything())).hasSize(1);
+    }
+
     @Test
     void aTopicWithNoHangingTransactionsListsNothing() {
         producers();

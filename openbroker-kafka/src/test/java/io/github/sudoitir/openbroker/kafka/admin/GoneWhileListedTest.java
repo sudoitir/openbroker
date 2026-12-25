@@ -71,6 +71,7 @@ class GoneWhileListedTest {
     private static final Instant NOW = Instant.parse("2026-12-25T12:00:00Z");
     private static final Node NODE = new Node(1, "one", 9092);
     private static final TopicPartition ORDERS = new TopicPartition("orders", 0);
+    private static final TopicPartition NEW = new TopicPartition("new", 0);
     private static final TopicPartition GONE = new TopicPartition("gone", 0);
 
     private final Admin admin = mock(Admin.class);
@@ -222,6 +223,19 @@ class GoneWhileListedTest {
         assertThatThrownBy(() -> Offsets.latest(context(null), both))
                 .isInstanceOfSatisfying(
                         BrokerException.class, e -> assertThat(e.status()).isEqualTo(Status.NOT_FOUND));
+    }
+
+    /** The broker that is asked for the offsets may not have heard of a new topic yet, and then answers at once. */
+    @Test
+    void anOffsetThatABrokerDoesNotKnowYetIsAskedForAgain() {
+        ListOffsetsResultInfo at = new ListOffsetsResultInfo(7, -1, Optional.empty());
+        when(admin.listOffsets(anyMap(), any(ListOffsetsOptions.class)))
+                .thenReturn(
+                        new ListOffsetsResult(
+                                Map.of(ORDERS, done(at), NEW, failed(new UnknownTopicOrPartitionException("early")))),
+                        new ListOffsetsResult(Map.of(NEW, done(at))));
+
+        assertThat(Offsets.latest(context(new Reads()), List.of(ORDERS, NEW))).isEqualTo(Map.of(ORDERS, 7L, NEW, 7L));
     }
 
     /** The partitions come from a description that is kept for a while, so this is not a matter of an instant. */
