@@ -52,7 +52,9 @@ final class TargetCheck {
             case MessageAction.Copy(ResourceId to) -> require(queue(to));
             case MessageAction.DeadLetter d -> require(deadLetter(source, sourceMBean, selector));
             case MessageAction.Retry r -> throw new IllegalStateException("A retry is checked by its messages.");
-            case MessageAction.Delete d -> {}
+            case MessageAction.Delete d -> {
+                // It sends nothing anywhere.
+            }
         }
     }
 

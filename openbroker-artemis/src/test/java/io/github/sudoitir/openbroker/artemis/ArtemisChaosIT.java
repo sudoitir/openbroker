@@ -259,14 +259,17 @@ class ArtemisChaosIT extends ChaosTck {
             assertThat(outcome.done()).isBetween(100L, count - 1L);
             assertThat(outcome.end()).isNotEqualTo(BulkEnd.COMPLETE);
             assertThat(outcome.mayRepeat()).isFalse();
+            // The backup answers for its queues while it still loads their messages from the journal.
             Instant latest = Instant.now().plusSeconds(120);
-            while (ready(connection, target, BACKUP) < 0) {
-                assertThat(Instant.now()).as("the backup took over").isBefore(latest);
-                Thread.sleep(500);
-            }
             long moved = ready(connection, target, BACKUP);
+            long left = ready(connection, source, BACKUP);
+            while (moved + left < count && Instant.now().isBefore(latest)) {
+                Thread.sleep(500);
+                moved = ready(connection, target, BACKUP);
+                left = ready(connection, source, BACKUP);
+            }
+            assertThat(moved + left).as(moved + " moved, " + left + " left").isEqualTo(count);
             assertThat(moved).isBetween(outcome.done(), outcome.done() + outcome.unknown());
-            assertThat(moved + ready(connection, source, BACKUP)).isEqualTo(count);
         }
     }
 
