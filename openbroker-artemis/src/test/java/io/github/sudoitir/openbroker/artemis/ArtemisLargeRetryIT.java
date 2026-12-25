@@ -161,17 +161,27 @@ class ArtemisLargeRetryIT {
                                 "1000")
                         .getExitCode())
                 .isZero();
-        patiently(() -> connection
-                .messages()
-                .bulk(origin, Scope.whole(), ALL, new MessageAction.DeadLetter())
-                .orThrow());
-        assertThat(connection
-                        .messages()
-                        .count(deadLetters, Scope.whole(), Optional.empty())
-                        .orThrow()
-                        .count())
-                .isEqualTo(Count.exact(count));
+        assertThat(patiently(() -> connection
+                                .messages()
+                                .bulk(origin, Scope.whole(), ALL, new MessageAction.DeadLetter())
+                                .orThrow())
+                        .done())
+                .isEqualTo(count);
+        // The broker answers before the journal is written, and adds the messages to the queue after that.
+        long until = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+        while (!held(deadLetters).equals(Count.exact(count)) && System.nanoTime() < until) {
+            Thread.sleep(100);
+        }
+        assertThat(held(deadLetters)).isEqualTo(Count.exact(count));
         return deadLetters;
+    }
+
+    private static Count held(ResourceId queue) {
+        return connection
+                .messages()
+                .count(queue, Scope.whole(), Optional.empty())
+                .orThrow()
+                .count();
     }
 
     private static ResourceId queue(String name) {
