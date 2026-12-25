@@ -129,7 +129,8 @@ filter or a group does too, so neither can show that a message is not there. `br
 - **A chosen message that is not found is named and not retried.** It was taken, or it is scheduled or held by a consumer, which a browse
   does not show, or the queue changed while it was read. The broker would lose one from an unsafe queue, and count one that stays as
   retried. The other chosen ones are retried. Only when every message came from a safe queue, and the queue has none that is scheduled or
-  held by a consumer, before and after that was read, are they retried without being looked for.
+  held by a consumer, before and after that was read, are they retried without being looked for. That narrows the gap and does not close
+  it: a consumer can take a message and give it back in between, and that one is then retried unchecked.
 - **Each read of a count holds the management lock of the broker**, so other management calls of all clients wait for it, one read at a time. On a
   paged queue each read loads the pages from the front again. A count of a long queue with a filter is not for a short refresh interval.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is

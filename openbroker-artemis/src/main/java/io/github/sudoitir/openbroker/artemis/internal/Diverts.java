@@ -24,6 +24,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import javax.management.ObjectName;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
@@ -124,7 +125,7 @@ final class Diverts {
             if (res.ok() && res.value() != null && divert.name().equals(text(res.value(), "UniqueName"))) {
                 return Optional.of(res.value());
             }
-            if (!res.ok() && mbean.contains("divert=\"" + divert.name() + "\"")) {
+            if (!res.ok() && mbean.contains("divert=" + ObjectName.quote(divert.name()))) {
                 BrokerException refused = Errors.refusal(client.node(), res, "Reading divert " + divert.name());
                 if (!ErrorReasons.RESOURCE_GONE.equals(refused.reason())) {
                     throw refused;

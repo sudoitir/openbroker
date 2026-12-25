@@ -222,7 +222,9 @@ public final class ArtemisResources implements Resources {
                             m -> Optional.ofNullable(
                                     diverts
                                             ? RouteRows.divert(m, node.id(), now)
-                                            : RouteRows.bridge(m, node.id(), now)))
+                                            : RouteRows.bridge(m, node.id(), now)),
+                            (mbean, refused) -> Optional.of(RouteRows.unread(
+                                    kind, Cluster.key(mbean, diverts ? "divert" : "name"), refused, node.id(), now)))
                     .stream()
                     .flatMap(Optional::stream)
                     .filter(r -> names.test(r.id().name()))

@@ -6,7 +6,7 @@ import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.artemis.internal.Errors;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Optional;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
@@ -56,6 +56,20 @@ public final class ArtemisLists {
      * @throws BrokerException when the broker refuses to read one, or fails to: a list without it would look whole
      */
     public static <T> List<T> readAll(ArtemisJolokia client, List<String> objectNames, Function<JsonNode, T> parse) {
+        return readAll(client, objectNames, parse, (_, refused) -> {
+            throw refused;
+        });
+    }
+
+    /**
+     * Reads every named MBean as {@link #readAll(ArtemisJolokia, List, Function)} does, and has {@code unread} say what
+     * stands for one that the broker refuses to read or fails to.
+     */
+    public static <T> List<T> readAll(
+            ArtemisJolokia client,
+            List<String> objectNames,
+            Function<JsonNode, T> parse,
+            BiFunction<String, BrokerException, T> unread) {
         if (objectNames.isEmpty()) {
             return List.of();
         }
@@ -68,28 +82,27 @@ public final class ArtemisLists {
                 throw Errors.badResponse(client.node(), "The broker did not answer for each of the MBeans.", null);
             }
             for (int i = 0; i < chunk.size(); i++) {
-                attributes(client.node(), chunk.get(i), answers.get(i))
-                        .map(parse)
-                        .ifPresent(out::add);
+                String name = chunk.get(i);
+                JolokiaResponse answer = answers.get(i);
+                if (answer.ok()) {
+                    out.add(parse.apply(attributes(client.node(), name, answer)));
+                    continue;
+                }
+                BrokerException refused = Errors.refusal(client.node(), answer, "Reading " + name);
+                if (!ErrorReasons.RESOURCE_GONE.equals(refused.reason())) {
+                    out.add(unread.apply(name, refused));
+                }
             }
         }
         return List.copyOf(out);
     }
 
-    /** What one MBean answered, or empty when it is gone. */
-    private static Optional<JsonNode> attributes(NodeId node, String objectName, JolokiaResponse answer) {
-        if (!answer.ok()) {
-            BrokerException refused = Errors.refusal(node, answer, "Reading " + objectName);
-            if (ErrorReasons.RESOURCE_GONE.equals(refused.reason())) {
-                return Optional.empty();
-            }
-            throw refused;
-        }
+    private static JsonNode attributes(NodeId node, String objectName, JolokiaResponse answer) {
         JsonNode value = answer.value();
         if (value == null || !value.isObject()) {
             throw Errors.badResponse(node, "The broker did not return the attributes of " + objectName + ".", null);
         }
-        return Optional.of(value);
+        return value;
     }
 
     public static long num(@Nullable JsonNode row, String field) {
