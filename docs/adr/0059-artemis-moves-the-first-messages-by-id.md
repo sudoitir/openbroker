@@ -45,8 +45,8 @@ queue of the dead-letter address and to one of its anycast queues, but not to th
 | a dead-lettering when every queue of the address has a filter that does not match | deletes the message and answers that it dead-lettered it |
 | an exclusive divert on the original or the dead-letter address | sends the messages to the divert, not to the queues |
 
-`listMessages` looks at the first 200 messages of a queue only (`management-browse-page-size`), and up to 2.44 at least `countMessages` with
-a filter or a group does too, so neither can show that a message is not there. `browse` with a page and a filter reads the whole queue.
+`listMessages` looks at the first 200 messages of a queue only (`management-browse-page-size`), and before 2.50 `countMessages` with a
+filter or a group does too, so neither can show that a message is not there. `browse` with a page and a filter reads the whole queue.
 
 ## Decision
 
@@ -81,6 +81,12 @@ a filter or a group does too, so neither can show that a message is not there. `
   loses sight of a scheduled one among them.
 - **An exclusive divert is refused by its name**, and not followed to where it sends.
 - **An action by id whose answer is lost counts those messages as unknown**, as a move with a maximum does.
+- **What matches a filter is counted in the whole queue**, also before 2.50. The driver asks whether there is one more match than the
+  broker counted. When there is, one can have arrived since, so the broker counts once more: a number above its page size proves that it
+  counts all. Otherwise the driver searches for the last match: 17 reads for 100,000 messages, each of about 0.04 seconds in memory.
+  After half of the call's time it stops, or after three quarters when a read is under way, and the count is unavailable with "at least" in
+  its reason. Groups by a field have no such search. When there are more messages than the broker grouped, they are refused with
+  `UNIMPLEMENTED` for that node. An account that may not read the address settings gets the search, and groups only of all messages.
 - **Only a move takes a maximum.** The others are refused with `UNIMPLEMENTED`.
 
 ## Consequences
@@ -114,6 +120,15 @@ a filter or a group does too, so neither can show that a message is not there. `
   `orders.eu` for a queue on `orders.#`. An exclusive divert on an address that the wildcard covers is found and refused, but the settings
   of each such address are not read: when `orders.eu` has a policy of its own that drops messages, a retry can lose them. Two wildcards
   that only overlap, as in `a.*` and `*.b`, are not matched with each other either.
+- **A queue that moved from one wildcard address to another is not noticed**, as from `a.#` to `b.#`. Any original address counts as one that
+  reaches a queue on a wildcard address, so its messages are sent to `a.x`, where nothing may take them any more.
+- **Scheduled messages in a dead-letter queue are not seen by the check of a retry**, because a browse does not list them. The broker's
+  operation for all messages takes them along, whatever their origin.
+- **A chosen message that is not found is named and not retried when others of the queue stay or are unsafe**: the queue can shift while it
+  is read, and the broker would count one that stays as retried. It was taken, or it is scheduled or held by a consumer, which a browse does
+  not show. The other chosen ones are retried.
+- **Each read of a count holds the management lock of the broker**, so other management calls of all clients wait for it, one read at a time. On a
+  paged queue each read loads the pages from the front again. A count of a long queue with a filter is not for a short refresh interval.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is
   disabled, a policy that is changed or a divert that is added in between can still lose messages.
 - Not checked: whether the filter of an original queue was changed since, and the other anycast queues on an original address, which can

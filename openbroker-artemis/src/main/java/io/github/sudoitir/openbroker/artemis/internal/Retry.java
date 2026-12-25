@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,6 +23,7 @@ import java.util.Set;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
@@ -90,22 +92,28 @@ final class Retry {
         Map<Long, Origin> origins = front(ids);
         origins.values().stream().distinct().forEach(this::learn);
         requireSafe(CHOSEN);
-        Set<Long> stay;
-        if (origins.keySet().containsAll(ids)) {
-            stay = ids.stream().filter(id -> stays(origins.get(id))).collect(Collectors.toSet());
-        } else {
+        Set<Long> stay = origins.entrySet().stream()
+                .filter(found -> stays(found.getValue()))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toCollection(HashSet::new));
+        List<Long> behind = ids.stream().filter(id -> !origins.containsKey(id)).toList();
+        if (!behind.isEmpty()) {
             findOrigins("");
-            stay = staying().isEmpty() ? Set.of() : targets.among(mbean, source, staying(), ids);
-        }
-        List<Long> rest = ids.stream().filter(id -> !stay.contains(id)).toList();
-        if (unsafe != null && !rest.isEmpty()) {
-            Set<Long> known = safe.isEmpty() ? Set.of() : targets.among(mbean, source, going(), rest);
-            if (!known.containsAll(rest)) {
-                requireSafe(CHOSEN);
+            if (!staying().isEmpty()) {
+                stay.addAll(targets.among(mbean, source, staying(), behind));
             }
         }
+        Set<Long> missing =
+                missing(behind.stream().filter(id -> !stay.contains(id)).toList());
+        List<Long> rest = ids.stream()
+                .filter(id -> !stay.contains(id) && !missing.contains(id))
+                .toList();
         BulkOutcome done = rest.isEmpty() ? BulkOutcome.accounted(0, List.of(), "", false) : byIds.apply(rest);
-        return with(done, Count.exact(stay.size()), stay.stream().sorted().toList());
+        return with(
+                done,
+                Count.exact(stay.size()),
+                stay.stream().sorted().toList(),
+                missing.stream().sorted().toList());
     }
 
     /**
@@ -135,18 +143,27 @@ final class Retry {
         }
         String stay = and(selector, staying());
         TargetCheck.Listed named = targets.ids(mbean, source, stay, NAMED);
+        BulkOutcome others = safe.isEmpty()
+                ? BulkOutcome.accounted(0, List.of(), "", false)
+                : byIds.apply(list.apply(and(selector, going())));
         Count staying;
         if (named.ids().size() == NAMED) {
-            staying = targets.count(mbean, source, stay);
+            staying = stillThere(stay);
         } else {
             staying = named.whole()
                     ? Count.exact(named.ids().size())
                     : Count.estimate(named.ids().size());
         }
-        BulkOutcome others = safe.isEmpty()
-                ? BulkOutcome.accounted(0, List.of(), "", false)
-                : byIds.apply(list.apply(and(selector, going())));
-        return with(others, staying, named.ids());
+        return with(others, staying, named.ids(), List.of());
+    }
+
+    /** Counted last, because it takes time that the retry needs, and never at the cost of the outcome. */
+    private Count stillThere(String stay) {
+        try {
+            return targets.count(mbean, source, stay);
+        } catch (BrokerException e) {
+            return Count.unavailable("The messages that stay could not be counted: " + e.getMessage());
+        }
     }
 
     /** All messages of the queue when one look at it gives them, or null. A scheduled message is not seen that way. */
@@ -160,6 +177,28 @@ final class Retry {
         return listed.whole() ? listed : null;
     }
 
+    /**
+     * Those of the messages that are not found among the ones that a retry brings back. The queue can shift while it is
+     * read, and the broker would count one that stays as retried, so they are not tried. When every origin is safe there is
+     * nothing to tell apart, and the broker says itself which it does not have. Refuses when one is there and nothing
+     * says that its queue is safe.
+     */
+    private Set<Long> missing(List<Long> ids) {
+        if (ids.isEmpty() || unsafe == null && staying().isEmpty()) {
+            return Set.of();
+        }
+        Set<Long> missing = new HashSet<>(ids);
+        if (!safe.isEmpty()) {
+            missing.removeAll(targets.among(mbean, source, going(), ids));
+        }
+        if (unsafe != null
+                && !missing.isEmpty()
+                && !targets.among(mbean, source, "", missing).isEmpty()) {
+            requireSafe(CHOSEN);
+        }
+        return missing;
+    }
+
     private void requireSafe(String text) {
         BulkNotice against = unsafe;
         if (against != null) {
@@ -167,25 +206,35 @@ final class Retry {
         }
     }
 
-    /** The outcome of the others, with the messages that stay. */
-    private BulkOutcome with(BulkOutcome others, Count staying, List<Long> named) {
-        if (named.isEmpty()) {
+    /** The outcome of the others, with the messages that stay and the chosen ones that were not found. */
+    private BulkOutcome with(BulkOutcome others, Count staying, List<Long> named, List<Long> missing) {
+        if (named.isEmpty() && missing.isEmpty()) {
             return others;
         }
-        List<MessageRef> notDone = named.stream()
+        List<MessageRef> notDone = Stream.concat(named.stream(), missing.stream())
                 .map(id -> new MessageRef(source, Shard.node(node.id()), String.valueOf(id)))
                 .collect(Collectors.toCollection(ArrayList::new));
         notDone.addAll(others.notDone());
-        String reason = (named.size() < NAMED ? named.size() : "At least " + NAMED)
-                + " of the messages stay in the queue: " + why()
-                + (named.size() < NAMED ? "" : " The first " + NAMED + " of them are named.")
-                + (others.notDoneReason().isEmpty() ? "" : " " + others.notDoneReason());
+        List<String> reasons = new ArrayList<>();
+        if (!named.isEmpty()) {
+            reasons.add((named.size() < NAMED ? named.size() : "At least " + NAMED)
+                    + " of the messages stay in the queue: " + why()
+                    + (named.size() < NAMED ? "" : " The first " + NAMED + " of them are named."));
+        }
+        if (!missing.isEmpty()) {
+            reasons.add(missing.size()
+                    + " of the messages were not found in the queue: taken, scheduled or held by a consumer.");
+        }
+        if (!others.notDoneReason().isEmpty()) {
+            reasons.add(others.notDoneReason());
+        }
+        Count left = ArtemisMessages.sum(others.left(), staying);
         return new BulkOutcome(
                 others.done(),
                 notDone,
-                reason,
+                String.join(" ", reasons),
                 others.end() == BulkEnd.COMPLETE ? BulkEnd.PARTIAL : others.end(),
-                ArtemisMessages.sum(others.left(), staying),
+                missing.isEmpty() ? left : ArtemisMessages.sum(left, Count.estimate(missing.size())),
                 others.unknown(),
                 others.mayRepeat());
     }
