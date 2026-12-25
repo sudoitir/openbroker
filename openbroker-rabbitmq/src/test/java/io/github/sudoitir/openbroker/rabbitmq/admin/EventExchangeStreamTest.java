@@ -322,6 +322,29 @@ class EventExchangeStreamTest {
         assertThat(s.state().phase()).isEqualTo(StreamState.Phase.ACTIVE);
     }
 
+    /** Closing sees only the channel that was open before. */
+    @Test
+    void aCloseWhileItReopensClosesTheNewChannelToo() throws Exception {
+        Channel second = mock(Channel.class);
+        AMQP.Queue.DeclareOk declared = mock(AMQP.Queue.DeclareOk.class);
+        when(declared.getQueue()).thenReturn("amq.gen-2");
+        when(second.queueDeclare("", false, true, true, null)).thenReturn(declared);
+        when(connection.createChannel()).thenReturn(channel, second);
+        EventExchangeStream s = stream();
+        s.start();
+        next();
+        when(second.basicConsume(anyString(), eq(true), any(DeliverCallback.class), any(CancelCallback.class)))
+                .thenAnswer(_ -> {
+                    s.close();
+                    return "tag";
+                });
+
+        s.reopen();
+
+        verify(second).close();
+        assertThat(received.poll(200, TimeUnit.MILLISECONDS)).isNull();
+    }
+
     @Test
     void anOpenThatFailsClosesItsChannel() throws Exception {
         when(channel.isOpen()).thenReturn(true);

@@ -122,6 +122,11 @@ final class EventExchangeStream implements AutoCloseable {
             opened.addShutdownListener(_ -> lost());
             opened.basicConsume(queue, true, this::deliver, _ -> lost());
             channel.set(opened);
+            if (closed) {
+                // The close saw only the channel before this one.
+                closeQuietly(channel.getAndSet(null));
+                return;
+            }
             if (loss == null) {
                 loss = connections.onLoss(vhost, this::lost);
             }
@@ -226,6 +231,9 @@ final class EventExchangeStream implements AutoCloseable {
         } catch (BrokerException e) {
             state.set(new StreamState(StreamState.Phase.BACKING_OFF, Optional.of(now()), Optional.of(e)));
             schedule();
+            return;
+        }
+        if (closed) {
             return;
         }
         reopening.set(false);
