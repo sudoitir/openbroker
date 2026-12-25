@@ -118,6 +118,12 @@ filter or a group does too, so neither can show that a message is not there. `br
   `orders.eu` for a queue on `orders.#`. An exclusive divert on an address that the wildcard covers is found and refused, but the settings
   of each such address are not read: when `orders.eu` has a policy of its own that drops messages, a retry can lose them. Two wildcards
   that only overlap, as in `a.*` and `*.b`, are not matched with each other either.
+- **A queue that moved from one wildcard address to another is not noticed**, as from `a.#` to `b.#`. Any original address counts as one that
+  reaches a queue on a wildcard address, so its messages are sent to `a.x`, where nothing may take them any more.
+- **Scheduled messages in a dead-letter queue are not seen by the check of a retry**, because a browse does not list them. The broker's
+  operation for all messages takes them along, whatever their origin.
+- **A chosen message that is not found is refused when others of the queue stay or are unsafe**, and nothing is retried: the queue can shift
+  while it is read, and the broker would count one that stays as retried.
 - **What changes between the check and the action cannot be closed off.** Artemis has no operation that does both, so a queue that is
   disabled, a policy that is changed or a divert that is added in between can still lose messages.
 - Not checked: whether the filter of an original queue was changed since, and the other anycast queues on an original address, which can

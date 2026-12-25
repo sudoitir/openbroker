@@ -13,6 +13,7 @@ import io.github.sudoitir.openbroker.model.ResourceId;
 import io.github.sudoitir.openbroker.model.Shard;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -90,20 +91,19 @@ final class Retry {
         Map<Long, Origin> origins = front(ids);
         origins.values().stream().distinct().forEach(this::learn);
         requireSafe(CHOSEN);
-        Set<Long> stay;
-        if (origins.keySet().containsAll(ids)) {
-            stay = ids.stream().filter(id -> stays(origins.get(id))).collect(Collectors.toSet());
-        } else {
+        Set<Long> stay = origins.entrySet().stream()
+                .filter(found -> stays(found.getValue()))
+                .map(Map.Entry::getKey)
+                .collect(Collectors.toCollection(HashSet::new));
+        List<Long> behind = ids.stream().filter(id -> !origins.containsKey(id)).toList();
+        if (!behind.isEmpty()) {
             findOrigins("");
-            stay = staying().isEmpty() ? Set.of() : targets.among(mbean, source, staying(), ids);
+            if (!staying().isEmpty()) {
+                stay.addAll(targets.among(mbean, source, staying(), behind));
+            }
+            requireKnown(behind.stream().filter(id -> !stay.contains(id)).toList());
         }
         List<Long> rest = ids.stream().filter(id -> !stay.contains(id)).toList();
-        if (unsafe != null && !rest.isEmpty()) {
-            Set<Long> known = safe.isEmpty() ? Set.of() : targets.among(mbean, source, going(), rest);
-            if (!known.containsAll(rest)) {
-                requireSafe(CHOSEN);
-            }
-        }
         BulkOutcome done = rest.isEmpty() ? BulkOutcome.accounted(0, List.of(), "", false) : byIds.apply(rest);
         return with(done, Count.exact(stay.size()), stay.stream().sorted().toList());
     }
@@ -158,6 +158,24 @@ final class Retry {
         }
         TargetCheck.Listed listed = targets.ids(mbean, source, "", ArtemisMessages.PAGE_CAP);
         return listed.whole() ? listed : null;
+    }
+
+    /**
+     * Refuses when one of the messages is not found among those that a retry brings back. The queue can shift while it is
+     * read, and the broker would count one that stays as retried. When every origin is safe there is nothing to tell apart.
+     */
+    private void requireKnown(List<Long> ids) {
+        if (ids.isEmpty() || unsafe == null && staying().isEmpty()) {
+            return;
+        }
+        Set<Long> known = safe.isEmpty() ? Set.of() : targets.among(mbean, source, going(), ids);
+        if (!known.containsAll(ids)) {
+            requireSafe(CHOSEN);
+            targets.require(List.of(TargetCheck.refuses(
+                    ErrorReasons.PRECONDITION_FAILED,
+                    "At least one of the chosen messages was not found: it left the queue, or the queue changed while it was"
+                            + " read. Nothing was retried; look at the queue again and choose from what it has.")));
+        }
     }
 
     private void requireSafe(String text) {

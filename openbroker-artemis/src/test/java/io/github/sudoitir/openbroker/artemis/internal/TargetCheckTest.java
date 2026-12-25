@@ -281,6 +281,17 @@ class TargetCheckTest {
         assertThat(server.received().getLast().body()).contains("retryMessages()");
     }
 
+    /** The broker would count it as retried when it is one of those that stay. */
+    @Test
+    void aChosenMessageThatIsNotFoundIsRefusedWhenOthersStay() {
+        answer("[{\"messageID\":7}]").answer("[]").answer("[]");
+
+        assertThatThrownBy(() -> bulk(chosen(7, 9), new MessageAction.Retry()))
+                .isInstanceOf(BrokerException.class)
+                .hasMessageContaining("was not found");
+        assertThat(server.received()).noneMatch(r -> r.body().contains("retryMessage"));
+    }
+
     @Test
     void aChosenMessageWithoutAnOriginStaysAndIsNamed() {
         answer("[{\"messageID\":7}," + row(8, "t", "t") + "]")
