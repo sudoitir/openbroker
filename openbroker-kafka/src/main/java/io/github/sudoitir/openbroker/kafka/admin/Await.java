@@ -4,9 +4,11 @@ import io.github.sudoitir.openbroker.BrokerException;
 import io.github.sudoitir.openbroker.Deadline;
 import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.NodeId;
+import io.github.sudoitir.openbroker.Status;
 import io.github.sudoitir.openbroker.support.Deadlines;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Optional;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -53,6 +55,18 @@ public final class Await {
 
     public <T> T get(KafkaFuture<T> future) {
         return get(future, null);
+    }
+
+    /** Waits for the future; empty when the cluster no longer has what was asked for, as in a listing that takes a while. */
+    <T> Optional<T> found(KafkaFuture<T> future) {
+        try {
+            return Optional.of(get(future));
+        } catch (BrokerException e) {
+            if (e.status() != Status.NOT_FOUND) {
+                throw e;
+            }
+            return Optional.empty();
+        }
     }
 
     /** Waits for the future; an authorization refusal names {@code call} and the ACL Kafka checks for it. */

@@ -161,6 +161,10 @@ final class Offsets {
         return found;
     }
 
+    /**
+     * The offset of each partition. A listing leaves out one whose topic is gone by now; any other call was made for these
+     * partitions, and fails.
+     */
     private static Map<TopicPartition, Long> list(
             Context context, Collection<TopicPartition> partitions, OffsetSpec spec) {
         if (partitions.isEmpty()) {
@@ -168,18 +172,23 @@ final class Offsets {
         }
         Map<TopicPartition, OffsetSpec> request = new HashMap<>();
         partitions.forEach(p -> request.put(p, spec));
-        Map<TopicPartition, ListOffsetsResult.ListOffsetsResultInfo> found = context.await()
-                .get(context.admin()
-                        .listOffsets(
-                                request,
-                                // Committed records only: what a read-committed group can still reach, so a
-                                // transaction that is open or aborted is not counted as waiting.
-                                new ListOffsetsOptions(IsolationLevel.READ_COMMITTED)
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
+        ListOffsetsResult found = context.admin()
+                .listOffsets(
+                        request,
+                        // Committed records only: what a read-committed group can still reach, so a
+                        // transaction that is open or aborted is not counted as waiting.
+                        new ListOffsetsOptions(IsolationLevel.READ_COMMITTED)
+                                .timeoutMs(context.await().timeoutMs()));
         Map<TopicPartition, Long> out =
                 new TreeMap<>(Comparator.comparing(TopicPartition::topic).thenComparingInt(TopicPartition::partition));
-        found.forEach((p, info) -> out.put(p, info.offset()));
+        boolean listing = context.reads() != null;
+        for (TopicPartition p : request.keySet()) {
+            if (listing) {
+                context.await().found(found.partitionResult(p)).ifPresent(info -> out.put(p, info.offset()));
+            } else {
+                out.put(p, context.await().get(found.partitionResult(p)).offset());
+            }
+        }
         return out;
     }
 }

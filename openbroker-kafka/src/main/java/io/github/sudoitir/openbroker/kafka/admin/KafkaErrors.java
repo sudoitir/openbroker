@@ -29,6 +29,7 @@ import org.apache.kafka.common.errors.SslAuthenticationException;
 import org.apache.kafka.common.errors.TimeoutException;
 import org.apache.kafka.common.errors.TopicDeletionDisabledException;
 import org.apache.kafka.common.errors.TopicExistsException;
+import org.apache.kafka.common.errors.TransactionalIdNotFoundException;
 import org.apache.kafka.common.errors.UnknownTopicOrPartitionException;
 import org.apache.kafka.common.errors.UnsupportedVersionException;
 import org.jspecify.annotations.Nullable;
@@ -201,6 +202,12 @@ public final class KafkaErrors {
                         Status.NOT_FOUND, ErrorReasons.RESOURCE_GONE, Dispatch.REJECTED, "The resource does not exist");
             case GroupIdNotFoundException e ->
                 new Mapped(Status.NOT_FOUND, ErrorReasons.RESOURCE_GONE, Dispatch.REJECTED, "The group does not exist");
+            case TransactionalIdNotFoundException e ->
+                new Mapped(
+                        Status.NOT_FOUND,
+                        ErrorReasons.RESOURCE_GONE,
+                        Dispatch.REJECTED,
+                        "The transactional id does not exist");
             case TopicExistsException e ->
                 new Mapped(
                         Status.ALREADY_EXISTS,

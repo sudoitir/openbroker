@@ -10,6 +10,7 @@ import java.util.Set;
 import org.apache.kafka.clients.admin.AlterShareGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.DeleteShareGroupOffsetsOptions;
 import org.apache.kafka.clients.admin.ListShareGroupOffsetsOptions;
+import org.apache.kafka.clients.admin.ListShareGroupOffsetsResult;
 import org.apache.kafka.clients.admin.ListShareGroupOffsetsSpec;
 import org.apache.kafka.clients.admin.SharePartitionOffsetInfo;
 import org.apache.kafka.common.GroupType;
@@ -34,16 +35,17 @@ final class ShareSubscriptions extends Subscriptions {
         }
         Map<String, ListShareGroupOffsetsSpec> specs = new HashMap<>();
         groups.forEach(g -> specs.put(g, new ListShareGroupOffsetsSpec()));
-        Map<String, Map<TopicPartition, SharePartitionOffsetInfo>> found = context.await()
-                .get(context.admin()
-                        .listShareGroupOffsets(
-                                specs,
-                                new ListShareGroupOffsetsOptions()
-                                        .timeoutMs(context.await().timeoutMs()))
-                        .all());
+        ListShareGroupOffsetsResult found = context.admin()
+                .listShareGroupOffsets(
+                        specs,
+                        new ListShareGroupOffsetsOptions()
+                                .timeoutMs(context.await().timeoutMs()));
         Map<String, Map<TopicPartition, Standing>> out = new HashMap<>();
-        found.forEach((group, offsets) -> {
+        groups.forEach(group -> {
             Map<TopicPartition, Standing> at = new HashMap<>();
+            // A group that is gone by now stands nowhere.
+            Map<TopicPartition, SharePartitionOffsetInfo> offsets =
+                    context.await().found(found.partitionsToOffsetInfo(group)).orElse(Map.of());
             offsets.forEach((tp, info) -> {
                 // A partition no member has fetched from yet has no share state, so no start offset.
                 if (info != null) {

@@ -29,6 +29,7 @@ import io.github.sudoitir.openbroker.support.Deadlines;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,9 @@ import org.jspecify.annotations.Nullable;
 final class Topics implements Handler {
 
     private static final DeliveryModes DELIVERY = DeliveryModes.of(Delivery.POINT_TO_POINT, Delivery.PUBLISH_SUBSCRIBE);
+
+    /** How often a topic that was listed is asked for before it counts as gone. */
+    private static final int ATTEMPTS = 5;
 
     private final Kind kind;
 
@@ -111,14 +115,15 @@ final class Topics implements Handler {
         }
         List<String> names = page.stream().map(c -> c.id().name()).toList();
         Map<String, TopicDescription> described = describeListed(context, names);
-        ConfigRead configs =
-                wantsConfigs(listing) ? readConfigs(context, described.keySet()) : new ConfigRead(Map.of(), Map.of());
+        ConfigRead configs = wantsConfigs(listing)
+                ? readConfigs(context, described.keySet())
+                : new ConfigRead(Map.of(), Map.of(), Set.of());
         Map<String, List<Long>> ends =
                 listing.names(KafkaKinds.LOG_ENDS) ? Offsets.ends(context, described.values()) : Map.of();
         List<Resource> out = new ArrayList<>();
         for (Candidate candidate : page) {
             TopicDescription topic = described.get(candidate.id().name());
-            if (topic != null) {
+            if (topic != null && !configs.gone().contains(topic.name())) {
                 out.add(resource(context, candidate, topic, configs, ends.get(topic.name()), listing));
             }
         }
@@ -142,6 +147,9 @@ final class Topics implements Handler {
             return Optional.empty();
         }
         ConfigRead configs = readConfigs(context, Set.of(topic.name()));
+        if (!configs.gone().isEmpty()) {
+            return Optional.empty();
+        }
         return Optional.of(resource(
                 context,
                 new Candidate(
@@ -188,13 +196,9 @@ final class Topics implements Handler {
     private static Map<String, TopicDescription> describeListed(Context context, List<String> names) {
         Map<String, TopicDescription> found = new HashMap<>();
         List<String> missing = new ArrayList<>(names);
-        for (int attempt = 0; attempt < 5 && !missing.isEmpty(); attempt++) {
+        for (int attempt = 0; attempt < ATTEMPTS && !missing.isEmpty(); attempt++) {
             if (attempt > 0) {
-                try {
-                    Thread.sleep(50);
-                } catch (InterruptedException interrupted) {
-                    throw Deadlines.cancelled(KafkaCluster.CLUSTER, interrupted);
-                }
+                pause();
             }
             found.putAll(describeSome(context, missing));
             missing.removeAll(found.keySet());
@@ -202,8 +206,16 @@ final class Topics implements Handler {
         return found;
     }
 
-    /** The settings read for the topics that allowed it, and why the others were not. */
-    private record ConfigRead(Map<String, Config> configs, Map<String, String> unavailable) {}
+    private static void pause() {
+        try {
+            Thread.sleep(50);
+        } catch (InterruptedException interrupted) {
+            throw Deadlines.cancelled(KafkaCluster.CLUSTER, interrupted);
+        }
+    }
+
+    /** The settings read for the topics that allowed it, why the others were not, and which topics are gone. */
+    private record ConfigRead(Map<String, Config> configs, Map<String, String> unavailable, Set<String> gone) {}
 
     private static boolean wantsConfigs(Listing listing) {
         return listing.wantsPrefix(KafkaKinds.CONFIG_PREFIX)
@@ -213,9 +225,25 @@ final class Topics implements Handler {
 
     /**
      * Reads each topic's settings on its own, so a topic the account may describe but not read the settings of is
-     * listed without them and says why, instead of failing the whole read.
+     * listed without them and says why, instead of failing the whole read. As in {@link #describeListed}, one that the
+     * broker does not know is asked for a few times more before it counts as gone.
      */
     private static ConfigRead readConfigs(Context context, Collection<String> names) {
+        Map<String, Config> read = new HashMap<>();
+        Map<String, String> unavailable = new HashMap<>();
+        Set<String> missing = Set.copyOf(names);
+        for (int attempt = 0; attempt < ATTEMPTS && !missing.isEmpty(); attempt++) {
+            if (attempt > 0) {
+                pause();
+            }
+            missing = readConfigs(context, missing, read, unavailable);
+        }
+        return new ConfigRead(read, unavailable, missing);
+    }
+
+    /** Reads the settings of the topics once, and gives those that the broker does not know. */
+    private static Set<String> readConfigs(
+            Context context, Collection<String> names, Map<String, Config> read, Map<String, String> unavailable) {
         List<ConfigResource> resources = names.stream()
                 .map(n -> new ConfigResource(ConfigResource.Type.TOPIC, n))
                 .toList();
@@ -224,14 +252,17 @@ final class Topics implements Handler {
                         resources,
                         new DescribeConfigsOptions().timeoutMs(context.await().timeoutMs()))
                 .values();
-        Map<String, Config> read = new HashMap<>();
-        Map<String, String> unavailable = new HashMap<>();
+        Set<String> missing = new HashSet<>();
         for (ConfigResource resource : resources) {
             try {
                 read.put(
                         resource.name(),
                         context.await().get(pending.get(resource), KafkaErrors.Call.DESCRIBE_TOPIC_CONFIGS));
             } catch (BrokerException e) {
+                if (e.status() == Status.NOT_FOUND) {
+                    missing.add(resource.name());
+                    continue;
+                }
                 if (e.status() != Status.PERMISSION_DENIED) {
                     throw e;
                 }
@@ -239,7 +270,7 @@ final class Topics implements Handler {
                         resource.name(), e.getMessage() == null ? e.status().name() : e.getMessage());
             }
         }
-        return new ConfigRead(read, unavailable);
+        return missing;
     }
 
     private static Map<String, Config> configs(Context context, Collection<String> names) {

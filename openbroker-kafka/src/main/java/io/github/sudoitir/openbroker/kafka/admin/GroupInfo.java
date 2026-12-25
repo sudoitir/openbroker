@@ -129,6 +129,11 @@ record GroupInfo(
         return listing.type().orElse(GroupType.CLASSIC);
     }
 
+    /** Whether the cluster can be asked to describe a group of this type. */
+    static boolean describable(GroupListing listing) {
+        return typeOf(listing) != GroupType.UNKNOWN;
+    }
+
     /** Whether the group is rebalancing: its membership is about to change. */
     boolean rebalancing() {
         return switch (state) {
@@ -167,7 +172,7 @@ record GroupInfo(
         return protocol.isEmpty() || CONSUMER_PROTOCOL.equals(protocol);
     }
 
-    /** Asks the cluster to describe the groups, in one round for each type. */
+    /** Asks the cluster to describe the groups, in one round for each type. One that is gone by now is left out. */
     static Map<String, GroupInfo> ask(Context context, Collection<GroupListing> listings) {
         Map<String, GroupInfo> out = new HashMap<>();
         List<String> consumers = new ArrayList<>();
@@ -191,25 +196,22 @@ record GroupInfo(
         }
         int timeout = context.await().timeoutMs();
         if (!consumers.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .describeConsumerGroups(consumers, new DescribeConsumerGroupsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((id, d) -> out.put(id, of(d)));
+            context.admin()
+                    .describeConsumerGroups(consumers, new DescribeConsumerGroupsOptions().timeoutMs(timeout))
+                    .describedGroups()
+                    .forEach((id, d) -> context.await().found(d).ifPresent(group -> out.put(id, of(group))));
         }
         if (!shares.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .describeShareGroups(shares, new DescribeShareGroupsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((id, d) -> out.put(id, of(d)));
+            context.admin()
+                    .describeShareGroups(shares, new DescribeShareGroupsOptions().timeoutMs(timeout))
+                    .describedGroups()
+                    .forEach((id, d) -> context.await().found(d).ifPresent(group -> out.put(id, of(group))));
         }
         if (!streams.isEmpty()) {
-            context.await()
-                    .get(context.admin()
-                            .describeStreamsGroups(streams, new DescribeStreamsGroupsOptions().timeoutMs(timeout))
-                            .all())
-                    .forEach((id, d) -> out.put(id, of(d)));
+            context.admin()
+                    .describeStreamsGroups(streams, new DescribeStreamsGroupsOptions().timeoutMs(timeout))
+                    .describedGroups()
+                    .forEach((id, d) -> context.await().found(d).ifPresent(group -> out.put(id, of(group))));
         }
         return out;
     }

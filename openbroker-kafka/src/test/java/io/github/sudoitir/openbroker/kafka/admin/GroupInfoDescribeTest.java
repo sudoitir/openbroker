@@ -47,7 +47,7 @@ class GroupInfoDescribeTest {
         when(orders.coordinator()).thenReturn(Node.noNode());
         when(orders.partitionAssignor()).thenReturn("");
         DescribeConsumerGroupsResult consumers = mock(DescribeConsumerGroupsResult.class);
-        when(consumers.all()).thenReturn(KafkaFuture.completedFuture(Map.of("orders", orders)));
+        when(consumers.describedGroups()).thenReturn(Map.of("orders", KafkaFuture.completedFuture(orders)));
         when(admin.describeConsumerGroups(anyCollection(), any(DescribeConsumerGroupsOptions.class)))
                 .thenReturn(consumers);
         ShareGroupDescription shared = mock(ShareGroupDescription.class);
@@ -57,7 +57,7 @@ class GroupInfoDescribeTest {
         when(shared.members()).thenReturn(List.of());
         when(shared.coordinator()).thenReturn(Node.noNode());
         DescribeShareGroupsResult shares = mock(DescribeShareGroupsResult.class);
-        when(shares.all()).thenReturn(KafkaFuture.completedFuture(Map.of("shared", shared)));
+        when(shares.describedGroups()).thenReturn(Map.of("shared", KafkaFuture.completedFuture(shared)));
         when(admin.describeShareGroups(anyCollection(), any(DescribeShareGroupsOptions.class)))
                 .thenReturn(shares);
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
