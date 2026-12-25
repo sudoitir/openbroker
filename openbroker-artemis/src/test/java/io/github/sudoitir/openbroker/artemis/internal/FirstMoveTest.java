@@ -11,7 +11,9 @@ import io.github.sudoitir.openbroker.ConnectOptions;
 import io.github.sudoitir.openbroker.ConnectRequest;
 import io.github.sudoitir.openbroker.CredentialSource;
 import io.github.sudoitir.openbroker.Credentials;
+import io.github.sudoitir.openbroker.Dispatch;
 import io.github.sudoitir.openbroker.Endpoint;
+import io.github.sudoitir.openbroker.ErrorReasons;
 import io.github.sudoitir.openbroker.NodeId;
 import io.github.sudoitir.openbroker.NodeSpec;
 import io.github.sudoitir.openbroker.Plane;
@@ -36,6 +38,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /** The ends of a move with a maximum that a healthy broker does not show, over the Jolokia fake. */
@@ -119,8 +122,7 @@ class FirstMoveTest {
     @Test
     void whatMatchesIsCountedOnlyWhenTheMoveEndsEarly() {
         ready(9).answer(rows(2)).answer(moved(2, "true")).answer("[]");
-        BulkOutcome all = move(new Selection.ByFilter(
-                new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(3)));
+        BulkOutcome all = move(matching(3));
         assertThat(all.end()).isEqualTo(BulkEnd.SOURCE_EMPTY);
         assertThat(server.received()).noneMatch(request -> request.toString().contains("countMessages"));
     }
@@ -132,10 +134,87 @@ class FirstMoveTest {
             answer(rows(2)).answer(moved(2, "false"));
         }
         answer("7").answer("[]");
-        BulkOutcome outcome = move(new Selection.ByFilter(
-                new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(2)));
+        BulkOutcome outcome = move(matching(2));
         assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
         assertThat(outcome.left()).isEqualTo(Count.estimate(2));
+    }
+
+    /** Nothing was moved and nothing is in doubt but the first round, which the failure says itself. */
+    @Test
+    void aMoveWhoseFirstRoundIsNotAnsweredFailsInDoubt() {
+        ready(5).answer(rows(2)).respond(500, JSON_TYPE, "");
+
+        assertThatThrownBy(() -> move(2))
+                .isInstanceOfSatisfying(
+                        BrokerException.class, e -> assertThat(e.dispatch()).isEqualTo(Dispatch.IN_DOUBT));
+    }
+
+    @Test
+    void aMoveThatTheTargetRefusesFromTheStartFails() {
+        ready(5).answer(rows(2)).answer(entries(2, "{\"status\":500,\"error\":\"The disk is full\"}"));
+
+        assertThatThrownBy(() -> move(2)).isInstanceOf(BrokerException.class).hasMessageContaining("The disk is full");
+    }
+
+    /** Which of the round the missing answers belong to is not known. */
+    @Test
+    void aRoundWithFewerAnswersThanMessagesIsUnknown() {
+        ready(60)
+                .answer(rows(50))
+                .answer(moved(50, "true"))
+                .answer(rowsFrom(500, 10))
+                .answer(moved(9, "true"));
+
+        BulkOutcome outcome = move(60);
+
+        assertThat(outcome.done()).isEqualTo(50);
+        assertThat(outcome.unknown()).isEqualTo(10);
+    }
+
+    /** One more match than the broker counted: it did not look at the whole queue. */
+    @Test
+    void whatStillMatchesIsNotSaidWhenTheBrokerDidNotCountAllOfIt() {
+        ready(900);
+        for (int i = 0; i < 3; i++) {
+            answer(rows(2)).answer(moved(2, "false"));
+        }
+        answer("7").answer(rowsFrom(900, 1));
+
+        assertThat(move(matching(2)).left()).isInstanceOf(Count.Unavailable.class);
+    }
+
+    @Test
+    void whatStillMatchesIsNotSaidWhenTheBrokerDoesNotAnswer() {
+        ready(900);
+        for (int i = 0; i < 3; i++) {
+            answer(rows(2)).answer(moved(2, "false"));
+        }
+        respond(500, JSON_TYPE, "");
+
+        BulkOutcome outcome = move(matching(2));
+
+        assertThat(outcome.end()).isEqualTo(BulkEnd.PARTIAL);
+        assertThat(outcome.left()).isInstanceOf(Count.Unavailable.class);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "NOT_FOUND,AMQ229017,TARGET_GONE",
+        "NOT_FOUND,InstanceNotFoundException,SOURCE_GONE",
+        "DEADLINE_EXCEEDED,,DEADLINE",
+        "CANCELLED,,CANCELLED",
+        "UNAVAILABLE,,LINK_LOST",
+        "INTERNAL,,PARTIAL"
+    })
+    void whatEndedAMoveIsSaid(Status status, String code, BulkEnd end) {
+        assertThat(FirstMove.end(Errors.of(
+                        status,
+                        ErrorReasons.BAD_RESPONSE,
+                        Dispatch.REJECTED,
+                        null,
+                        "",
+                        code == null ? Map.of() : Map.of(Errors.NATIVE_CODE, code))))
+                .isEqualTo(end);
     }
 
     static Stream<MessageAction> otherActions() {
@@ -225,6 +304,11 @@ class FirstMoveTest {
 
     private static String entries(int count, String entry) {
         return "[" + String.join(",", Collections.nCopies(count, entry)) + "]";
+    }
+
+    private static Selection matching(long maximum) {
+        return new Selection.ByFilter(
+                new MessageFilter("artemis.selector", "n = 1"), Optional.empty(), OptionalLong.of(maximum));
     }
 
     private BulkOutcome move(long maximum) {
