@@ -45,7 +45,7 @@ jobs:
           mkdir lists && cp openbroker-*/target/*.cdx.json lists/
           ls lists
       - name: Scan
-        uses: google/osv-scanner-action/osv-scanner-action@a2b667c3c1f146327c5e3ec33cc24173895ae77e # v2.8.0
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
         # A scan with findings exits non-zero; the gate judges the results file.
         continue-on-error: true
         with:
